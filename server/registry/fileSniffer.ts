@@ -322,9 +322,25 @@ export async function sniffFileFormat(
     return finalize('jp2', 'signature', 'JPEG 2000 图像签名 (jP)', 'JPEG 2000 signature', originalName);
   }
 
-  // Netpbm PPM/PGM/PBM: P1..P6 followed by whitespace
-  if (head.length >= 3 && head[0] === 0x50 && head[1] >= 0x31 && head[1] <= 0x36 && (head[2] === 0x0a || head[2] === 0x0d || head[2] === 0x20 || head[2] === 0x09)) {
-    return finalize('ppm', 'signature', `PPM/Netpbm 位图头 (${head.subarray(0, 2).toString('ascii')})`, 'Netpbm PPM header', originalName);
+  // Netpbm PPM/PGM/PBM: strictly verify P1..P6 header + optional comments + width/height integers
+  // (Prevents plain-text notes like "P1 优先级任务列表" from being misclassified as PPM images!)
+  if (
+    head.length >= 7 &&
+    head[0] === 0x50 &&
+    head[1] >= 0x31 &&
+    head[1] <= 0x36 &&
+    (head[2] === 0x0a || head[2] === 0x0d || head[2] === 0x20 || head[2] === 0x09)
+  ) {
+    const headerAscii = head.subarray(0, 256).toString('latin1');
+    const netpbmMatch = /^P([1-6])[\t\r\n ]+(?:#[^\r\n]*\r?\n[\t\r\n ]*)*(\d+)[\t\r\n ]+(\d+)(?:[\t\r\n ]+(\d+))?[\t\r\n ]/.exec(
+      headerAscii
+    );
+    const rawExtForPpm = getRawExtension(originalName);
+    const isAsciiNetpbm = head[1] <= 0x33; // P1, P2, P3 are ASCII-only
+    const knownDocExts = new Set(['txt', 'md', 'markdown', 'csv', 'tsv', 'log', 'ini', 'yaml', 'yml', 'toml', 'json']);
+    if (netpbmMatch && (!isAsciiNetpbm || !knownDocExts.has(rawExtForPpm))) {
+      return finalize('ppm', 'signature', `PPM/Netpbm 位图头 (P${netpbmMatch[1]})`, 'Netpbm PPM header', originalName);
+    }
   }
 
   // GZIP: 1F 8B -> Distinguish TAR.GZ vs standalone GZ
@@ -407,9 +423,9 @@ export async function sniffFileFormat(
       );
     }
 
-    // If filename has a known text extension (e.g. .yaml, .csv, .md, .css, .ini, .env, .tsv), respect it
+    // If filename has a known input-capable text extension (e.g. .yaml, .csv, .md, .css, .ini, .env, .tsv), respect it
     const rawExt = getRawExtension(originalName);
-    if (rawExt && FORMAT_BY_ID[extGuess] && extGuess !== 'txt') {
+    if (rawExt && FORMAT_BY_ID[extGuess]?.canInput && extGuess !== 'txt') {
       return finalize(
         extGuess,
         'extension',

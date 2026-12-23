@@ -55,6 +55,15 @@ export interface ProgressEvent {
   error?: string;
 }
 
+export class ConversionValidationError extends Error {
+  public readonly statusCode: number;
+  constructor(message: string, statusCode = 400) {
+    super(message);
+    this.name = 'ConversionValidationError';
+    this.statusCode = statusCode;
+  }
+}
+
 export class ConversionManager {
   public readonly tempRoot: string;
   public readonly uploadsDir: string;
@@ -72,6 +81,24 @@ export class ConversionManager {
   async init(): Promise<void> {
     await fs.mkdir(this.uploadsDir, { recursive: true });
     await fs.mkdir(this.outputsDir, { recursive: true });
+    // Prune stale temporary files left over from prior sessions (> 24h)
+    await this.cleanupStaleTempFiles(24 * 60 * 60 * 1000).catch(() => {});
+  }
+
+  async cleanupStaleTempFiles(maxAgeMs: number): Promise<void> {
+    const cutoff = Date.now() - maxAgeMs;
+    const dirs = [this.uploadsDir, this.outputsDir, this.tempRoot];
+    for (const dir of dirs) {
+      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (dir === this.tempRoot && (entry.name === 'uploads' || entry.name === 'outputs')) continue;
+        const full = path.join(dir, entry.name);
+        const st = await fs.stat(full).catch(() => null);
+        if (st && st.mtimeMs < cutoff) {
+          await fs.rm(full, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+    }
   }
 
   async probeFile(filePath: string, formatId: string): Promise<{ metadata?: FileMetadata; textSnippet?: string }> {
@@ -163,17 +190,22 @@ export class ConversionManager {
     providedJobId?: string
   ): Promise<ConversionResult> {
     const upload = this.uploads.get(uploadId);
-    if (!upload) throw new Error('源文件已失效，请重新装载');
+    if (!upload) throw new ConversionValidationError('源文件已失效，请重新装载', 404);
 
     const targetDef = FORMAT_BY_ID[targetFormat];
-    if (!targetDef) throw new Error(`未知目标格式: ${targetFormat}`);
+    if (!targetDef) throw new ConversionValidationError(`未知目标格式: ${targetFormat}`, 400);
 
     // Strictly enforce valid domain conversion matrix
     const allowedTargets = CONVERSION_MAP[upload.sourceFormat] || [];
     if (!allowedTargets.includes(targetFormat)) {
-      throw new Error(
-        `${upload.sourceFormat.toUpperCase()} 格式不支持转换为 ${targetFormat.toUpperCase()}`
+      throw new ConversionValidationError(
+        `${upload.sourceFormat.toUpperCase()} 格式不支持转换为 ${targetFormat.toUpperCase()}`,
+        400
       );
+    }
+
+    if (providedJobId !== undefined && !/^[a-zA-Z0-9_-]{4,64}$/.test(providedJobId)) {
+      throw new ConversionValidationError('非法任务标识符 (jobId)', 400);
     }
 
     const jobId = providedJobId || nanoid(12);
@@ -183,7 +215,11 @@ export class ConversionManager {
       .replace(/\.[^.]+$/, '');
     const outputName = `${stem}.${targetDef.ext}`;
     const safeDiskName = `${jobId}.${targetDef.ext}`;
-    const outputPath = path.join(this.outputsDir, safeDiskName);
+    const resolvedOutputsRoot = path.resolve(this.outputsDir);
+    const outputPath = path.resolve(resolvedOutputsRoot, safeDiskName);
+    if (!outputPath.startsWith(resolvedOutputsRoot + path.sep)) {
+      throw new ConversionValidationError('非法的输出路径', 400);
+    }
 
     const emitProgress = (progress: number, stageMessage: string) => {
       this.events.emit(jobId, {

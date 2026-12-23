@@ -891,7 +891,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
 ];
 
 const IMAGE_INPUTS = ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'svg', 'heif', 'tga', 'ppm', 'qoi', 'jp2'];
-const IMAGE_OUTPUTS = ['webp', 'avif', 'png', 'jpg', 'gif', 'ico', 'tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2', 'pdf', 'svg', 'ascii', 'base64', 'datauri'];
+const IMAGE_OUTPUTS = ['webp', 'avif', 'png', 'jpg', 'gif', 'ico', 'tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2', 'pdf', 'svg', 'ascii', 'base64', 'datauri', 'hash'];
 
 const VIDEO_INPUTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp'];
 const VIDEO_ONLY_OUTPUTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp', 'gif', 'webp', 'apng'];
@@ -971,16 +971,16 @@ export function buildConversionMap(): Record<string, string[]> {
   map['vtt'] = ['srt', 'ass', 'txt', 'csv', 'json', 'html'];
   map['ass'] = ['srt', 'vtt', 'txt', 'csv', 'json', 'html'];
 
-  // 7. Archives -> Strictly Archive formats + Directory Manifest JSON
-  map['zip'] = ['targz', 'tar', 'json'];
-  map['tar'] = ['zip', 'targz', 'gz', 'json'];
-  map['targz'] = ['zip', 'tar', 'json'];
-  map['gz'] = ['zip', 'txt'];
+  // 7. Archives -> Strictly Archive formats + Directory Manifest JSON + Checksum
+  map['zip'] = ['targz', 'tar', 'json', 'hash'];
+  map['tar'] = ['zip', 'targz', 'gz', 'json', 'hash'];
+  map['targz'] = ['zip', 'tar', 'json', 'hash'];
+  map['gz'] = ['zip', 'txt', 'hash'];
 
   // 8. Code & Encodings
-  map['css'] = ['css', 'txt'];
-  map['base64'] = ['txt', 'json', 'hex'];
-  map['hex'] = ['txt', 'base64'];
+  map['css'] = ['css', 'txt', 'hash'];
+  map['base64'] = ['txt', 'json', 'hex', 'hash'];
+  map['hex'] = ['txt', 'base64', 'hash'];
 
   return map;
 }
@@ -1186,16 +1186,22 @@ export function detectFormatFromFilename(filename: string, mimeType?: string): s
   const parts = lower.split('.');
   const ext = parts.length > 1 ? parts[parts.length - 1] : '';
 
-  for (const fmt of FORMAT_REGISTRY) {
-    if (fmt.id === ext || fmt.ext === ext || fmt.aliases?.includes(ext)) {
-      return fmt.id;
+  // Strictly match input-capable formats first so output-only formats sharing an extension (e.g. ascii -> .txt) never hijack .txt files!
+  if (ext) {
+    for (const fmt of FORMAT_REGISTRY) {
+      if (fmt.canInput && fmt.id === ext) return fmt.id;
+    }
+    for (const fmt of FORMAT_REGISTRY) {
+      if (fmt.canInput && (fmt.ext === ext || fmt.aliases?.includes(ext))) {
+        return fmt.id;
+      }
     }
   }
 
   if (mimeType) {
     const cleanMime = mimeType.split(';')[0].trim().toLowerCase();
     for (const fmt of FORMAT_REGISTRY) {
-      if (fmt.mimeTypes.includes(cleanMime)) return fmt.id;
+      if (fmt.canInput && fmt.mimeTypes.includes(cleanMime)) return fmt.id;
     }
   }
 
@@ -1263,9 +1269,14 @@ export function detectFormatFromTextContent(content: string): string {
   // Check CSS
   if (/[.#a-zA-Z][^{]*\{[^}]*:[^}]*\}/.test(trimmed)) return 'css';
 
-  // Check Base64
-  if (/^[A-Za-z0-9+/=\s]{24,}$/.test(trimmed) && trimmed.replace(/\s+/g, '').length % 4 === 0) {
-    return 'base64';
+  // Check Base64 (must not contain inline spaces like normal prose; only optional line breaks)
+  if (/^[A-Za-z0-9+/=\r\n]{24,}$/.test(trimmed)) {
+    const compact = trimmed.replace(/[\r\n]+/g, '');
+    const hasValidPadding = /^[A-Za-z0-9+/]+={0,2}$/.test(compact);
+    const hasMixedCharset = /[a-z]/.test(compact) && /[A-Z]/.test(compact) && /[0-9+/=]/.test(compact);
+    if (compact.length >= 24 && compact.length % 4 === 0 && hasValidPadding && (hasMixedCharset || compact.endsWith('='))) {
+      return 'base64';
+    }
   }
 
   return 'txt';

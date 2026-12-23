@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { nanoid } from 'nanoid';
 import JSZip from 'jszip';
 import * as tar from 'tar';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
@@ -95,7 +96,7 @@ export async function packSingleFileToArchive(
   }
 
   // tar or targz
-  const stageDir = path.join(tempDir, `stage-${Date.now()}`);
+  const stageDir = path.join(tempDir, `stage-${Date.now()}-${nanoid(6)}`);
   await fs.mkdir(stageDir, { recursive: true });
   try {
     const safeName = path.basename(originalName);
@@ -131,7 +132,8 @@ export async function convertArchive(
   onProgress?: (pct: number, msg: string) => void
 ): Promise<ArchiveConvertResult> {
   const level = Math.min(9, Math.max(1, options.compressionLevel ?? 6));
-  const extractDir = path.join(tempDir, `extract-${Date.now()}`);
+  const extractDir = path.join(tempDir, `extract-${Date.now()}-${nanoid(6)}`);
+  const resolvedExtractRoot = path.resolve(extractDir);
   await fs.mkdir(extractDir, { recursive: true });
 
   try {
@@ -141,8 +143,14 @@ export async function convertArchive(
       const buf = await fs.readFile(inputPath);
       const zip = await JSZip.loadAsync(buf);
       for (const [entryName, obj] of Object.entries(zip.files)) {
-        const safeRel = path.normalize(entryName).replace(/^(\.\.(\/|\\|$))+/, '');
-        const dest = path.join(extractDir, safeRel);
+        // Defend against both relative (../) and Windows/POSIX absolute (C:\..., /etc/...) Zip Slip paths
+        const cleanedEntry = entryName.replace(/^[a-zA-Z]:/, '').replace(/^[/\\]+/, '');
+        const safeRel = path.normalize(cleanedEntry).replace(/^(\.\.(\/|\\|$))+/, '');
+        if (!safeRel || safeRel === '.') continue;
+        const dest = path.resolve(resolvedExtractRoot, safeRel);
+        if (!dest.startsWith(resolvedExtractRoot + path.sep)) {
+          continue;
+        }
         if (obj.dir) {
           await fs.mkdir(dest, { recursive: true });
         } else {
@@ -223,6 +231,20 @@ export async function convertArchive(
 
     // tar or targz
     const topItems = await fs.readdir(extractDir);
+    if (topItems.length === 0) {
+      // Emit a valid empty POSIX TAR archive (two 512-byte zero blocks), optionally gzipped
+      const emptyTar = Buffer.alloc(1024, 0);
+      const finalBuf = targetFormat === 'targz' ? await gzip(emptyTar, { level }) : emptyTar;
+      await fs.writeFile(outputPath, finalBuf);
+      onProgress?.(100, `空 ${targetFormat.toUpperCase()} 归档生成完成`);
+      return {
+        outputPath,
+        engineUsed: targetFormat === 'targz' ? 'node-tar + gzip' : 'node-tar',
+        metadata: { entries: 0, format: targetFormat.toUpperCase() },
+        archiveEntries: [],
+        commandSummary: `${sourceFormat} -> ${targetFormat} (0 items)`,
+      };
+    }
     await tar.create(
       {
         file: outputPath,

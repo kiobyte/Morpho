@@ -115,7 +115,7 @@ function groupValidTargets(
     const proIds = new Set(['tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2']);
     const docVecIds = new Set(['pdf', 'svg']);
     const videoIds = new Set(['mp4', 'webm', 'mov', 'mkv', 'apng']);
-    const devIds = new Set(['ascii', 'base64', 'datauri']);
+    const devIds = new Set(['ascii', 'base64', 'datauri', 'hash']);
 
     return [
       { key: 'common', title: lang === 'zh' ? '常用图像格式' : 'Common Images', items: defs.filter((f) => commonIds.has(f.id)) },
@@ -643,13 +643,13 @@ export function ConvertWorkspace({
                       isExpanded ? 'border-[var(--border-strong)]' : ''
                     }`}
                   >
-                    {/* File Card Header Row */}
+                    {/* File Card Header Row (wraps gracefully on narrow/980px viewports so filename never collapses) */}
                     <div
                       onClick={toggleExpand}
-                      className="flex items-center justify-between gap-4 px-5 py-4 cursor-pointer hover:bg-[var(--bg-panel)]/65 transition-colors"
+                      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-5 py-4 cursor-pointer hover:bg-[var(--bg-panel)]/65 transition-colors"
                     >
                       {/* Left: Icon / Thumb + Filename + Clean Single-Line Metadata */}
-                      <div className="flex min-w-0 flex-1 items-center gap-4">
+                      <div className="flex min-w-[240px] flex-1 items-center gap-4">
                         <div className="relative h-12 w-12 shrink-0">
                           <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-2)]">
                             {isPreviewableImage && item.previewUrl ? (
@@ -751,7 +751,7 @@ export function ConvertWorkspace({
                       {/* Right: Clear Format Pill + Contextual Actions */}
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="flex shrink-0 items-center gap-2"
+                        className="ml-auto flex shrink-0 flex-wrap items-center gap-2"
                       >
                         <button
                           type="button"
@@ -774,7 +774,7 @@ export function ConvertWorkspace({
                           />
                         </button>
 
-                        {item.status === 'done' && item.result ? (
+                        {item.status === 'done' && !item.paramsDirty && item.result ? (
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"

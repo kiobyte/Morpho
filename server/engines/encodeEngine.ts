@@ -10,24 +10,172 @@ export interface EncodeConvertResult {
   commandSummary?: string;
 }
 
+/**
+ * Lexer-aware CSS minifier:
+ * - Preserves string literals ("..." / '...') verbatim
+ * - Preserves required whitespace around +/- inside calc()/min()/max()/clamp()
+ * - Strips comments safely without touching strings
+ */
 function minifyCss(css: string): string {
-  return css
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/\s*([{}:;,>+~])\s*/g, '$1')
-    .replace(/;}/g, '}')
-    .trim();
+  let out = '';
+  let i = 0;
+  const len = css.length;
+  let parenDepth = 0;
+  let mathFuncDepth = 0;
+  const mathStack: boolean[] = [];
+
+  while (i < len) {
+    const ch = css[i];
+
+    // String literals: preserve verbatim
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < len) {
+        const c = css[i];
+        out += c;
+        i++;
+        if (c === '\\' && i < len) {
+          out += css[i++];
+        } else if (c === quote) {
+          break;
+        }
+      }
+      continue;
+    }
+
+    // Comments: strip
+    if (ch === '/' && css[i + 1] === '*') {
+      i += 2;
+      while (i < len && !(css[i] === '*' && css[i + 1] === '/')) i++;
+      i += 2;
+      continue;
+    }
+
+    // Track math function contexts (calc, min, max, clamp) where +/- require surrounding spaces
+    if (ch === '(') {
+      const isMath = /(?:^|[^a-zA-Z0-9_-])(?:calc|min|max|clamp)$/i.test(out);
+      mathStack.push(isMath);
+      if (isMath) mathFuncDepth++;
+      parenDepth++;
+      out += '(';
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      if (parenDepth > 0) parenDepth--;
+      const wasMath = mathStack.pop();
+      if (wasMath && mathFuncDepth > 0) mathFuncDepth--;
+      out = out.replace(/ +$/, '') + ')';
+      i++;
+      continue;
+    }
+
+    // Collapse whitespace
+    if (/\s/.test(ch)) {
+      while (i < len && /\s/.test(css[i])) i++;
+      const prev = out[out.length - 1] || '';
+      const next = css[i] || '';
+      if (!prev || !next) continue;
+
+      if (mathFuncDepth > 0 && (prev === '+' || prev === '-' || next === '+' || next === '-')) {
+        out += ' ';
+        continue;
+      }
+
+      const noSpaceBefore = '{}:;,>+~)';
+      const noSpaceAfter = '{}:;,>+~(';
+      if (noSpaceBefore.includes(next) || noSpaceAfter.includes(prev)) {
+        // Keep space before '(' after at-rule keywords like `@media (min-width: ...)` or `and (`
+        if (next === '(' && /[a-zA-Z0-9)]$/.test(prev)) {
+          // Only preserve space for media/supports logical keywords
+          if (/(?:^|[\s{;])(?:@media|@supports|@container|and|or|not)$/i.test(out)) {
+            out += ' ';
+          }
+        }
+        continue;
+      }
+      out += ' ';
+      continue;
+    }
+
+    // Strip redundant semicolon right before '}'
+    if (ch === ';') {
+      let j = i + 1;
+      while (j < len && /\s/.test(css[j])) j++;
+      if (css[j] === '}') {
+        i++;
+        continue;
+      }
+    }
+
+    // Inside math functions, keep space around '+' and '-' if present in source (handled above),
+    // outside math functions trim space before combinators/delimiters
+    if (mathFuncDepth === 0 && '{}:;,>+~'.includes(ch)) {
+      out = out.replace(/ +$/, '') + ch;
+      i++;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out.trim();
 }
 
 function beautifyCss(css: string, indentSize = 2): string {
-  const pad = ' '.repeat(indentSize);
+  const unit = ' '.repeat(indentSize);
   const clean = minifyCss(css);
-  return clean
-    .replace(/\{/g, ' {\n' + pad)
-    .replace(/;/g, ';\n' + pad)
-    .replace(new RegExp(pad + '\\}', 'g'), '}\n\n')
-    .replace(/\n\s*\n\s*\n/g, '\n\n')
-    .trim() + '\n';
+  let out = '';
+  let depth = 0;
+  let i = 0;
+  const len = clean.length;
+
+  while (i < len) {
+    const ch = clean[i];
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < len) {
+        const c = clean[i];
+        out += c;
+        i++;
+        if (c === '\\' && i < len) out += clean[i++];
+        else if (c === quote) break;
+      }
+      continue;
+    }
+    if (ch === '{') {
+      depth++;
+      out += ' {\n' + unit.repeat(depth);
+    } else if (ch === '}') {
+      depth = Math.max(0, depth - 1);
+      out = out.replace(/[ \t]+$/, '');
+      if (!out.endsWith('\n')) out += '\n';
+      out += unit.repeat(depth) + '}\n';
+      if (depth === 0) out += '\n';
+      else out += unit.repeat(depth);
+    } else if (ch === ';') {
+      out += ';\n' + unit.repeat(depth);
+    } else if (ch === ':' && depth > 0) {
+      // Property separator vs pseudo-class inside nested selector
+      const rest = clean.slice(i);
+      const nextSemi = rest.indexOf(';');
+      const nextBrace = rest.indexOf('{');
+      const nextClose = rest.indexOf('}');
+      const isDecl = (nextSemi !== -1 && (nextBrace === -1 || nextSemi < nextBrace)) ||
+        (nextClose !== -1 && (nextBrace === -1 || nextClose < nextBrace));
+      out += isDecl ? ': ' : ':';
+    } else {
+      out += ch;
+    }
+    i++;
+  }
+
+  return out.replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 
 export async function convertEncodingOrUtility(

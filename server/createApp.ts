@@ -1,5 +1,4 @@
 import express from 'express';
-import cors from 'cors';
 import multer from 'multer';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -21,7 +20,7 @@ import {
   getDefaultTargetForSource,
 } from './registry/formats.js';
 import { sniffFileFormat } from './registry/fileSniffer.js';
-import { ConversionManager, type ProgressEvent } from './engines/router.js';
+import { ConversionManager, ConversionValidationError, type ProgressEvent } from './engines/router.js';
 import { detectFfmpeg } from './engines/mediaEngine.js';
 import { findHeadlessBrowser } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
@@ -32,6 +31,7 @@ export interface MorphoServerHandle {
   server: http.Server;
   port: number;
   url: string;
+  authToken?: string;
   manager: ConversionManager;
   defaultOutputDir: string;
   close: () => Promise<void>;
@@ -68,14 +68,87 @@ async function copyOutputToDestination(
   return candidate;
 }
 
+function isAllowedLocalHost(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return true;
+  return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(hostHeader.trim());
+}
+
+function isAllowedLocalOrigin(origin: string, boundPort: number): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:') return false;
+    if (!['127.0.0.1', 'localhost'].includes(parsed.hostname)) return false;
+    const p = Number(parsed.port || '80');
+    return p === boundPort || p === 5173;
+  } catch {
+    return false;
+  }
+}
+
+function applyPreviewSecurityHeaders(res: express.Response, mimeType: string): void {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  const lower = mimeType.toLowerCase();
+  if (lower.includes('html') || lower.includes('svg') || lower.includes('xml')) {
+    res.setHeader(
+      'Content-Security-Policy',
+      "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;"
+    );
+  }
+}
+
 export async function startMorphoServer(options: {
   projectRoot: string;
   port?: number;
   serveDist?: boolean;
+  authToken?: string;
 }): Promise<MorphoServerHandle> {
-  const { projectRoot, port = 3847, serveDist = true } = options;
+  const { projectRoot, port = 3847, serveDist = true, authToken } = options;
   const app = express();
-  app.use(cors());
+  let activePort = port;
+
+  // Hardened Local-Only Security Boundary:
+  // 1) Block DNS Rebinding via strict Host check
+  // 2) Block cross-site browser requests & reject untrusted Origins (no wildcard CORS!)
+  // 3) Enforce per-session X-Morpho-Token when configured (Electron desktop mode)
+  app.use((req, res, next) => {
+    if (!isAllowedLocalHost(req.headers.host)) {
+      res.status(403).json({ error: 'Forbidden host' });
+      return;
+    }
+
+    const origin = req.headers.origin;
+    if (origin) {
+      if (!isAllowedLocalOrigin(origin, activePort)) {
+        res.status(403).json({ error: 'Cross-origin access denied' });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Morpho-Token');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    }
+
+    if (req.headers['sec-fetch-site'] === 'cross-site' && req.path.startsWith('/api/')) {
+      res.status(403).json({ error: 'Cross-site API request denied' });
+      return;
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+
+    if (authToken && req.path.startsWith('/api/')) {
+      const provided = req.headers['x-morpho-token'];
+      if (provided !== authToken) {
+        res.status(401).json({ error: 'Unauthorized local engine request' });
+        return;
+      }
+    }
+
+    next();
+  });
+
   app.use(express.json({ limit: '50mb' }));
 
   const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
@@ -380,6 +453,14 @@ export async function startMorphoServer(options: {
         res.status(400).json({ error: '缺少 uploadId 或 targetFormat' });
         return;
       }
+      if (jobId !== undefined && !/^[a-zA-Z0-9_-]{4,64}$/.test(jobId)) {
+        res.status(400).json({ error: '非法 jobId 参数' });
+        return;
+      }
+      if (customOutputDir && customOutputDir.includes('\0')) {
+        res.status(400).json({ error: '非法输出目录路径' });
+        return;
+      }
 
       const result = await manager.runConversion(uploadId, targetFormat, convOpts || {}, jobId);
       const storedOut = manager.outputs.get(result.jobId);
@@ -415,7 +496,8 @@ export async function startMorphoServer(options: {
 
       res.json({ result });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '转换失败' });
+      const status = err instanceof ConversionValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '转换失败' });
     }
   });
 
@@ -439,6 +521,7 @@ export async function startMorphoServer(options: {
       return;
     }
     res.setHeader('Content-Type', rec.mimeType);
+    applyPreviewSecurityHeaders(res, rec.mimeType);
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.sendFile(rec.filePath, { dotfiles: 'allow' });
   });
@@ -450,6 +533,7 @@ export async function startMorphoServer(options: {
       return;
     }
     res.setHeader('Content-Type', out.mimeType);
+    applyPreviewSecurityHeaders(res, out.mimeType);
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.sendFile(out.outputPath, { dotfiles: 'allow' });
   });
@@ -511,11 +595,13 @@ export async function startMorphoServer(options: {
     const server = app.listen(port, '127.0.0.1', () => {
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+      activePort = boundPort;
       resolve({
         app,
         server,
         port: boundPort,
         url: `http://127.0.0.1:${boundPort}`,
+        authToken,
         manager,
         defaultOutputDir,
         close: () =>

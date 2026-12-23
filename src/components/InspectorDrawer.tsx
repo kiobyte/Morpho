@@ -654,6 +654,7 @@ export function InspectorDrawer({
                 sourceMeta={item.metadata}
                 outputMeta={result.metadata}
                 reencoding={reencoding}
+                canLiveTune={Boolean(onLiveReconvert)}
                 lang={lang}
                 onReencode={(patch) => triggerLiveTune(patch)}
               />

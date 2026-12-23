@@ -101,7 +101,7 @@ export function FormatDirectoryView({
       ].filter((g) => g.items.length > 0);
     }
     if (activeSrc.category === 'image') {
-      const devIds = new Set(['ascii', 'base64', 'datauri']);
+      const devIds = new Set(['ascii', 'base64', 'datauri', 'hash']);
       return [
         { key: 'img', title: lang === 'zh' ? '图像格式' : 'Image Formats', items: validTargets.filter((f) => f.category === 'image') },
         { key: 'other', title: lang === 'zh' ? '文档与视频封装' : 'Documents & Video', items: validTargets.filter((f) => f.category === 'document' || f.category === 'video') },
@@ -122,7 +122,7 @@ export function FormatDirectoryView({
   const routeEngineLabel = useMemo(() => {
     if (!activeTgt) return activeSrc.engine;
     if (activeSrc.id === 'pdf' && activeTgt.category === 'image') return 'MuPDF WASM + Sharp';
-    if (activeSrc.id === 'pdf' && activeTgt.id === 'docx') return 'pdf-parse + docx';
+    if (activeSrc.id === 'pdf' && activeTgt.id === 'docx') return 'MuPDF WASM + docx';
     return activeTgt.engine;
   }, [activeSrc.engine, activeSrc.id, activeTgt]);
 
@@ -339,7 +339,7 @@ export function FormatDirectoryView({
                         }`}
                       >
                         <span
-                          className={`font-mono-tech text-[13.5px] font-semibold ${
+                          className={`font-mono-tech text-[13.5px] font-semibold truncate w-full ${
                             active ? 'text-[var(--accent)]' : 'text-[var(--ink)]'
                           }`}
                         >

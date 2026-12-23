@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { nanoid } from 'nanoid';
 import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
 
 export interface MediaConvertResult {
@@ -146,6 +147,14 @@ export async function convertMedia(
   onProgress?.(10, `正在初始化 FFmpeg (${sourceFormat.toUpperCase()} -> ${targetFormat.toUpperCase()})`);
 
   const inputTrimArgs: string[] = [];
+  if (
+    typeof options.trimStart === 'number' &&
+    typeof options.trimEnd === 'number' &&
+    options.trimEnd > 0 &&
+    options.trimStart >= options.trimEnd
+  ) {
+    throw new Error('裁剪起始时间必须小于结束时间');
+  }
   if (typeof options.trimStart === 'number' && options.trimStart > 0) {
     inputTrimArgs.push('-ss', String(options.trimStart));
   }
@@ -157,7 +166,7 @@ export async function convertMedia(
   if (['png', 'jpg', 'bmp', 'tiff', 'avif', 'ico'].includes(targetFormat)) {
     const ts = sourceFormat === 'apng' ? 0 : options.frameTime ?? Math.min(1, (duration ?? 2) * 0.25);
     if (['avif', 'ico'].includes(targetFormat)) {
-      const tmpPng = path.join(tempDir, `frame-${Date.now()}.png`);
+      const tmpPng = path.join(tempDir, `frame-${Date.now()}-${nanoid(6)}.png`);
       await runFfmpeg(['-y', '-ss', String(ts), '-i', inputPath, '-frames:v', '1', tmpPng], 1, onProgress);
       try {
         const { convertImage } = await import('./imageEngine.js');
@@ -189,7 +198,7 @@ export async function convertMedia(
     const fps = options.fps && options.fps > 0 ? options.fps : 15;
     const targetH = resolutionHeight(options.resolution) ?? 480;
     const widthScale = targetH >= 720 ? 800 : targetH >= 480 ? 640 : 480;
-    const palettePath = path.join(tempDir, `palette-${Date.now()}.png`);
+    const palettePath = path.join(tempDir, `palette-${Date.now()}-${nanoid(6)}.png`);
     const vf = `fps=${fps},scale='min(${widthScale},iw)':-1:flags=lanczos`;
 
     try {
@@ -278,6 +287,18 @@ export async function convertMedia(
     if (targetFormat === 'amr') {
       // AMR-NB strictly requires 8000 Hz mono
       args.push('-ar', '8000', '-ac', '1');
+    } else if (targetFormat === 'opus') {
+      // libopus only supports 8000, 12000, 16000, 24000, or 48000 Hz (44100/22050 fail!)
+      const opusRates = [8000, 12000, 16000, 24000, 48000];
+      const requested = options.sampleRate ?? 48000;
+      const safeRate = opusRates.includes(requested)
+        ? requested
+        : requested <= 24000
+          ? 24000
+          : 48000;
+      args.push('-ar', String(safeRate));
+      if (options.channels === 'mono') args.push('-ac', '1');
+      else if (options.channels === 'stereo') args.push('-ac', '2');
     } else {
       if (options.sampleRate) args.push('-ar', String(options.sampleRate));
       if (options.channels === 'mono') args.push('-ac', '1');
@@ -386,8 +407,12 @@ export async function convertMedia(
     else args.push('-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '96k');
   } else {
     // mp4, mkv, mov, m4v
-    const codec = options.videoCodec === 'h265' ? 'libx265' : 'libx264';
-    args.push('-c:v', codec, '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
+    if (options.videoCodec === 'vp9') {
+      args.push('-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4');
+    } else {
+      const codec = options.videoCodec === 'h265' ? 'libx265' : 'libx264';
+      args.push('-c:v', codec, '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
+    }
     if (targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'm4v') {
       args.push('-movflags', '+faststart');
     }

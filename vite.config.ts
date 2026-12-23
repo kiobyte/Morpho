@@ -11,6 +11,17 @@ export default defineConfig({
       '@shared': path.resolve(__dirname, 'shared'),
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-react': ['react', 'react-dom'],
+          'vendor-motion': ['motion'],
+          'vendor-icons': ['@phosphor-icons/react'],
+        },
+      },
+    },
+  },
   server: {
     port: 5173,
     host: '127.0.0.1',

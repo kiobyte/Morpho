@@ -201,11 +201,11 @@ export function HistoryView({
             return (
               <div
                 key={rec.id}
-                className={`desk-card flex items-center justify-between gap-4 rounded-2xl px-5 py-4 transition-colors ${
+                className={`desk-card flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 rounded-2xl px-5 py-4 transition-colors ${
                   checked ? 'border-[var(--accent-border)] bg-[var(--accent-soft)]/35' : ''
                 }`}
               >
-                <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                <div className="flex min-w-[240px] flex-1 items-center gap-3.5">
                   <button
                     type="button"
                     onClick={() => toggleSelect(rec.result.jobId)}
@@ -258,7 +258,7 @@ export function HistoryView({
                   </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
                   <span className="font-mono-tech inline-flex w-[118px] items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--ink-2)]">
                     {rec.sourceFormat.toUpperCase()} → {rec.result.outputFormat.toUpperCase()}
                   </span>

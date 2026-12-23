@@ -3,10 +3,23 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { marked } from 'marked';
+import { nanoid } from 'nanoid';
+import { marked, type Token, type Tokens } from 'marked';
 import TurndownService from 'turndown';
 import mammoth from 'mammoth';
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
+import {
+  BorderStyle,
+  Document,
+  HeadingLevel,
+  Packer,
+  Paragraph,
+  ShadingType,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from 'docx';
 import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { convert as htmlToText } from 'html-to-text';
@@ -50,7 +63,13 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-export function wrapStyledHtml(bodyHtml: string, title: string, theme: ConversionOptions['pdfTheme'] = 'swiss'): string {
+export function wrapStyledHtml(
+  bodyHtml: string,
+  title: string,
+  theme: ConversionOptions['pdfTheme'] = 'swiss',
+  pageSize: ConversionOptions['pageSize'] = 'A4'
+): string {
+  const cssPageSize = pageSize === 'Letter' ? 'Letter' : 'A4';
   const palette =
     theme === 'mono'
       ? {
@@ -82,7 +101,7 @@ export function wrapStyledHtml(bodyHtml: string, title: string, theme: Conversio
 <meta charset="utf-8" />
 <title>${escapeHtml(title)}</title>
 <style>
-  @page { margin: 18mm 16mm; }
+  @page { size: ${cssPageSize}; margin: 18mm 16mm; }
   * { box-sizing: border-box; }
   body {
     margin: 0;
@@ -163,6 +182,32 @@ ${bodyHtml}
 </html>`;
 }
 
+function sanitizeHtmlForHeadlessPdf(htmlContent: string, pageSize: ConversionOptions['pageSize']): string {
+  const cssPageSize = pageSize === 'Letter' ? 'Letter' : 'A4';
+  // Strip executable scripts, embedded frames/objects, inline event handlers, and javascript: URIs
+  let safe = htmlContent
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<script\b[^>]*\/>/gi, '')
+    .replace(/<(iframe|object|embed|applet|base)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(iframe|object|embed|applet|base)\b[^>]*\/?>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2');
+
+  // Inject strict offline CSP + explicit @page size rule so A4/Letter always takes effect
+  const securityAndPageHead =
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;" />` +
+    `<style>@page { size: ${cssPageSize}; }</style>`;
+
+  if (/<head\b[^>]*>/i.test(safe)) {
+    safe = safe.replace(/<head\b[^>]*>/i, (m) => `${m}\n${securityAndPageHead}\n`);
+  } else if (/<html\b[^>]*>/i.test(safe)) {
+    safe = safe.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>${securityAndPageHead}</head>\n`);
+  } else {
+    safe = `<!doctype html><html><head>${securityAndPageHead}</head><body>${safe}</body></html>`;
+  }
+  return safe;
+}
+
 export async function renderHtmlToPdf(
   htmlContent: string,
   outputPath: string,
@@ -171,8 +216,9 @@ export async function renderHtmlToPdf(
 ): Promise<string> {
   const browserPath = findHeadlessBrowser();
   if (browserPath) {
-    const tmpHtml = path.join(tempDir, `print-${Date.now()}.html`);
-    await fs.writeFile(tmpHtml, htmlContent, 'utf-8');
+    const tmpHtml = path.join(tempDir, `print-${Date.now()}-${nanoid(6)}.html`);
+    const safeHtml = sanitizeHtmlForHeadlessPdf(htmlContent, options.pageSize);
+    await fs.writeFile(tmpHtml, safeHtml, 'utf-8');
     try {
       await new Promise<void>((resolve, reject) => {
         const fileUrl = pathToFileURL(tmpHtml).toString();
@@ -180,6 +226,8 @@ export async function renderHtmlToPdf(
           '--headless=new',
           '--disable-gpu',
           '--no-sandbox',
+          '--disable-extensions',
+          '--disable-background-networking',
           '--run-all-compositor-stages-before-draw',
           `--print-to-pdf=${outputPath}`,
           '--no-pdf-header-footer',
@@ -202,8 +250,8 @@ export async function renderHtmlToPdf(
     }
   }
 
-  // Pure Node fallback with pdf-lib + system CJK font
-  const plainText = htmlToText(htmlContent, { wordwrap: 78 });
+  // Pure Node fallback with pdf-lib + system CJK font (with accurate line wrapping)
+  const plainText = htmlToText(htmlContent, { wordwrap: 72 });
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
 
@@ -223,29 +271,49 @@ export async function renderHtmlToPdf(
   const pageDims: [number, number] = options.pageSize === 'Letter' ? [612, 792] : [595.28, 841.89];
   const [pageW, pageH] = pageDims;
   const margin = 48;
+  const maxWidth = pageW - margin * 2;
   const fontSize = 11;
   const lineHeight = 16;
+
+  const wrapLine = (text: string): string[] => {
+    const clean = text.replace(/\t/g, '  ');
+    if (!clean.trim()) return [''];
+    const wrapped: string[] = [];
+    let current = '';
+    for (const ch of clean) {
+      const candidate = current + ch;
+      if (font.widthOfTextAtSize(candidate, fontSize) > maxWidth && current.length > 0) {
+        wrapped.push(current);
+        current = ch;
+      } else {
+        current = candidate;
+      }
+    }
+    if (current) wrapped.push(current);
+    return wrapped;
+  };
 
   let page = pdfDoc.addPage(pageDims);
   let y = pageH - margin;
 
-  for (const line of plainText.split(/\r?\n/)) {
-    if (y < margin + lineHeight) {
-      page = pdfDoc.addPage(pageDims);
-      y = pageH - margin;
+  for (const rawLine of plainText.split(/\r?\n/)) {
+    const visualLines = wrapLine(rawLine);
+    for (const vLine of visualLines) {
+      if (y < margin + lineHeight) {
+        page = pdfDoc.addPage(pageDims);
+        y = pageH - margin;
+      }
+      if (vLine.trim().length > 0) {
+        page.drawText(vLine, {
+          x: margin,
+          y,
+          size: fontSize,
+          font,
+          color: rgb(0.08, 0.09, 0.11),
+        });
+      }
+      y -= lineHeight;
     }
-    const safeLine = line.replace(/\t/g, '  ');
-    if (safeLine.trim().length > 0) {
-      page.drawText(safeLine, {
-        x: margin,
-        y,
-        size: fontSize,
-        font,
-        color: rgb(0.08, 0.09, 0.11),
-        maxWidth: pageW - margin * 2,
-      });
-    }
-    y -= lineHeight;
   }
 
   const pdfBytes = await pdfDoc.save();
@@ -253,60 +321,197 @@ export async function renderHtmlToPdf(
   return 'pdf-lib + System Font';
 }
 
-async function buildDocxFromMarkdown(mdText: string, outputPath: string): Promise<void> {
-  const lines = mdText.split(/\r?\n/);
-  const paragraphs: Paragraph[] = [];
+function inlineTokensToRuns(tokens: Token[] | undefined, fallbackText = ''): TextRun[] {
+  if (!tokens || tokens.length === 0) {
+    return fallbackText ? [new TextRun({ text: fallbackText })] : [];
+  }
+  const runs: TextRun[] = [];
+  const walk = (list: Token[], style: { bold?: boolean; italics?: boolean } = {}) => {
+    for (const tok of list) {
+      if (tok.type === 'strong') {
+        walk((tok as Tokens.Strong).tokens, { ...style, bold: true });
+      } else if (tok.type === 'em') {
+        walk((tok as Tokens.Em).tokens, { ...style, italics: true });
+      } else if (tok.type === 'codespan') {
+        runs.push(
+          new TextRun({
+            text: (tok as Tokens.Codespan).text,
+            font: 'Consolas',
+            shading: { type: ShadingType.CLEAR, fill: 'F1F3F6', color: 'auto' },
+            ...style,
+          })
+        );
+      } else if (tok.type === 'link') {
+        const linkTok = tok as Tokens.Link;
+        if (linkTok.tokens?.length) walk(linkTok.tokens, style);
+        else runs.push(new TextRun({ text: linkTok.text || linkTok.href, ...style }));
+      } else if (tok.type === 'br') {
+        runs.push(new TextRun({ break: 1 }));
+      } else if ('tokens' in tok && Array.isArray(tok.tokens) && tok.tokens.length > 0) {
+        walk(tok.tokens, style);
+      } else if ('text' in tok && typeof tok.text === 'string') {
+        runs.push(new TextRun({ text: tok.text, ...style }));
+      }
+    }
+  };
+  walk(tokens);
+  return runs.length > 0 ? runs : [new TextRun({ text: fallbackText })];
+}
 
-  for (const rawLine of lines) {
-    const line = rawLine.trimEnd();
-    if (line.startsWith('# ')) {
-      paragraphs.push(
+const HEADING_MAP = [
+  HeadingLevel.HEADING_1,
+  HeadingLevel.HEADING_2,
+  HeadingLevel.HEADING_3,
+  HeadingLevel.HEADING_4,
+  HeadingLevel.HEADING_5,
+  HeadingLevel.HEADING_6,
+] as const;
+
+async function buildDocxFromMarkdown(mdText: string, outputPath: string): Promise<void> {
+  const tokens = marked.lexer(mdText);
+  const children: Array<Paragraph | Table> = [];
+
+  for (const tok of tokens) {
+    if (tok.type === 'heading') {
+      const h = tok as Tokens.Heading;
+      const lvl = HEADING_MAP[Math.min(Math.max(1, h.depth), 6) - 1];
+      children.push(
         new Paragraph({
-          text: line.slice(2).trim(),
-          heading: HeadingLevel.HEADING_1,
-          spacing: { before: 240, after: 120 },
+          children: inlineTokensToRuns(h.tokens, h.text),
+          heading: lvl,
+          spacing: { before: h.depth <= 2 ? 240 : 160, after: 100 },
         })
       );
-    } else if (line.startsWith('## ')) {
-      paragraphs.push(
+    } else if (tok.type === 'paragraph') {
+      const p = tok as Tokens.Paragraph;
+      children.push(
         new Paragraph({
-          text: line.slice(3).trim(),
-          heading: HeadingLevel.HEADING_2,
-          spacing: { before: 200, after: 100 },
+          children: inlineTokensToRuns(p.tokens, p.text),
+          spacing: { after: 120 },
         })
       );
-    } else if (line.startsWith('### ')) {
-      paragraphs.push(
-        new Paragraph({
-          text: line.slice(4).trim(),
-          heading: HeadingLevel.HEADING_3,
-          spacing: { before: 160, after: 80 },
-        })
-      );
-    } else if (line.startsWith('- ') || line.startsWith('* ')) {
-      paragraphs.push(
-        new Paragraph({
-          text: line.slice(2).trim(),
-          bullet: { level: 0 },
-        })
-      );
-    } else if (line.trim() === '') {
-      paragraphs.push(new Paragraph({ text: '' }));
-    } else {
-      // Parse inline **bold** segments cleanly
-      const parts = line.split(/(\*\*[^*]+\*\*)/g);
-      const runs = parts.filter(Boolean).map((p) => {
-        if (p.startsWith('**') && p.endsWith('**')) {
-          return new TextRun({ text: p.slice(2, -2), bold: true });
+    } else if (tok.type === 'list') {
+      const list = tok as Tokens.List;
+      for (let i = 0; i < list.items.length; i++) {
+        const item = list.items[i];
+        const firstPara = item.tokens?.find((t) => t.type === 'text' || t.type === 'paragraph') as
+          | { tokens?: Token[]; text?: string }
+          | undefined;
+        const runs = inlineTokensToRuns(firstPara?.tokens, firstPara?.text || item.text);
+        if (list.ordered) {
+          children.push(
+            new Paragraph({
+              children: [new TextRun({ text: `${(Number(list.start) || 1) + i}. `, bold: true }), ...runs],
+              indent: { left: 360 },
+              spacing: { after: 80 },
+            })
+          );
+        } else {
+          children.push(
+            new Paragraph({
+              children: runs,
+              bullet: { level: 0 },
+              spacing: { after: 60 },
+            })
+          );
         }
-        return new TextRun({ text: p });
+      }
+    } else if (tok.type === 'table') {
+      const tbl = tok as Tokens.Table;
+      const border = { style: BorderStyle.SINGLE, size: 4, color: 'D0D7DE' };
+      const cellBorders = { top: border, bottom: border, left: border, right: border };
+      const colCount = Math.max(1, tbl.header.length);
+      const colPct = Math.floor(100 / colCount);
+
+      const headerRow = new TableRow({
+        tableHeader: true,
+        children: tbl.header.map(
+          (cell) =>
+            new TableCell({
+              width: { size: colPct, type: WidthType.PERCENTAGE },
+              shading: { type: ShadingType.CLEAR, fill: 'F0F2F5', color: 'auto' },
+              borders: cellBorders,
+              margins: { top: 100, bottom: 100, left: 140, right: 140 },
+              children: [
+                new Paragraph({
+                  children: inlineTokensToRuns(cell.tokens, cell.text).map(
+                    () => new TextRun({ text: cell.text, bold: true })
+                  ),
+                }),
+              ],
+            })
+        ),
       });
-      paragraphs.push(new Paragraph({ children: runs, spacing: { after: 100 } }));
+
+      const bodyRows = tbl.rows.map(
+        (row) =>
+          new TableRow({
+            children: row.map(
+              (cell) =>
+                new TableCell({
+                  width: { size: colPct, type: WidthType.PERCENTAGE },
+                  borders: cellBorders,
+                  margins: { top: 80, bottom: 80, left: 140, right: 140 },
+                  children: [
+                    new Paragraph({
+                      children: inlineTokensToRuns(cell.tokens, cell.text),
+                    }),
+                  ],
+                })
+            ),
+          })
+      );
+
+      children.push(
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          rows: [headerRow, ...bodyRows],
+        })
+      );
+      children.push(new Paragraph({ text: '', spacing: { after: 100 } }));
+    } else if (tok.type === 'code') {
+      const codeTok = tok as Tokens.Code;
+      const codeLines = codeTok.text.split(/\r?\n/);
+      for (const line of codeLines) {
+        children.push(
+          new Paragraph({
+            children: [new TextRun({ text: line || ' ', font: 'Consolas', size: 19 })],
+            shading: { type: ShadingType.CLEAR, fill: 'F3F5F8', color: 'auto' },
+            border: { left: { style: BorderStyle.SINGLE, size: 12, color: '64748B', space: 8 } },
+            indent: { left: 200 },
+            spacing: { before: 20, after: 20 },
+          })
+        );
+      }
+      children.push(new Paragraph({ text: '', spacing: { after: 100 } }));
+    } else if (tok.type === 'blockquote') {
+      const bq = tok as Tokens.Blockquote;
+      children.push(
+        new Paragraph({
+          children: [new TextRun({ text: bq.text.trim(), italics: true, color: '475569' })],
+          border: { left: { style: BorderStyle.SINGLE, size: 18, color: 'E84514', space: 10 } },
+          shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
+          indent: { left: 220 },
+          spacing: { before: 80, after: 120 },
+        })
+      );
+    } else if (tok.type === 'hr') {
+      children.push(
+        new Paragraph({
+          text: '',
+          border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: 'CBD5E1' } },
+          spacing: { before: 120, after: 120 },
+        })
+      );
     }
   }
 
+  if (children.length === 0) {
+    children.push(new Paragraph({ text: mdText }));
+  }
+
   const doc = new Document({
-    sections: [{ children: paragraphs }],
+    sections: [{ children }],
   });
 
   const buffer = await Packer.toBuffer(doc);
@@ -474,7 +679,7 @@ async function renderPdfToRasterImage(
   const quality = Math.min(100, Math.max(10, options.quality ?? 88));
 
   if (targetFormat === 'bmp') {
-    const tmpPng = path.join(tempDir, `pdf-img-${Date.now()}.png`);
+    const tmpPng = path.join(tempDir, `pdf-img-${Date.now()}-${nanoid(6)}.png`);
     await fs.writeFile(tmpPng, basePng);
     try {
       await runFfmpeg(['-y', '-i', tmpPng, outputPath]);
@@ -582,7 +787,7 @@ export async function convertDocument(
   // HTML -> Raster Image via Chromium PDF -> MuPDF WASM
   if (sourceFormat === 'html' && ['png', 'jpg', 'webp'].includes(targetFormat)) {
     const rawHtml = await fs.readFile(inputPath, 'utf-8');
-    const tmpPdf = path.join(tempDir, `html-snap-${Date.now()}.pdf`);
+    const tmpPdf = path.join(tempDir, `html-snap-${Date.now()}-${nanoid(6)}.pdf`);
     try {
       await renderHtmlToPdf(rawHtml, tmpPdf, options, tempDir);
       return await renderPdfToRasterImage(tmpPdf, targetFormat, outputPath, options, tempDir, onProgress);
@@ -632,14 +837,14 @@ export async function convertDocument(
   onProgress?.(60, `正在构建目标文档 ${targetFormat.toUpperCase()}`);
 
   if (targetFormat === 'pdf') {
-    const fullHtml = wrapStyledHtml(htmlBody, path.basename(inputPath), options.pdfTheme);
+    const fullHtml = wrapStyledHtml(htmlBody, path.basename(inputPath), options.pdfTheme, options.pageSize);
     const engineUsed = await renderHtmlToPdf(fullHtml, outputPath, options, tempDir);
     onProgress?.(100, '高精度 PDF 排版导出完成');
     return {
       outputPath,
       engineUsed,
       metadata: { format: 'PDF', pages: pageCount },
-      commandSummary: `${sourceFormat} -> pdf theme=${options.pdfTheme || 'swiss'}`,
+      commandSummary: `${sourceFormat} -> pdf theme=${options.pdfTheme || 'swiss'} size=${options.pageSize || 'A4'}`,
     };
   }
 
@@ -709,7 +914,7 @@ export async function convertDocument(
   onProgress?.(100, '纯文本提取完成');
   return {
     outputPath,
-    engineUsed: sourceFormat === 'pdf' ? 'pdf-parse' : 'Morpho Text Engine',
+    engineUsed: sourceFormat === 'pdf' ? 'MuPDF WASM' : 'Morpho Text Engine',
     metadata: { pages: pageCount, lines: plainText.split(/\r?\n/).length, chars: plainText.length, format: 'TXT' },
     textPreview: plainText.slice(0, 10000),
     commandSummary: `${sourceFormat} -> txt`,

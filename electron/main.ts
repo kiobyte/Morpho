@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from 'electron';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -33,6 +34,7 @@ let pendingOverlayPayload: QuickOverlayPayload | null = null;
 
 let serverClose: (() => Promise<void>) | null = null;
 let internalApiUrl = '';
+let internalAuthToken = '';
 let baseLoadUrl = '';
 
 const explorerBridge = new WindowsExplorerBridge();
@@ -58,6 +60,7 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
     projectRoot: string;
     port: number;
     serveDist: boolean;
+    authToken?: string;
   }) => Promise<{ url: string; port: number; close: () => Promise<void> }>;
 }>;
 
@@ -368,7 +371,10 @@ async function buildPayloadFromPaths(
 
   const resp = await fetch(`${internalApiUrl}/api/quick-inspect`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(internalAuthToken ? { 'X-Morpho-Token': internalAuthToken } : {}),
+    },
     body: JSON.stringify({ paths }),
   });
 
@@ -534,13 +540,30 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
   const isDev = Boolean(process.env.MORPHO_DEV_URL);
   const serverModulePath = path.join(projectRoot, 'dist-server', 'server', 'createApp.js');
   const mod = await nativeImport(pathToFileURL(serverModulePath).href);
+  internalAuthToken = crypto.randomBytes(24).toString('hex');
   const handle = await mod.startMorphoServer({
     projectRoot,
     port: isDev ? 3847 : 0,
     serveDist: !isDev,
+    authToken: internalAuthToken,
   });
   serverClose = handle.close;
   internalApiUrl = handle.url;
+
+  // Automatically inject the per-session local engine token for Electron renderer requests (fetch/SSE/img/audio/iframe)
+  const localOrigins = [
+    `http://127.0.0.1:${handle.port}/*`,
+    `http://localhost:${handle.port}/*`,
+    ...(isDev ? ['http://127.0.0.1:5173/*', 'http://localhost:5173/*'] : []),
+  ];
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: localOrigins },
+    (details, callback) => {
+      details.requestHeaders['X-Morpho-Token'] = internalAuthToken;
+      callback({ requestHeaders: details.requestHeaders });
+    }
+  );
+
   return { url: handle.url, port: handle.port };
 }
 
@@ -582,6 +605,11 @@ async function createOverlayWindow(): Promise<void> {
   overlayWindow.on('closed', () => {
     overlayWindow = null;
     overlayRendererReady = false;
+  });
+
+  overlayWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  overlayWindow.webContents.on('will-navigate', (ev, url) => {
+    if (!url.startsWith(baseLoadUrl)) ev.preventDefault();
   });
 
   const sep = baseLoadUrl.includes('?') ? '&' : '?';
@@ -631,6 +659,11 @@ async function createMainWindow() {
       overlayWindow.destroy();
       overlayWindow = null;
     }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (ev, url) => {
+    if (!url.startsWith(baseLoadUrl)) ev.preventDefault();
   });
 
   await mainWindow.loadURL(baseLoadUrl);
@@ -715,7 +748,9 @@ ipcMain.handle('morpho:save-as', async (_ev, jobId: string, suggestedName: strin
   });
   if (res.canceled || !res.filePath) return null;
 
-  const infoResp = await fetch(`${internalApiUrl}/api/output-path/${encodeURIComponent(jobId)}`);
+  const infoResp = await fetch(`${internalApiUrl}/api/output-path/${encodeURIComponent(jobId)}`, {
+    headers: internalAuthToken ? { 'X-Morpho-Token': internalAuthToken } : undefined,
+  });
   if (!infoResp.ok) return null;
   const info = (await infoResp.json()) as { filePath: string };
   await fs.copyFile(info.filePath, res.filePath);

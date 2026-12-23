@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { nanoid } from 'nanoid';
 import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
 import { optimize as optimizeSvg } from 'svgo';
@@ -53,7 +54,7 @@ async function normalizeInputForSharp(
   tempDir: string
 ): Promise<{ path: string; cleanup?: string }> {
   if (['bmp', 'ico', 'tga', 'ppm', 'heif', 'qoi', 'jp2'].includes(sourceFormat)) {
-    const decodedPath = path.join(tempDir, `decoded-${Date.now()}.png`);
+    const decodedPath = path.join(tempDir, `decoded-${Date.now()}-${nanoid(6)}.png`);
     await runFfmpeg(['-y', '-i', inputPath, '-frames:v', '1', decodedPath]);
     return { path: decodedPath, cleanup: decodedPath };
   }
@@ -181,12 +182,14 @@ export async function convertImage(
     if (options.grayscale) pipeline = pipeline.grayscale();
     if (options.sharpen) pipeline = pipeline.sharpen();
 
-    // Resizing
+    // Resizing (account for swapped width/height when rotating 90° or 270°)
+    const rotated90 = options.rotate === 90 || options.rotate === 270;
+    const effectiveW = rotated90 ? origMeta.height : origMeta.width;
     let targetW = options.width && options.width > 0 ? Math.round(options.width) : undefined;
     let targetH = options.height && options.height > 0 ? Math.round(options.height) : undefined;
 
-    if (!targetW && !targetH && options.resizePercent && options.resizePercent !== 100 && origMeta.width) {
-      targetW = Math.max(1, Math.round((origMeta.width * options.resizePercent) / 100));
+    if (!targetW && !targetH && options.resizePercent && options.resizePercent !== 100 && effectiveW) {
+      targetW = Math.max(1, Math.round((effectiveW * options.resizePercent) / 100));
     }
 
     if (targetW || targetH) {
@@ -299,7 +302,7 @@ export async function convertImage(
     }
 
     if (['bmp', 'tga', 'ppm', 'qoi', 'jp2'].includes(targetFormat)) {
-      const tmpPng = path.join(tempDir, `tmp-${Date.now()}.png`);
+      const tmpPng = path.join(tempDir, `tmp-${Date.now()}-${nanoid(6)}.png`);
       await pipeline.png().toFile(tmpPng);
       try {
         const extraArgs = targetFormat === 'jp2' ? ['-c:v', 'libopenjpeg'] : [];

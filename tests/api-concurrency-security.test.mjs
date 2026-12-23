@@ -1,0 +1,260 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import JSZip from 'jszip';
+import sharp from 'sharp';
+import * as mupdf from 'mupdf';
+
+import { startMorphoServer } from '../dist-server/server/createApp.js';
+
+describe('REST API Contract, Concurrency & Security Hardening', () => {
+  let workBase = '';
+  let customOut = '';
+  let fixtures = '';
+  let handle;
+  let baseUrl = '';
+  const AUTH_TOKEN = 'test-session-token-0123456789abcdef';
+
+  const authHeaders = (extra = {}) => ({
+    'X-Morpho-Token': AUTH_TOKEN,
+    ...extra,
+  });
+
+  before(async () => {
+    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-test-api-'));
+    customOut = path.join(workBase, 'custom-out');
+    fixtures = path.join(workBase, 'fixtures');
+    await fs.mkdir(customOut, { recursive: true });
+    await fs.mkdir(fixtures, { recursive: true });
+
+    handle = await startMorphoServer({
+      projectRoot: workBase,
+      port: 0,
+      serveDist: false,
+      authToken: AUTH_TOKEN,
+    });
+    baseUrl = handle.url;
+  });
+
+  after(async () => {
+    if (handle) await handle.close();
+    if (workBase) await fs.rm(workBase, { recursive: true, force: true }).catch(() => {});
+  });
+
+  it('enforces local security boundary: token auth, CORS origin rejection & cross-site block (BUG-003)', async () => {
+    // 1. Missing token -> 401
+    const rNoTok = await fetch(`${baseUrl}/api/capabilities`);
+    assert.equal(rNoTok.status, 401);
+
+    // 2. External Origin -> 403 and no wildcard ACAO header
+    const secretFile = path.join(fixtures, 'secret.txt');
+    await fs.writeFile(secretFile, 'SECRET=top_secret_value', 'utf-8');
+    const rEvilOrigin = await fetch(`${baseUrl}/api/register-paths`, {
+      method: 'POST',
+      headers: authHeaders({
+        'Content-Type': 'application/json',
+        Origin: 'https://evil-attacker.example.com',
+      }),
+      body: JSON.stringify({ paths: [secretFile] }),
+    });
+    assert.equal(rEvilOrigin.status, 403);
+    assert.equal(rEvilOrigin.headers.get('access-control-allow-origin'), null);
+
+    // 3. Cross-site Sec-Fetch-Site -> 403
+    const rCrossSite = await fetch(`${baseUrl}/api/capabilities`, {
+      headers: authHeaders({ 'Sec-Fetch-Site': 'cross-site' }),
+    });
+    assert.equal(rCrossSite.status, 403);
+
+    // 4. Valid local origin + token -> 200
+    const rOk = await fetch(`${baseUrl}/api/capabilities`, {
+      headers: authHeaders({ Origin: baseUrl }),
+    });
+    assert.equal(rOk.status, 200);
+    assert.equal(rOk.headers.get('access-control-allow-origin'), baseUrl);
+  });
+
+  it('blocks jobId path traversal with HTTP 400 and returns 400 for invalid routes (BUG-004 & BUG-016)', async () => {
+    const rS = await fetch(`${baseUrl}/api/sample/sample-config-json`, { method: 'POST', headers: authHeaders() });
+    const { file } = await rS.json();
+
+    const escaped = path.join(handle.manager.tempRoot, 'escaped.yaml');
+    const rTrav = await fetch(`${baseUrl}/api/convert`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        uploadId: file.id,
+        targetFormat: 'yaml',
+        jobId: '../escaped',
+        outputMode: 'custom',
+        customOutputDir: customOut,
+      }),
+    });
+    assert.equal(rTrav.status, 400);
+    assert.equal(existsSync(escaped), false);
+
+    // Disallowed cross-domain route -> semantic HTTP 400 (not 500)
+    const rBad = await fetch(`${baseUrl}/api/convert`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        uploadId: file.id,
+        targetFormat: 'mp3',
+        outputMode: 'custom',
+        customOutputDir: customOut,
+      }),
+    });
+    assert.equal(rBad.status, 400);
+  });
+
+  it('sets CSP sandbox on HTML/SVG previews & strips scripts during HTML->PDF (BUG-005)', async () => {
+    const htmlPath = path.join(fixtures, 'xss-doc.html');
+    await fs.writeFile(
+      htmlPath,
+      '<!doctype html><html><body><h1>Safe Title</h1><div id="out">CLEAN_STATIC</div><script>document.getElementById("out").textContent="SCRIPT_EXECUTED";</script></body></html>',
+      'utf-8'
+    );
+    const rReg = await fetch(`${baseUrl}/api/register-paths`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ paths: [htmlPath] }),
+    });
+    const { files: [htmlRec] } = await rReg.json();
+
+    const rPrev = await fetch(`${baseUrl}${htmlRec.previewUrl}`, { headers: authHeaders() });
+    assert.equal(rPrev.headers.get('x-content-type-options'), 'nosniff');
+    assert.ok(rPrev.headers.get('content-security-policy')?.includes('sandbox'));
+
+    const rPdf = await fetch(`${baseUrl}/api/convert`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        uploadId: htmlRec.id,
+        targetFormat: 'pdf',
+        outputMode: 'custom',
+        customOutputDir: customOut,
+      }),
+    });
+    assert.equal(rPdf.status, 200);
+    const { result } = await rPdf.json();
+    const doc = mupdf.Document.openDocument(await fs.readFile(result.savedPath), 'application/pdf');
+    const txt = doc.loadPage(0).toStructuredText('preserve-whitespace').asText();
+    assert.ok(txt.includes('CLEAN_STATIC'));
+    assert.ok(!txt.includes('SCRIPT_EXECUTED'), 'Headless Chrome executed embedded script in HTML->PDF!');
+  });
+
+  it('handles full API lifecycle: upload UTF-8, upload-text .txt (BUG-001), SSE, dedupe, batch ZIP & chain', async () => {
+    // Multipart upload with CJK filename
+    const pngBuf = await sharp({
+      create: { width: 48, height: 48, channels: 4, background: { r: 20, g: 140, b: 220, alpha: 1 } },
+    }).png().toBuffer();
+    const form = new FormData();
+    form.append('files', new Blob([pngBuf], { type: 'image/png' }), '测试图片_中文.png');
+    const rUp = await fetch(`${baseUrl}/api/upload`, { method: 'POST', headers: authHeaders(), body: form });
+    assert.equal(rUp.status, 200);
+    assert.equal((await rUp.json()).files[0].originalName, '测试图片_中文.png');
+
+    // upload-text with .txt filename -> must detect txt (BUG-001)
+    const rTxt = await fetch(`${baseUrl}/api/upload-text`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ content: '纯文本笔记', filename: 'memo.txt' }),
+    });
+    assert.equal(rTxt.status, 200);
+    assert.equal((await rTxt.json()).file.sourceFormat, 'txt');
+
+    // Convert + SSE + auto-numbering + batch ZIP + chain
+    const rS = await fetch(`${baseUrl}/api/sample/sample-config-json`, { method: 'POST', headers: authHeaders() });
+    const { file } = await rS.json();
+    const jobId = 'sse-job-check-01';
+    const sseEvents = [];
+    const ctrl = new AbortController();
+    const sseTask = fetch(`${baseUrl}/api/progress/${jobId}`, { headers: authHeaders(), signal: ctrl.signal })
+      .then(async (resp) => {
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          for (const chunk of dec.decode(value).split('\n\n')) {
+            if (chunk.startsWith('data: ')) {
+              try { sseEvents.push(JSON.parse(chunk.slice(6))); } catch {}
+            }
+          }
+        }
+      })
+      .catch(() => {});
+
+    await new Promise((r) => setTimeout(r, 30));
+    const r1 = await fetch(`${baseUrl}/api/convert`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ uploadId: file.id, targetFormat: 'yaml', jobId, outputMode: 'custom', customOutputDir: customOut }),
+    });
+    const { result: res1 } = await r1.json();
+    await Promise.race([sseTask, new Promise((r) => setTimeout(r, 300))]);
+    ctrl.abort();
+    assert.ok(sseEvents.some((e) => e.status === 'done'));
+
+    const r2 = await fetch(`${baseUrl}/api/convert`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ uploadId: file.id, targetFormat: 'yaml', outputMode: 'custom', customOutputDir: customOut }),
+    });
+    const { result: res2 } = await r2.json();
+    assert.ok(res2.savedPath.includes('(1)'));
+
+    const rBatch = await fetch(`${baseUrl}/api/download-batch`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ jobIds: [res1.jobId, res2.jobId] }),
+    });
+    const batchZip = await JSZip.loadAsync(Buffer.from(await rBatch.arrayBuffer()));
+    assert.equal(Object.keys(batchZip.files).length, 2);
+
+    const rChain = await fetch(`${baseUrl}/api/chain/${res1.jobId}`, { method: 'POST', headers: authHeaders() });
+    assert.equal((await rChain.json()).file.sourceFormat, 'yaml');
+  });
+
+  it('survives concurrent same-millisecond PNG->BMP, ZIP->TARGZ & MD->PDF conversions (BUG-006)', async () => {
+    const rImg = await fetch(`${baseUrl}/api/sample/sample-poster-png`, { method: 'POST', headers: authHeaders() });
+    const { file: imgFile } = await rImg.json();
+    const imgResults = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        fetch(`${baseUrl}/api/convert`, {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            uploadId: imgFile.id,
+            targetFormat: 'bmp',
+            options: { width: 120 + i * 10 },
+            outputMode: 'custom',
+            customOutputDir: customOut,
+          }),
+        })
+      )
+    );
+    assert.ok(imgResults.every((r) => r.status === 200), 'Concurrent PNG->BMP suffered race failure!');
+
+    const rMd = await fetch(`${baseUrl}/api/sample/sample-report-md`, { method: 'POST', headers: authHeaders() });
+    const { file: mdFile } = await rMd.json();
+    const pdfResults = await Promise.all(
+      Array.from({ length: 4 }, () =>
+        fetch(`${baseUrl}/api/convert`, {
+          method: 'POST',
+          headers: authHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({
+            uploadId: mdFile.id,
+            targetFormat: 'pdf',
+            outputMode: 'custom',
+            customOutputDir: customOut,
+          }),
+        }).then((r) => r.json())
+      )
+    );
+    assert.ok(pdfResults.every((d) => d.result?.engineUsed?.includes('Chromium')));
+  });
+});

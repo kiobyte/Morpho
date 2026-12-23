@@ -15,6 +15,7 @@ interface AudioLabProps {
   sourceMeta?: FileMetadata;
   outputMeta?: FileMetadata;
   reencoding: boolean;
+  canLiveTune?: boolean;
   lang: Lang;
   onReencode: (patch: Partial<ConversionOptions>) => Promise<void>;
 }
@@ -58,6 +59,7 @@ export function AudioLab({
   sourceMeta,
   outputMeta,
   reencoding,
+  canLiveTune = true,
   lang,
   onReencode,
 }: AudioLabProps) {
@@ -147,6 +149,17 @@ export function AudioLab({
       stopSources();
     };
   }, [sourceUrl, outputUrl]);
+
+  // Properly release Web AudioContext on unmount to prevent Chromium AudioContext quota exhaustion
+  useEffect(() => {
+    return () => {
+      stopSources();
+      if (ctxRef.current) {
+        ctxRef.current.close().catch(() => {});
+        ctxRef.current = null;
+      }
+    };
+  }, []);
 
   const startPlaybackAt = (offsetSec: number) => {
     const ctx = ctxRef.current;
@@ -527,7 +540,8 @@ export function AudioLab({
         </div>
       </div>
 
-      {/* Inline Bitrate & Channel Re-Encode Strip (Properly segmented with synced active states) */}
+      {/* Inline Bitrate & Channel Re-Encode Strip (hidden in read-only history snapshots) */}
+      {canLiveTune && (
       <div className="rounded-lg border border-[var(--border)] bg-[var(--bg-surface)]/55 p-3 space-y-2.5">
         <div className="flex items-center justify-between text-[11.5px]">
           <span className="font-medium text-[var(--ink-2)]">
@@ -604,6 +618,7 @@ export function AudioLab({
           </button>
         </div>
       </div>
+      )}
     </div>
   );
 }

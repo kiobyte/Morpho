@@ -11,7 +11,9 @@
     "build": "vite build && tsc -p tsconfig.server.json && tsc -p tsconfig.electron.json && node scripts/emit-electron-cjs.mjs",
     "dist": "pnpm run build && electron-builder --win --dir",
     "dist:installer": "pnpm run build && electron-builder --win",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.electron.json --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
+    "test": "pnpm run typecheck && pnpm run build && node --test --test-concurrency=1 tests/*.test.mjs",
+    "test:quick": "node --test --test-concurrency=1 tests/registry-sniffer.test.mjs tests/api-concurrency-security.test.mjs"
   },
   "build": {
     "appId": "com.morpho.desktop",

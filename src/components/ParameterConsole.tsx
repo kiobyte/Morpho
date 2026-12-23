@@ -402,11 +402,11 @@ export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConso
               {lang === 'zh' ? '采样率与声道' : 'Sample Rate & Channels'}
             </span>
             <div className="flex flex-wrap gap-1.5">
-              {([48000, 44100, 22050] as const).map((sr) => (
+              {(target === 'opus' ? ([48000] as const) : ([48000, 44100, 22050] as const)).map((sr) => (
                 <SegChip
                   key={sr}
                   label={`${sr / 1000}kHz`}
-                  active={(opts.sampleRate ?? 44100) === sr}
+                  active={(opts.sampleRate ?? (target === 'opus' ? 48000 : 44100)) === sr}
                   onClick={() => onUpdateOptions({ sampleRate: sr })}
                 />
               ))}

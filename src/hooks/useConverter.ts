@@ -45,7 +45,10 @@ function makeDefaultOptions(targetFormat: string): ConversionOptions {
   if (['mp4', 'webm', 'mkv', 'mov'].includes(targetFormat)) {
     return { resolution: 'original', crf: 23, fps: 0, muteAudio: false };
   }
-  if (['mp3', 'aac', 'm4a', 'ogg', 'opus'].includes(targetFormat)) {
+  if (targetFormat === 'opus') {
+    return { audioBitrate: '192k', sampleRate: 48000, channels: 'stereo', normalizeAudio: false };
+  }
+  if (['mp3', 'aac', 'm4a', 'ogg'].includes(targetFormat)) {
     return { audioBitrate: '192k', sampleRate: 44100, channels: 'stereo', normalizeAudio: false };
   }
   if (['json', 'yaml', 'xml', 'css'].includes(targetFormat)) {
@@ -65,7 +68,7 @@ export function useConverter() {
   const [loadingCaps, setLoadingCaps] = useState(true);
   const [items, setItems] = useState<UploadedFileItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [syncSameCategory, setSyncSameCategory] = useState(true);
+  const [syncSameCategory, setSyncSameCategory] = useState(false);
   const [history, setHistory] = useState<HistoryRecord[]>([]);
   const [uploading, setUploading] = useState(false);
   const [preferredTargetOverride, setPreferredTargetOverride] = useState<string | null>(null);
@@ -578,7 +581,7 @@ export function useConverter() {
     });
     await Promise.all(workers);
 
-    if (okCount > 0) {
+    if (okCount === targets.length) {
       soundEngine.playComplete();
       const allVirtual = targets.every((t) => !t.nativePath);
       const destNote =
@@ -588,8 +591,11 @@ export function useConverter() {
             ? '源文件同目录'
             : defaultOutputDir.split(/[\\/]/).pop() || 'Morpho Output';
       showToast(`转换完成：${okCount}/${targets.length} 个文件已保存至 ${destNote}`, 'success');
+    } else if (okCount > 0) {
+      soundEngine.playClick(340);
+      showToast(`部分完成：${okCount}/${targets.length} 成功，${targets.length - okCount} 个失败`, 'error');
     } else {
-      showToast('部分文件转换失败，请检查详情', 'error');
+      showToast('文件转换失败，请检查错误详情', 'error');
     }
   }, [items, convertSingleItem, showToast, outputMode, customOutputDir, defaultOutputDir]);
 

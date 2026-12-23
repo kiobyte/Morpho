@@ -267,9 +267,13 @@ export function SettingsView({
                     <p className="text-[14px] font-semibold text-[var(--ink)]">
                       {lang === 'zh' ? '启用资源管理器快捷键悬浮快转' : 'Enable Explorer Quick-Convert'}
                     </p>
-                    {quickSettings.enabled && (
+                    {!window.morphoDesktop ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink-3)] whitespace-nowrap">
+                        {lang === 'zh' ? '仅桌面客户端可用' : 'Desktop App Only'}
+                      </span>
+                    ) : quickSettings.enabled ? (
                       <span
-                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${
                           quickSettings.registered
                             ? 'bg-[var(--success-soft)] text-[var(--success)]'
                             : 'bg-[var(--warning-soft)] text-[var(--warning)]'
@@ -287,7 +291,7 @@ export function SettingsView({
                           </>
                         )}
                       </span>
-                    )}
+                    ) : null}
                   </div>
                   <p className="mt-0.5 text-[12.5px] text-[var(--ink-2)]">
                     {lang === 'zh'
@@ -299,18 +303,23 @@ export function SettingsView({
               <button
                 type="button"
                 role="switch"
-                aria-checked={quickSettings.enabled}
+                disabled={!window.morphoDesktop}
+                aria-checked={Boolean(window.morphoDesktop && quickSettings.enabled)}
                 onClick={() => {
                   soundEngine.playClick(580);
                   void onUpdateQuickSettings({ enabled: !quickSettings.enabled });
                 }}
-                className={`relative h-6 w-11 shrink-0 rounded-full transition-colors cursor-pointer ${
-                  quickSettings.enabled ? 'bg-[var(--accent)]' : 'bg-[var(--slider-track)]'
+                className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
+                  !window.morphoDesktop
+                    ? 'bg-[var(--slider-track)] opacity-50 cursor-not-allowed'
+                    : quickSettings.enabled
+                      ? 'bg-[var(--accent)] cursor-pointer'
+                      : 'bg-[var(--slider-track)] cursor-pointer'
                 }`}
               >
                 <span
                   className={`block h-5 w-5 rounded-full bg-white shadow-xs transition-transform ${
-                    quickSettings.enabled ? 'translate-x-5.5' : 'translate-x-0.5'
+                    window.morphoDesktop && quickSettings.enabled ? 'translate-x-5.5' : 'translate-x-0.5'
                   }`}
                 />
               </button>
@@ -450,18 +459,18 @@ export function SettingsView({
                   </p>
                 </div>
               </div>
-              <div className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-1">
+              <div className="inline-flex shrink-0 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-1">
                 <button
                   type="button"
                   onClick={() => {
                     soundEngine.playClick(580);
                     onChangeTheme('light');
                   }}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                     theme === 'light' ? 'bg-[var(--bg-canvas)] text-[var(--ink)] shadow-xs' : 'text-[var(--ink-2)]'
                   }`}
                 >
-                  <Sun size={14} />
+                  <Sun size={14} className="shrink-0" />
                   <span>{lang === 'zh' ? '浅色' : 'Light'}</span>
                 </button>
                 <button
@@ -470,11 +479,11 @@ export function SettingsView({
                     soundEngine.playClick(580);
                     onChangeTheme('dark');
                   }}
-                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                  className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                     theme === 'dark' ? 'bg-[var(--bg-canvas)] text-[var(--ink)] shadow-xs' : 'text-[var(--ink-2)]'
                   }`}
                 >
-                  <Moon size={14} />
+                  <Moon size={14} className="shrink-0" />
                   <span>{lang === 'zh' ? '深色' : 'Dark'}</span>
                 </button>
               </div>
@@ -494,7 +503,7 @@ export function SettingsView({
                   </p>
                 </div>
               </div>
-              <div className="inline-flex rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-1">
+              <div className="inline-flex shrink-0 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] p-1">
                 {(['zh', 'en'] as const).map((code) => (
                   <button
                     key={code}
@@ -503,7 +512,7 @@ export function SettingsView({
                       soundEngine.playClick(560);
                       onChangeLang(code);
                     }}
-                    className={`rounded-lg px-3 py-1.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                    className={`rounded-lg px-3 py-1.5 text-[12.5px] font-medium whitespace-nowrap transition-colors cursor-pointer ${
                       lang === code ? 'bg-[var(--bg-canvas)] text-[var(--ink)] shadow-xs' : 'text-[var(--ink-2)]'
                     }`}
                   >
