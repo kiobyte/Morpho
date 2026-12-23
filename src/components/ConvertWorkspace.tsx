@@ -160,6 +160,7 @@ function groupValidTargets(
     const commonIds = new Set(['webp', 'png', 'jpg', 'avif', 'gif', 'ico']);
     const proIds = new Set(['tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2']);
     const docVecIds = new Set(['pdf', 'svg']);
+    const ocrIds = new Set(['txt', 'md', 'docx']);
     const videoIds = new Set(['mp4', 'webm', 'mov', 'mkv', 'apng']);
     const devIds = new Set(['ascii', 'base64', 'datauri', 'hash']);
 
@@ -167,6 +168,7 @@ function groupValidTargets(
       { key: 'common', title: lang === 'zh' ? '常用图像格式' : 'Common Images', items: defs.filter((f) => commonIds.has(f.id)) },
       { key: 'pro', title: lang === 'zh' ? '无损与专业位图' : 'Lossless & Pro Raster', items: defs.filter((f) => proIds.has(f.id)) },
       { key: 'docvec', title: lang === 'zh' ? '文档与矢量封装' : 'Document & Vector', items: defs.filter((f) => docVecIds.has(f.id)) },
+      { key: 'ocr', title: lang === 'zh' ? '离线 OCR 文字识别' : 'Offline OCR Text Extraction', items: defs.filter((f) => ocrIds.has(f.id)) },
       { key: 'vid', title: lang === 'zh' ? '转为视频与动图' : 'Video & Animation', items: defs.filter((f) => videoIds.has(f.id)) },
       { key: 'dev', title: lang === 'zh' ? '开发者编码' : 'Developer Encoding', items: defs.filter((f) => devIds.has(f.id)) },
     ].filter((g) => g.items.length > 0);

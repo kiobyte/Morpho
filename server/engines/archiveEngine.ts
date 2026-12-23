@@ -2,10 +2,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
+import { spawn } from 'node:child_process';
 import { nanoid } from 'nanoid';
 import JSZip from 'jszip';
 import * as tar from 'tar';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
+import { ConversionCancelledError } from './mediaEngine.js';
+import { resolveSevenZipCommand } from './sevenZipLocator.js';
 
 const gzip = promisify(zlib.gzip);
 const gunzip = promisify(zlib.gunzip);
@@ -17,6 +20,130 @@ export interface ArchiveConvertResult {
   textPreview?: string;
   archiveEntries?: ArchiveEntryInfo[];
   commandSummary?: string;
+}
+
+function runSevenZip(
+  cmd: string,
+  args: string[],
+  cwd?: string,
+  signal?: AbortSignal
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new ConversionCancelledError());
+      return;
+    }
+    const proc = spawn(cmd, args, { cwd, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        proc.kill('SIGTERM');
+      } catch {}
+      setTimeout(() => {
+        try {
+          proc.kill('SIGKILL');
+        } catch {}
+      }, 250);
+      reject(new ConversionCancelledError());
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    proc.stdout.on('data', (d) => (stdout += d.toString('utf-8')));
+    proc.stderr.on('data', (d) => (stderr += d.toString('utf-8')));
+    proc.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+    proc.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (code === 0) {
+        resolve({ stdout, stderr });
+      } else {
+        const combined = `${stderr}\n${stdout}`;
+        if (/wrong password|encrypted|can not open encrypted/i.test(combined)) {
+          reject(new Error('该压缩包已设置密码加密，暂不支持无密码直接解包'));
+        } else {
+          reject(new Error(stderr.trim() || stdout.trim() || `7-Zip 执行失败 (exit ${code})`));
+        }
+      }
+    });
+  });
+}
+
+/**
+ * Security sanitizer after 7-Zip extraction:
+ * Removes any symbolic links and verifies every extracted entry resolves strictly inside resolvedRoot.
+ */
+async function sanitizeExtractedTree(resolvedRoot: string, currentDir = resolvedRoot): Promise<void> {
+  const items = await fs.readdir(currentDir, { withFileTypes: true });
+  for (const item of items) {
+    const full = path.resolve(currentDir, item.name);
+    if (!full.startsWith(resolvedRoot + path.sep)) {
+      await fs.rm(full, { recursive: true, force: true }).catch(() => {});
+      continue;
+    }
+    const lst = await fs.lstat(full);
+    if (lst.isSymbolicLink()) {
+      await fs.unlink(full).catch(() => {});
+      continue;
+    }
+    if (lst.isDirectory()) {
+      await sanitizeExtractedTree(resolvedRoot, full);
+    }
+  }
+}
+
+export async function inspectArchiveWithSevenZip(archivePath: string): Promise<ArchiveEntryInfo[]> {
+  const cmd = await resolveSevenZipCommand();
+  const { stdout } = await runSevenZip(cmd, ['l', '-slt', '-p', archivePath]);
+  const entries: ArchiveEntryInfo[] = [];
+  const blocks = stdout.split(/\r?\n\r?\n+/);
+  for (const block of blocks) {
+    const lines = block.split(/\r?\n/);
+    let entryPath = '';
+    let size = 0;
+    let compressedSize: number | undefined;
+    let isDir = false;
+    let hasFields = false;
+    for (const line of lines) {
+      const m = line.match(/^([A-Za-z ]+)\s*=\s*(.*)$/);
+      if (!m) continue;
+      const k = m[1].trim();
+      const v = m[2].trim();
+      if (k === 'Path') {
+        entryPath = v.replace(/\\/g, '/');
+        hasFields = true;
+      } else if (k === 'Size' && /^\d+$/.test(v)) {
+        size = Number(v);
+      } else if (k === 'Packed Size' && /^\d+$/.test(v)) {
+        compressedSize = Number(v);
+      } else if (k === 'Folder' && v === '+') {
+        isDir = true;
+      }
+    }
+    if (hasFields && entryPath && path.resolve(entryPath) !== path.resolve(archivePath)) {
+      entries.push({
+        name: isDir && !entryPath.endsWith('/') ? `${entryPath}/` : entryPath,
+        size,
+        compressedSize,
+        isDir,
+      });
+    }
+  }
+  return entries;
 }
 
 async function listEntriesRecursive(baseDir: string, currentDir = baseDir): Promise<ArchiveEntryInfo[]> {
@@ -95,12 +222,24 @@ export async function packSingleFileToArchive(
     };
   }
 
-  // tar or targz
+  // tar, targz, or 7z
   const stageDir = path.join(tempDir, `stage-${Date.now()}-${nanoid(6)}`);
   await fs.mkdir(stageDir, { recursive: true });
   try {
     const safeName = path.basename(originalName);
     await fs.writeFile(path.join(stageDir, safeName), rawBuf);
+    if (targetFormat === '7z') {
+      const cmd = await resolveSevenZipCommand();
+      await runSevenZip(cmd, ['a', '-t7z', `-mx=${level}`, '-y', '-bd', outputPath, safeName], stageDir);
+      onProgress?.(100, '7Z 归档完成');
+      return {
+        outputPath,
+        engineUsed: '7-Zip (LZMA2)',
+        metadata: { entries: 1, format: '7Z' },
+        archiveEntries: [{ name: safeName, size: rawBuf.length, isDir: false }],
+        commandSummary: `7z a -t7z -mx=${level} ${safeName}`,
+      };
+    }
     await tar.create(
       {
         file: outputPath,
@@ -129,7 +268,8 @@ export async function convertArchive(
   outputPath: string,
   options: ConversionOptions,
   tempDir: string,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
 ): Promise<ArchiveConvertResult> {
   const level = Math.min(9, Math.max(1, options.compressionLevel ?? 6));
   const extractDir = path.join(tempDir, `extract-${Date.now()}-${nanoid(6)}`);
@@ -159,6 +299,10 @@ export async function convertArchive(
           await fs.writeFile(dest, content);
         }
       }
+    } else if (sourceFormat === '7z' || sourceFormat === 'rar') {
+      const cmd = await resolveSevenZipCommand();
+      await runSevenZip(cmd, ['x', '-y', '-bd', '-p', `-o${resolvedExtractRoot}`, inputPath], undefined, signal);
+      await sanitizeExtractedTree(resolvedExtractRoot);
     } else if (sourceFormat === 'tar' || sourceFormat === 'targz') {
       await tar.extract({ file: inputPath, cwd: extractDir });
     } else if (sourceFormat === 'gz') {
@@ -188,11 +332,31 @@ export async function convertArchive(
       onProgress?.(100, '归档清单导出完成');
       return {
         outputPath,
-        engineUsed: 'Morpho Archive Inspector',
+        engineUsed: sourceFormat === '7z' || sourceFormat === 'rar' ? '7-Zip + Morpho Inspector' : 'Morpho Archive Inspector',
         metadata: { entries: entries.length, format: 'JSON' },
         textPreview: manifest.slice(0, 10000),
         archiveEntries: entries,
         commandSummary: `archive-inspect (${entries.length} entries)`,
+      };
+    }
+
+    if (targetFormat === '7z') {
+      const cmd = await resolveSevenZipCommand();
+      await fs.unlink(outputPath).catch(() => {});
+      const topItems = await fs.readdir(extractDir);
+      if (topItems.length === 0) {
+        // 7z requires at least one item or empty archive creation
+        await runSevenZip(cmd, ['a', '-t7z', `-mx=${level}`, '-y', '-bd', outputPath], extractDir, signal);
+      } else {
+        await runSevenZip(cmd, ['a', '-t7z', `-mx=${level}`, '-y', '-bd', outputPath, ...topItems], extractDir, signal);
+      }
+      onProgress?.(100, '7Z 重打包完成');
+      return {
+        outputPath,
+        engineUsed: '7-Zip (LZMA2)',
+        metadata: { entries: entries.length, format: '7Z' },
+        archiveEntries: entries,
+        commandSummary: `${sourceFormat} -> 7z -mx=${level} (${entries.length} items)`,
       };
     }
 
@@ -208,7 +372,7 @@ export async function convertArchive(
       onProgress?.(100, 'ZIP 重打包完成');
       return {
         outputPath,
-        engineUsed: 'JSZip (DEFLATE)',
+        engineUsed: sourceFormat === '7z' || sourceFormat === 'rar' ? '7-Zip + JSZip (DEFLATE)' : 'JSZip (DEFLATE)',
         metadata: { entries: entries.length, format: 'ZIP' },
         archiveEntries: entries,
         commandSummary: `${sourceFormat} -> zip (${entries.length} items)`,

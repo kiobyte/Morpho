@@ -26,6 +26,11 @@ import { convert as htmlToText } from 'html-to-text';
 import sharp from 'sharp';
 import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
+import {
+  detectOcrCapabilities,
+  recognizeImageFile,
+  writeOcrOutputDocument,
+} from './ocrEngine.js';
 
 export interface DocConvertResult {
   outputPath: string;
@@ -757,6 +762,62 @@ async function extractPdfText(inputPath: string): Promise<{ text: string; pages:
   }
 }
 
+async function ocrScannedPdfToDocument(
+  inputPath: string,
+  targetFormat: string,
+  outputPath: string,
+  options: ConversionOptions,
+  tempDir: string,
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
+): Promise<DocConvertResult> {
+  const mupdf = await import('mupdf');
+  const bytes = await fs.readFile(inputPath);
+  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
+  const totalPages = Math.max(1, doc.countPages());
+  const maxPages = Math.min(totalPages, 30);
+  const scale = 2.5; // ~180–220 DPI for crisp Chinese/English glyph clarity
+  const matrix = mupdf.Matrix.scale(scale, scale);
+
+  const ocrPages: Array<{ pageNumber: number; text: string }> = [];
+  let engineUsed = 'Offline OCR';
+  let languageUsed: string = options.ocrLanguage || 'auto';
+
+  try {
+    for (let i = 0; i < maxPages; i++) {
+      if (signal?.aborted) throw new ConversionCancelledError();
+      onProgress?.(
+        18 + Math.round(((i + 0.3) / maxPages) * 70),
+        `离线 OCR 正在识别第 ${i + 1}/${maxPages} 页...`
+      );
+      const page = doc.loadPage(i);
+      const tmpPng = path.join(tempDir, `pdf-ocr-p${i + 1}-${Date.now()}-${nanoid(6)}.png`);
+      try {
+        const pixmap = page.toPixmap(matrix, mupdf.ColorSpace.DeviceRGB, false, true);
+        try {
+          await fs.writeFile(tmpPng, Buffer.from(pixmap.asPNG()));
+        } finally {
+          pixmap.destroy();
+        }
+        const rec = await recognizeImageFile(tmpPng, tempDir, options.ocrLanguage || 'auto', signal);
+        engineUsed = `MuPDF + ${rec.engineUsed}`;
+        languageUsed = rec.languageUsed;
+        ocrPages.push({ pageNumber: i + 1, text: rec.text });
+      } finally {
+        page.destroy();
+        await fs.unlink(tmpPng).catch(() => {});
+      }
+    }
+  } finally {
+    doc.destroy();
+  }
+
+  onProgress?.(92, `正在导出 OCR ${targetFormat.toUpperCase()} 文档...`);
+  const written = await writeOcrOutputDocument(ocrPages, targetFormat, outputPath, engineUsed, languageUsed);
+  onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
+  return written;
+}
+
 export async function convertDocument(
   inputPath: string,
   sourceFormat: string,
@@ -847,9 +908,27 @@ export async function convertDocument(
     mdText = turndown.turndown(htmlBody);
     plainText = htmlToText(htmlBody, { wordwrap: false });
   } else if (sourceFormat === 'pdf') {
+    const isTextDocTarget = ['txt', 'md', 'docx'].includes(targetFormat);
+    if (isTextDocTarget && options.ocrMode === 'force') {
+      return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
+    }
+
     const extracted = await extractPdfText(inputPath);
     plainText = extracted.text.trim();
     pageCount = extracted.pages;
+
+    // Auto-detect scanned image-only PDFs (near-empty selectable text layer) and route to offline OCR
+    if (
+      isTextDocTarget &&
+      options.ocrMode !== 'off' &&
+      plainText.replace(/\s+/g, '').length < 16
+    ) {
+      const ocrCaps = await detectOcrCapabilities();
+      if (ocrCaps.available) {
+        return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
+      }
+    }
+
     mdText = plainText;
     htmlBody = plainText
       .split(/\r?\n\r?\n+/)

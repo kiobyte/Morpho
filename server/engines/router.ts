@@ -20,7 +20,13 @@ import { convertImage, probeImageMetadata } from './imageEngine.js';
 import { ConversionCancelledError, convertMedia, probeMediaMetadata } from './mediaEngine.js';
 import { convertData } from './dataEngine.js';
 import { convertDocument } from './docEngine.js';
-import { convertArchive, inspectZipEntries, packSingleFileToArchive } from './archiveEngine.js';
+import {
+  convertArchive,
+  inspectArchiveWithSevenZip,
+  inspectZipEntries,
+  packSingleFileToArchive,
+} from './archiveEngine.js';
+import { ocrImageToDocument } from './ocrEngine.js';
 import { convertEncodingOrUtility } from './encodeEngine.js';
 import {
   compressPdf,
@@ -145,6 +151,14 @@ export class ConversionManager {
         return { metadata: { entries: entries.length, format: 'ZIP' } };
       } catch {
         return { metadata: { format: 'ZIP' } };
+      }
+    }
+    if (cat === 'archive' && (formatId === '7z' || formatId === 'rar')) {
+      try {
+        const entries = await inspectArchiveWithSevenZip(filePath);
+        return { metadata: { entries: entries.length, format: formatId.toUpperCase() } };
+      } catch {
+        return { metadata: { format: formatId.toUpperCase() } };
       }
     }
     if (['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'ndjson', 'ini', 'env', 'md', 'html', 'txt', 'srt', 'vtt', 'ass', 'css', 'base64', 'hex'].includes(formatId)) {
@@ -317,14 +331,15 @@ export class ConversionManager {
           outputPath,
           options,
           this.tempRoot,
-          emitProgress
+          emitProgress,
+          controller.signal
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;
         textPreview = res.textPreview;
         archiveEntries = res.archiveEntries;
         commandSummary = res.commandSummary;
-      } else if (['zip', 'tar', 'targz', 'gz'].includes(targetFormat)) {
+      } else if (['zip', 'tar', 'targz', 'gz', '7z'].includes(targetFormat)) {
         const res = await packSingleFileToArchive(
           upload.filePath,
           upload.originalName,
@@ -339,7 +354,24 @@ export class ConversionManager {
         archiveEntries = res.archiveEntries;
         commandSummary = res.commandSummary;
       }
-      // Route 3: Images
+      // Route 3a: Image -> Offline OCR Document (TXT / MD / DOCX)
+      else if (srcCat === 'image' && ['txt', 'md', 'docx'].includes(targetFormat)) {
+        const res = await ocrImageToDocument(
+          upload.filePath,
+          upload.sourceFormat,
+          targetFormat,
+          outputPath,
+          options,
+          this.tempRoot,
+          emitProgress,
+          controller.signal
+        );
+        engineUsed = res.engineUsed;
+        metadata = res.metadata;
+        textPreview = res.textPreview;
+        commandSummary = res.commandSummary;
+      }
+      // Route 3b: Images
       else if (srcCat === 'image') {
         const res = await convertImage(
           upload.filePath,

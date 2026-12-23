@@ -825,6 +825,31 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     canOutput: true,
     engine: 'Node zlib',
   },
+  {
+    id: '7z',
+    label: '7Z',
+    ext: '7z',
+    category: 'archive',
+    mimeTypes: ['application/x-7z-compressed'],
+    descriptionZh: '7-Zip 高压缩率归档容器，支持与 ZIP/TAR 无损互转',
+    descriptionEn: 'High-ratio 7-Zip archive container (LZMA2)',
+    canInput: true,
+    canOutput: true,
+    engine: '7-Zip',
+    recommended: true,
+  },
+  {
+    id: 'rar',
+    label: 'RAR',
+    ext: 'rar',
+    category: 'archive',
+    mimeTypes: ['application/vnd.rar', 'application/x-rar-compressed'],
+    descriptionZh: 'WinRAR 压缩包解包与无损重打包为 ZIP / 7Z / TAR.GZ',
+    descriptionEn: 'RAR4 / RAR5 archive unpacking & repacking',
+    canInput: true,
+    canOutput: false,
+    engine: '7-Zip',
+  },
 
   // ==================== CODE & ENCODING ====================
   {
@@ -891,7 +916,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
 ];
 
 const IMAGE_INPUTS = ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'svg', 'heif', 'tga', 'ppm', 'qoi', 'jp2'];
-const IMAGE_OUTPUTS = ['webp', 'avif', 'png', 'jpg', 'gif', 'ico', 'tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2', 'pdf', 'svg', 'ascii', 'base64', 'datauri', 'hash'];
+const IMAGE_OUTPUTS = ['webp', 'avif', 'png', 'jpg', 'gif', 'ico', 'tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2', 'pdf', 'svg', 'txt', 'md', 'docx', 'ascii', 'base64', 'datauri', 'hash'];
 
 const VIDEO_INPUTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp'];
 const VIDEO_ONLY_OUTPUTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp', 'gif', 'webp', 'apng'];
@@ -909,7 +934,7 @@ const DATA_OUTPUTS = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjs
 export function buildConversionMap(): Record<string, string[]> {
   const map: Record<string, string[]> = {};
 
-  // 1. Images -> All raster formats + PDF/SVG/ASCII/Base64/DataURI (+ Video/APNG for animated GIF)
+  // 1. Images -> All raster formats + PDF/SVG/OCR(TXT/MD/DOCX)/ASCII/Base64/DataURI (+ Video/APNG for animated GIF)
   for (const src of IMAGE_INPUTS) {
     const extra = src === 'gif' ? ['mp4', 'webm', 'mov', 'mkv', 'apng'] : [];
     const ordered = [...IMAGE_OUTPUTS.filter((t) => t !== src), ...extra];
@@ -971,11 +996,13 @@ export function buildConversionMap(): Record<string, string[]> {
   map['vtt'] = ['srt', 'ass', 'txt', 'csv', 'json', 'html'];
   map['ass'] = ['srt', 'vtt', 'txt', 'csv', 'json', 'html'];
 
-  // 7. Archives -> Strictly Archive formats + Directory Manifest JSON + Checksum
-  map['zip'] = ['targz', 'tar', 'json', 'hash'];
-  map['tar'] = ['zip', 'targz', 'gz', 'json', 'hash'];
-  map['targz'] = ['zip', 'tar', 'json', 'hash'];
+  // 7. Archives -> Strictly Archive formats (including 7z & RAR) + Directory Manifest JSON + Checksum
+  map['zip'] = ['targz', 'tar', '7z', 'json', 'hash'];
+  map['tar'] = ['zip', 'targz', '7z', 'gz', 'json', 'hash'];
+  map['targz'] = ['zip', 'tar', '7z', 'json', 'hash'];
   map['gz'] = ['zip', 'txt', 'hash'];
+  map['7z'] = ['zip', 'targz', 'tar', 'json', 'hash'];
+  map['rar'] = ['zip', 'targz', 'tar', '7z', 'json', 'hash'];
 
   // 8. Code & Encodings
   map['css'] = ['css', 'txt', 'hash'];

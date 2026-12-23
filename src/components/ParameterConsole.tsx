@@ -160,7 +160,10 @@ export function ParameterConsole({
   const isDataTarget = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'sql', 'ts', 'css'].includes(target);
   const isPdfOrHtmlTarget =
     (target === 'html' || (target === 'pdf' && item.sourceFormat !== 'pdf')) && item.category !== 'image';
-  const isArchiveTarget = ['zip', 'targz', 'gz'].includes(target);
+  const isOcrTarget =
+    (item.category === 'image' || item.sourceFormat === 'pdf') &&
+    ['txt', 'md', 'docx'].includes(target);
+  const isArchiveTarget = ['zip', 'targz', 'gz', '7z'].includes(target);
 
   const pdfTotalPages = item.metadata?.pages;
   const pdfRangePreview = useMemo(() => {
@@ -1568,6 +1571,67 @@ export function ParameterConsole({
         </div>
       )}
 
+      {/* OFFLINE OCR OPTIONS (Image / Scanned PDF -> TXT / MD / DOCX) */}
+      {isOcrTarget && (
+        <div className="space-y-3">
+          {item.sourceFormat === 'pdf' && (
+            <div className="space-y-1.5">
+              <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? '扫描件 PDF 文字识别策略' : 'PDF Text / OCR Strategy'}
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    { id: 'auto', zh: '自动检测扫描件', en: 'Auto Scanned' },
+                    { id: 'force', zh: '强制离线 OCR', en: 'Force OCR' },
+                    { id: 'off', zh: '仅提取文字层', en: 'Text Layer Only' },
+                  ] as const
+                ).map((m) => (
+                  <SegChip
+                    key={m.id}
+                    label={lang === 'zh' ? m.zh : m.en}
+                    active={(opts.ocrMode ?? 'auto') === m.id}
+                    onClick={() => onUpdateOptions({ ocrMode: m.id })}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(item.category === 'image' || (opts.ocrMode ?? 'auto') !== 'off') && (
+            <div className="space-y-1.5">
+              <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? '离线 OCR 识别语言' : 'Offline OCR Language'}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'auto', zh: '自动识别', en: 'Auto' },
+                    { id: 'zh-Hans', zh: '简体中文', en: 'Chinese (Simp)' },
+                    { id: 'zh+en', zh: '中英混合', en: 'ZH + EN' },
+                    { id: 'zh-Hant', zh: '繁體中文', en: 'Chinese (Trad)' },
+                    { id: 'en', zh: 'English', en: 'English' },
+                    { id: 'ja', zh: '日本語', en: 'Japanese' },
+                  ] as const
+                ).map((l) => (
+                  <SegChip
+                    key={l.id}
+                    label={lang === 'zh' ? l.zh : l.en}
+                    active={(opts.ocrLanguage ?? 'auto') === l.id}
+                    onClick={() => onUpdateOptions({ ocrLanguage: l.id })}
+                  />
+                ))}
+              </div>
+              <p className="text-[11px] text-[var(--ink-3)]">
+                {lang === 'zh'
+                  ? '纯本地离线识别，Windows 10/11 优先调用原生 Windows.Media.Ocr，其余平台自动回退本地 Tesseract。'
+                  : '100% offline recognition via native Windows.Media.Ocr on Windows 10/11 or local Tesseract fallback.'}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* ARCHIVE COMPRESSION */}
       {isArchiveTarget && (
         <RotaryDial
@@ -1579,7 +1643,7 @@ export function ParameterConsole({
         />
       )}
 
-      {!isImageTarget && !isPdfToImageTarget && !isPdfToolboxTarget && !isVideoFrameTarget && !isVideoTarget && !isAudioTarget && !isDataTarget && !isPdfOrHtmlTarget && !isArchiveTarget && (
+      {!isImageTarget && !isPdfToImageTarget && !isPdfToolboxTarget && !isVideoFrameTarget && !isVideoTarget && !isAudioTarget && !isDataTarget && !isPdfOrHtmlTarget && !isOcrTarget && !isArchiveTarget && (
         <p className="text-[11.5px] text-[var(--ink-3)]">
           {lang === 'zh' ? '已启用最佳无损默认参数，无需额外配置。' : 'Optimal defaults active.'}
         </p>

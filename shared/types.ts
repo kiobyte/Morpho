@@ -88,6 +88,10 @@ export interface ConversionOptions {
   pdfCompressQuality?: number;
   pdfCompressGrayscale?: boolean;
 
+  // Offline OCR options (Images & Scanned PDFs -> TXT / MD / DOCX)
+  ocrLanguage?: OcrLanguage;
+  ocrMode?: OcrMode;
+
   // Archive options
   compressionLevel?: number; // 1-9
 
@@ -99,6 +103,8 @@ export interface ConversionOptions {
 export type CropAspectPreset = 'none' | '1:1' | '4:3' | '3:2' | '16:9' | '9:16' | '3:4' | '4:5' | 'custom';
 export type CropGravity = 'center' | 'top' | 'bottom' | 'left' | 'right';
 export type WatermarkPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left' | 'center' | 'tile';
+export type OcrLanguage = 'auto' | 'zh-Hans' | 'zh-Hant' | 'en' | 'ja' | 'zh+en';
+export type OcrMode = 'auto' | 'force' | 'off';
 
 export type PdfImagePageSize = 'original' | 'A4' | 'Letter';
 export type PdfImageEncoding = 'auto' | 'jpeg' | 'png';
@@ -226,6 +232,13 @@ export interface EngineCapabilities {
   ffmpegVersion?: string;
   ffmpegSource?: 'managed' | 'bundled' | 'system' | 'missing';
   ffmpegPath?: string;
+  sevenZipAvailable?: boolean;
+  sevenZipVersion?: string;
+  sevenZipSource?: 'managed' | 'bundled' | 'system' | 'missing';
+  sevenZipPath?: string;
+  ocrAvailable?: boolean;
+  ocrEngine?: 'windows-ocr' | 'tesseract' | 'none';
+  ocrLanguages?: string[];
   hwEncoders?: HardwareEncoderInfo[];
   chromePdfAvailable: boolean;
   totalFormats: number;

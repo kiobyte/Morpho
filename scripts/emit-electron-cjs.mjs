@@ -24,3 +24,10 @@ const pngSrc = path.resolve('assets', 'icon.png');
 if (existsSync(pngSrc)) {
   await fs.copyFile(pngSrc, path.join(outDir, 'icon.png'));
 }
+
+const winOcrSrc = path.resolve('server', 'engines', 'win-ocr.ps1');
+if (existsSync(winOcrSrc)) {
+  const serverEnginesOut = path.resolve('dist-server', 'server', 'engines');
+  await fs.mkdir(serverEnginesOut, { recursive: true });
+  await fs.copyFile(winOcrSrc, path.join(serverEnginesOut, 'win-ocr.ps1'));
+}

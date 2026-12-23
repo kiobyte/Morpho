@@ -136,6 +136,8 @@ export const FORMAT_SHORT_TAG: Record<string, { zh: string; en: string }> = {
   tar: { zh: 'POSIX 包', en: 'Tape Pack' },
   targz: { zh: '高压缩包', en: 'Gzip Tar' },
   gz: { zh: '单文件压缩', en: 'Gzip Flow' },
+  '7z': { zh: '超高压缩', en: 'LZMA2 7z' },
+  rar: { zh: 'RAR 解包', en: 'WinRAR' },
   base64: { zh: '文本编码', en: 'RFC 4648' },
   datauri: { zh: '内联代码', en: 'Inline URI' },
   hex: { zh: '十六进制', en: 'Byte Hex' },

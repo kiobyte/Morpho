@@ -1,8 +1,8 @@
 # Morpho 云端 / 手机端续接开发交接文档（HANDOFF）
 
 > **更新日期**：`2026-12-23`  
-> **当前分支**：`main`（最新功能版本：**v1.2-B**，自动化测试 **30+ 项 / Windows CI 31 项全绿 PASS**）  
-> **用途**：供在手机端或无历史对话上下文的新云端会话中无缝接手开发 `v1.2` / `v2.0` 功能使用。
+> **当前分支**：`main`（最新稳定里程碑：**v1.2 全部 4 项任务全数交付**，自动化测试 **36 项 / Windows CI 37 项全绿 PASS**）  
+> **用途**：供在手机端或无历史对话上下文的新云端会话中无缝接手开发 `v2.0` 功能使用。
 
 ---
 
@@ -11,20 +11,18 @@
 ### 已完成里程碑
 1. **`d63dfbf`（v1.0 初始版本）**：完成 Electron + React 19 + Express 5 + 6 大本地引擎 + 68 种格式 + Windows 资源管理器 `Alt+Q` 悬浮转盘核心实现。
 2. **`195f3b9`（全流程 QA 测试与 17 项缺陷修复 + 自动化测试套件）**：
-   - 修复全部 P0–P3 缺陷（含 `.txt` 误判 `ascii`、OPUS 44.1kHz 必败、CORS 任意文件读取、`jobId` 路径遍历、Preview CSP 与 PDF 内联 JS 执行、9 处临时文件并发竞态、`P1 ` 文本误判 `ppm`、纯英文误判 `base64`、窄屏完成态/历史卡片挤压、PDF `pageSize` 失效、旋转+缩放几何误差、CSS `calc()` 破坏、MD 表格转 DOCX 丢失、历史音频只读按钮失效、`AudioContext` 泄漏、空 ZIP 报错、`hash` 孤立格式等）。
-   - 沉淀 4 个零新增依赖的 `node:test` 测试文件并接入 `pnpm test`。
+   - 修复全部 P0–P3 缺陷并沉淀首批 `node:test` 自动化测试套件接入 `pnpm test`。
 3. **`59baf50`（v1.1 全部基建能力落地）**：
-   - **FFmpeg 自包含管理**（`server/engines/ffmpegLocator.ts` + `/api/engines/install-ffmpeg` + 设置页一键下载 UI）。
-   - **视频 GPU 硬件加速**（NVENC / QSV / AMF 1 帧真实探针 + CPU 自动回退）与 **无损换封装 Remux (`-c:v copy`)**、AV1 编码支持。
-   - **高级参数 UI 全面释放**（`ParameterConsole.tsx` 补齐视频 Remux/GPU/编码器/裁剪/抽帧秒数、音频变速/裁剪、JPG 底色、ICO 多尺寸勾选、CSV 分隔符、PDF A4/Letter）。
-   - **任务实时中止**（`AbortController` + `POST /api/cancel/:jobId` + 卡片取消按钮，立即 kill FFmpeg / Chromium 子进程）与 **历史/偏好 `localStorage` 持久化**。
+   - FFmpeg 自包含托管下载、GPU 硬件加速（NVENC/QSV/AMF 真实探针 + 自动回退）、无损 Remux (`-c:v copy`) + AV1、高级参数全释放、任务实时中止与历史/偏好 `localStorage` 持久化。
 4. **`2a80e1c` & `3bde215`（Task 1.2-A PDF 实用工具箱 + GitHub Actions Windows CI）**：
-   - 新增共享页码范围解析器（`shared/pdfRange.ts`）与零新增依赖引擎（`server/engines/pdfToolboxEngine.ts`），复用 `pdf-lib` + `mupdf` + `sharp` + `jszip` 实现**多 PDF 按序合并**、**多图合单份多页 PDF**（自适应原图 / A4 / Letter + JPG/PNG 编码）、**按页范围拆分**（单份提取 PDF / 逐页拆分 ZIP / 按逗号分段 ZIP）、**PDF 体积压缩**（MuPDF 重采样 + MozJPEG + 矢量 PDF 无损防膨胀保护）。
-   - 新增 `/api/pdf/merge`、`/api/pdf/images-to-pdf`、`/api/pdf/split`、`/api/pdf/compress` 四个受本地安全边界保护的 REST 接口，并打通 `PDF → PDF` 统一路由；接入 `.github/workflows/ci-windows.yml` 实机 `windows-latest` 持续集成（含 FFmpeg 与 Windows Explorer Bridge IPC 验证）。
-5. **Task 1.2-B（图像目标体积压缩 + 自定义裁剪/文字水印 + 批量输出命名模板落地）**：
-   - 新增前后端共享输出命名模板引擎（`shared/namingTemplate.ts`），支持 `{name}` / `{width}x{height}`（非视觉文件自动折叠不留残留） / `{date}` / `{time}` / `{seq:03}` / `{format}` / `{source}` / `{ext}` 与严格路径遍历/非法字符净化；在转换完成后结合实际最终尺寸渲染输出名（兼容 `/api/convert`、`/api/pdf/split`、`/api/pdf/compress`）。
-   - 在 `server/engines/imageEngine.ts` 中新增 **目标体积二分搜索压缩**（4–6 次画质迭代 + 极端大图自动自适应轻度缩尺寸兜底，支持 JPG/WebP/AVIF/PNG）、**预设与自定义宽高比裁剪 + 5 向锚点**（与旋转/缩放严格组合）以及 **矢量 SVG 文字水印叠层**（6 方位含错行斜向平铺 `tile`、XML 安全转义、自适应对比描边）。
-   - 在 `ParameterConsole.tsx`、`SettingsView.tsx` 与 `ConvertWorkspace.tsx` 头部栏补齐完整交互与实时命名预览，`localStorage` 持久化模板，并新增 `tests/image-pro-naming.test.mjs` 自动化测试套件。
+   - 落地多 PDF 合并、多图合单份多页 PDF、按页范围拆分（`shared/pdfRange.ts`）与 MuPDF+MozJPEG 压缩；接入 `.github/workflows/ci-windows.yml` 真实 `windows-latest` CI。
+5. **`3679087`（Task 1.2-B 图像目标体积压缩 + 自定义裁剪/文字水印 + 批量输出命名模板）**：
+   - 落地 4–6 次画质二分搜索 + 极端大图缩尺寸兜底、预设/自定义宽高比与 5 向锚点裁剪、XML 安全转义 6 方位（含错行斜向平铺）SVG 水印，以及 `shared/namingTemplate.ts` 动态输出命名模板引擎。
+6. **`a5a5951`（Task 1.2-C 用户自定义预设 + `Alt+Q` 悬浮转盘联动）**：
+   - 新增 `shared/presets.ts` 与原子写盘持久化 `server/engines/presetStore.ts`（`userData/presets.json` + `/api/presets` 全套 CRUD/导入），支持防原型链污染校验；`ParameterConsole` 一键存为预设/套用到同类文件、`SettingsView` 管理导入导出，并与 `Alt+Q` 悬浮转盘（`/api/quick-inspect` `matchingPresets`）实时同步。
+7. **Task 1.2-D（7-Zip `7z/RAR` 引擎 + Windows 原生离线中文 OCR）**：
+   - 新增 `server/engines/sevenZipLocator.ts`（三级探测 + Windows 官方 `7za` 一键托管下载），扩展 `fileSniffer.ts`（`7z` 魔数 `37 7A BC AF 27 1C`、`RAR4/RAR5` 魔数 `Rar!`）与 `archiveEngine.ts`（支持 `7z/rar` 安全解包防符号链接/Zip-Slip 逃逸、`zip/tar/targz/rar -> 7z` 高压重打包）。
+   - 新增零体积 Windows 10/11 原生离线 OCR 桥接（`server/engines/win-ocr.ps1` + `server/engines/ocrEngine.ts`，自动回退跨平台本地 Tesseract），全面打通**图片 → TXT / MD / DOCX**与**扫描件图片型 PDF 自动检测 OCR → TXT / MD / DOCX**，注册表扩展至 **70 种格式**。
 
 ---
 
@@ -35,34 +33,40 @@ Morpho/
 ├── .github/workflows/
 │   └── ci-windows.yml               # GitHub Actions 真实 windows-latest CI（Node 22 + pnpm + 缓存 FFmpeg + 全量测试）
 ├── shared/
-│   ├── types.ts                     # 前后端共享类型（ConversionOptions / EngineCapabilities / UploadedFileItem）
+│   ├── types.ts                     # 前后端共享类型（ConversionOptions / UserPreset / EngineCapabilities / UploadedFileItem）
 │   ├── pdfRange.ts                  # 前后端共享 1-based PDF 页码范围解析与校验器
-│   └── namingTemplate.ts            # 前后端共享批量输出文件名模板解析与安全净化器
+│   ├── namingTemplate.ts            # 前后端共享批量输出文件名模板解析与安全净化器
+│   └── presets.ts                   # 前后端共享预设匹配逻辑、参数摘要与推荐模板
 ├── server/
-│   ├── createApp.ts                 # Express 5 REST API、本地安全中间件、SSE、取消、FFmpeg 安装与 /api/pdf/* 工具箱接口
+│   ├── createApp.ts                 # Express 5 REST API、本地安全中间件、SSE、取消、FFmpeg/7-Zip 安装、/api/presets 与 /api/pdf/* 接口
 │   ├── index.ts                     # 独立服务启动入口
 │   ├── registry/
-│   │   ├── formats.ts               # 68 种格式注册表、CONVERSION_MAP、文本 AST 嗅探、公共目标交集
-│   │   └── fileSniffer.ts           # 三阶段魔数/容器/文本深度嗅探器
+│   │   ├── formats.ts               # 70 种格式注册表（含 7z/RAR 与图片 OCR 路由）、CONVERSION_MAP、公共目标交集
+│   │   └── fileSniffer.ts           # 三阶段魔数/容器/文本深度嗅探器（含 7z / RAR4 / RAR5）
 │   └── engines/
-│       ├── router.ts                # ConversionManager 路由调度、命名模板落盘、PDF 工具箱编排、activeJobs 中止管理
+│       ├── router.ts                # ConversionManager 路由调度、命名模板、PDF 工具箱、OCR 路由与 activeJobs 中止管理
+│       ├── presetStore.ts           # 原子写盘用户自定义预设持久化存储（userData/presets.json）
 │       ├── ffmpegLocator.ts         # FFmpeg 三级路径解析与 Windows 静态包按需流式下载解压
+│       ├── sevenZipLocator.ts       # 7-Zip 三级路径解析与 Windows 官方 7za 按需下载安装
+│       ├── ocrEngine.ts             # Windows.Media.Ocr 原生离线 OCR（含 win-ocr.ps1）与 Tesseract 回退引擎
+│       ├── win-ocr.ps1              # Windows 10/11 WinRT 零体积离线 OCR PowerShell 桥接脚本
 │       ├── mediaEngine.ts           # FFmpeg 音视频引擎、GPU 硬件探测、无损 Remux、AbortSignal 支持
 │       ├── imageEngine.ts           # Sharp / SVGO / ICO 打包 / ASCII / pdf-lib / 目标体积二分压缩 / 裁剪 / SVG 水印引擎
-│       ├── docEngine.ts             # Chromium Headless PDF（含安全清洗）/ MuPDF WASM / Mammoth / docx 引擎
+│       ├── docEngine.ts             # Chromium Headless PDF（含安全清洗）/ MuPDF WASM / 扫描 PDF 自动 OCR / Mammoth / docx 引擎
 │       ├── pdfToolboxEngine.ts      # PDF 实用工具箱引擎（多 PDF 合并、多图合 PDF、按页拆分、MuPDF+MozJPEG 压缩）
 │       ├── dataEngine.ts            # JSON/YAML/TOML/XML/CSV/XLSX/INI/ENV/SQL/TS 转换引擎
-│       ├── archiveEngine.ts         # ZIP/TAR/TAR.GZ/GZ 归档与批量 ZIP 打包
+│       ├── archiveEngine.ts         # ZIP/TAR/TAR.GZ/GZ/7Z/RAR 归档解包（防 Zip-Slip & Symlink 逃逸）与批量打包
 │       ├── encodeEngine.ts          # Base64/DataURI/Hex/Hash 与词法感知 CSS 压缩美化
 │       └── sampleFactory.ts         # 8 种内置跨模态真实测试样本生成器
 ├── electron/
-│   ├── main.ts                      # 主窗口、托盘、Alt+Q 悬浮窗、会话 Token 注入与导航拦截
+│   ├── main.ts                      # 主窗口、托盘、Alt+Q 悬浮窗、会话 Token 注入、userData 透传与导航拦截
 │   ├── preload.ts                   # contextBridge 安全暴露 window.morphoDesktop
 │   ├── explorerBridge.ts            # WindowsExplorerBridge IPC 管理与快捷键 VKey 映射
 │   └── explorer-helper.ps1          # 常驻 PowerShell STA + C# Win32/COM/UIA 选区探测脚本
 ├── src/
-│   ├── App.tsx                      # 主布局、全局拖拽/粘贴/快捷键、语言与音效持久化
-│   ├── hooks/useConverter.ts        # 队列状态、并发转换、cancelItem、命名模板与序号调度、PDF 工具箱操作、localStorage 持久化
+│   ├── App.tsx                      # 主布局、全局拖拽/粘贴/快捷键、预设与语言/音效持久化
+│   ├── hooks/useConverter.ts        # 队列状态、并发转换、cancelItem、命名模板、应用预设、PDF 工具箱操作
+│   ├── hooks/usePresets.ts          # 用户自定义预设状态管理与跨窗口同步
 │   └── components/                  # ConvertWorkspace / ParameterConsole / InspectorDrawer / AudioLab / HistoryView / SettingsView / FormatDirectoryView / QuickOverlay / CommandPalette
 ├── tests/                           # 正式自动化测试套件（pnpm test 运行）
 │   ├── registry-sniffer.test.mjs
@@ -70,6 +74,8 @@ Morpho/
 │   ├── api-concurrency-security.test.mjs
 │   ├── pdf-toolbox.test.mjs
 │   ├── image-pro-naming.test.mjs
+│   ├── presets-overlay.test.mjs
+│   ├── archive7z-ocr.test.mjs
 │   └── electron-bridge.test.mjs
 └── docs/                            # 交接文档、QA 测试报告、竞品分析与路线图
 ```
@@ -81,7 +87,7 @@ Morpho/
 后续无论人或 AI 修改代码，**切勿破坏以下已加固边界**：
 1. **安全边界不可回退**：
    - 严禁重新引入无限制 `app.use(cors())`；保留 `createApp.ts` 中的 Host 白名单、跨站 Origin/`Sec-Fetch-Site` 拒绝（403）和 `X-Morpho-Token` 校验（401）。
-   - `jobId` 必须通过 `/^[a-zA-Z0-9_-]{4,64}$/` 校验；任何解压/写盘路径必须做 `path.resolve(dest).startsWith(root + path.sep)` 校验。
+   - `jobId` 必须通过 `/^[a-zA-Z0-9_-]{4,64}$/` 校验；任何解压/写盘路径必须做 `path.resolve(dest).startsWith(root + path.sep)` 与符号链接剥离校验。
    - `/api/preview/*` 必须保留 `X-Content-Type-Options: nosniff` 和 HTML/SVG 的 `Content-Security-Policy: sandbox`；HTML→PDF 必须经过 `sanitizeHtmlForHeadlessPdf`。
 2. **并发临时文件严禁仅用 `Date.now()`**：所有中间临时文件/目录必须拼接 `nanoid(6)`。
 3. **文件识别陷阱**：
@@ -95,44 +101,23 @@ Morpho/
 
 ---
 
-## 4. 下一步精确任务包（v1.2 高频刚需扩展）
+## 4. 任务包进展（v1.2 已全部收官 · v2.0 独立分支推进）
 
-> 竞品依据详见 [`docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md`](COMPETITIVE_ANALYSIS_AND_ROADMAP.md)。以下任务**高度解耦、可按顺序逐个提交 PR/Commit**，非常适合在手机端/云端分步推进：
-
-### ✅ Task 1.2-A：PDF 实用工具箱（已完成，零新重依赖，直接复用 `pdf-lib` + `mupdf`）
-- **已落地能力**：
-  1. **多 PDF 合并**（按队列顺序或勾选子集调用 `/api/pdf/merge` 合并多个 PDF 为单个 PDF）；
-  2. **多图合并为单份多页 PDF**（调用 `/api/pdf/images-to-pdf`，支持原图尺寸 / A4 / Letter 及高清 JPG / 轻量 JPG / 无损 PNG）；
-  3. **PDF 拆分 / 按页码范围提取**（调用 `/api/pdf/split`，支持 `1-3, 5, 8-10` / `odd` / `even` / 中文标点，导出为单份 PDF、逐页独立 PDF ZIP 或按分段独立 PDF ZIP）；
-  4. **PDF 体积压缩**（调用 `/api/pdf/compress`，通过 MuPDF 重采样 + Sharp MozJPEG 控制 DPI/质量/灰度，并对纯矢量 PDF 自动对比 MuPDF 结构无损压缩避免膨胀）。
-
+### ✅ Task 1.2-A：PDF 实用工具箱（已完成）
 ### ✅ Task 1.2-B：图像「目标体积压缩」+ 裁剪/水印 + 批量重命名模板（已完成）
-- **已落地能力**：
-  1. **图像压缩至目标体积（如 `≤ 100 KB` / `≤ 200 KB` / `≤ 500 KB` / `≤ 1 MB` 或自定义 KB）**：在 `imageEngine.ts` 中通过 4–6 次画质二分搜索精准逼近目标字节数，并在极端高熵大图场景下自动轻度自适应缩尺寸兜底；
-  2. **自定义宽高比裁剪与矢量文字水印**：支持 `1:1 / 4:3 / 3:2 / 16:9 / 9:16 / 4:5 / 自定义比例` + 5 向锚点裁剪（旋转→裁剪→缩放几何严格一致），以及 XML 安全转义的 6 方位（含错行斜向平铺）SVG 文字水印；
-  3. **批量输出文件命名模板**：`shared/namingTemplate.ts` 支持 `{name}` / `{width}x{height}` / `{date}` / `{time}` / `{seq:03}` / `{format}` / `{source}` / `{ext}`，在转换后用真实输出尺寸渲染并在设置页与队列头栏提供实时预览与预设切换。
+### ✅ Task 1.2-C：用户自定义预设（User Presets）与 `Alt+Q` 悬浮转盘联动（已完成）
+### ✅ Task 1.2-D：7-Zip 单二进制解锁 `7z` / `RAR` 解包 & Windows 原生离线中文 OCR（已完成）
 
-### Task 1.2-C：用户自定义预设（User Presets）与 `Alt+Q` 悬浮转盘联动
-- **目标能力**：
-  - 允许用户在 `ParameterConsole` 保存当前格式+参数组合为个人预设（持久化至 `localStorage` / Electron `userData/presets.json`），支持一键应用到同类文件，并在 `QuickOverlay` 悬浮转盘中直接唤起常用预设。
-
-### Task 1.2-D：7-Zip 单二进制解锁 `7z` / `RAR` 解包 & Windows 原生离线中文 OCR
-- **目标能力**：
-  1. **7z / RAR 解压互转**：参照 `ffmpegLocator.ts` 实现 `7za.exe` 托管检测/按需拉取，扩展 `fileSniffer.ts`（`7z` 魔数 `37 7A BC AF 27 1C`、`RAR` 魔数 `Rar!`）与 `archiveEngine.ts` 支持 `7z/rar -> zip/tar.gz/json`；
-  2. **Windows 10/11 原生离线 OCR**（仅 Windows）：通过 PowerShell 调用系统自带 `Windows.Media.Ocr.OcrEngine`（零额外模型体积，支持中英识别），实现图片/扫描 PDF 转 `.txt` / `.md` / `.docx`。
-
-### Task 2.0（后续远期）
-- **Watch Folder（监控文件夹自动转换）**（`chokidar` / `fs.watch` + 规则绑定自定义预设）
-- **可视化多步转换流水线（Pipeline）**（如 `多图 → 缩放去EXIF → 合并PDF → 压缩`）
-- **可选扩展引擎**：自动检测本机 LibreOffice (`soffice --headless`) 解锁 `PPTX / DOC / ODT`，以及 `morpho-cli` 命令行和 macOS/Linux 跨平台适配。
+### 🚀 Task 2.0（在 `feat/v2-next-studio` 分支推进）
+- **Watch Folder（监控文件夹后台静默自动转换）**
+- **可视化多步转换流水线（Visual Multi-Step Pipeline Builder & Runner）**
+- **可选 LibreOffice 桥接（`PPTX / DOC / ODT / RTF`）+ `morpho-cli` 命令行工具**
+- **全球顶级交互动效与桌面美学全面跃升（Spring Physics、`layoutId` 共享形变、磁吸拖拽门户、动效完成反馈、全视口实机视觉验收）**
 
 ---
 
 ## 5. 给手机端 / 云端 AI 助手的开箱续接 Prompt 模板
 
-在手机端开启新会话继续开发时，可直接发送以下指令：
-
 ```text
-请先阅读仓库根目录的 README.md、docs/HANDOFF.md 和 docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md，了解当前 Morpho v1.2-B 的代码现状与工程安全红线。
-现在请按 docs/HANDOFF.md 中的 Task 1.2-C（用户自定义预设 User Presets 与 Alt+Q 悬浮转盘联动）进行完整实现，包含预设持久化、ParameterConsole 保存/应用、QuickOverlay 联动与自动化测试，完成后运行 `pnpm test` 确保全部测试通过并推送验证 GitHub Windows CI。
+请先阅读仓库根目录的 README.md、docs/HANDOFF.md 和 docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md，当前 main 已完成全部 v1.2 任务（Task 1.2-A/B/C/D），v2.0 新架构与高定动效升级在 feat/v2-next-studio 分支推进。
 ```

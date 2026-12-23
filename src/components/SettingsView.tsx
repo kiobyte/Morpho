@@ -115,6 +115,9 @@ export function SettingsView({
   const [recordingKey, setRecordingKey] = useState(false);
   const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
   const [ffmpegInstallMsg, setFfmpegInstallMsg] = useState('');
+  const [installingSevenZip, setInstallingSevenZip] = useState(false);
+  const [sevenZipInstallMsg, setSevenZipInstallMsg] = useState('');
+  const [sevenZipInstallPct, setSevenZipInstallPct] = useState(0);
   const [presetMsg, setPresetMsg] = useState('');
   const presetFileInputRef = useRef<HTMLInputElement>(null);
   const [ffmpegInstallPct, setFfmpegInstallPct] = useState(0);
@@ -160,6 +163,36 @@ export function SettingsView({
     } finally {
       window.clearInterval(poll);
       setInstallingFfmpeg(false);
+    }
+  };
+
+  const handleInstallSevenZip = async () => {
+    if (installingSevenZip) return;
+    setInstallingSevenZip(true);
+    setSevenZipInstallPct(8);
+    setSevenZipInstallMsg(lang === 'zh' ? '正在下载官方 7-Zip 组件包...' : 'Downloading official 7-Zip...');
+    const poll = window.setInterval(async () => {
+      try {
+        const r = await fetch('/api/engines/install-7zip/status');
+        if (r.ok) {
+          const st = (await r.json()) as { progress?: number; message?: string };
+          if (typeof st.progress === 'number') setSevenZipInstallPct(st.progress);
+          if (st.message) setSevenZipInstallMsg(st.message);
+        }
+      } catch {}
+    }, 500);
+    try {
+      const r = await fetch('/api/engines/install-7zip', { method: 'POST' });
+      const data = (await r.json()) as { ok?: boolean; error?: string };
+      if (!r.ok || !data.ok) throw new Error(data.error || '安装失败');
+      setSevenZipInstallPct(100);
+      setSevenZipInstallMsg(lang === 'zh' ? '独立 7-Zip 引擎已就绪' : 'Managed 7-Zip ready');
+      await onRefreshCapabilities?.();
+    } catch (err) {
+      setSevenZipInstallMsg(err instanceof Error ? err.message : '安装失败');
+    } finally {
+      window.clearInterval(poll);
+      setInstallingSevenZip(false);
     }
   };
 
@@ -904,8 +937,55 @@ export function SettingsView({
                         : '',
                 isFfmpeg: true,
               },
-              { name: 'MuPDF WASM', desc: lang === 'zh' ? 'PDF 高清栅格化转图像' : 'High-DPI PDF to image rendering', ok: true, badge: '' },
+              { name: 'MuPDF WASM', desc: lang === 'zh' ? 'PDF 高清栅格化、合并拆分与压缩' : 'PDF rendering, split & compression', ok: true, badge: '' },
               { name: 'Chromium Print / AST', desc: lang === 'zh' ? '中文字体 PDF 排版、Word 与表格解析' : 'CJK PDF print, DOCX & data AST', ok: Boolean(capabilities?.chromePdfAvailable), badge: '' },
+              {
+                name: '7-Zip (7z / RAR)',
+                desc: capabilities?.sevenZipAvailable
+                  ? capabilities.sevenZipVersion ||
+                    (lang === 'zh' ? '支持 7z / RAR 解包与高压缩 7z 打包' : 'Supports 7z / RAR unpacking & 7z packing')
+                  : lang === 'zh'
+                    ? '未检测到 7-Zip，点击下方一键自动配置独立版 7za'
+                    : 'Not found — install managed 7-Zip below',
+                ok: Boolean(capabilities?.sevenZipAvailable),
+                badge:
+                  capabilities?.sevenZipSource === 'managed'
+                    ? lang === 'zh'
+                      ? '内置托管'
+                      : 'Managed'
+                    : capabilities?.sevenZipSource === 'bundled'
+                      ? lang === 'zh'
+                        ? '随包内嵌'
+                        : 'Bundled'
+                      : capabilities?.sevenZipSource === 'system'
+                        ? 'System PATH'
+                        : '',
+                isSevenZip: true,
+              },
+              {
+                name:
+                  capabilities?.ocrEngine === 'windows-ocr'
+                    ? 'Windows.Media.Ocr'
+                    : capabilities?.ocrEngine === 'tesseract'
+                      ? 'Tesseract OCR'
+                      : lang === 'zh'
+                        ? '离线 OCR 引擎'
+                        : 'Offline OCR',
+                desc: capabilities?.ocrAvailable
+                  ? `${lang === 'zh' ? '本地离线中英文字识别 · 可用语言：' : 'Offline OCR · Languages: '}${(capabilities.ocrLanguages || []).slice(0, 5).join(', ')}`
+                  : lang === 'zh'
+                    ? '未检测到 OCR 语言包（Windows 请添加系统语言包，Linux/macOS 可安装 tesseract）'
+                    : 'No OCR language pack detected (add Windows language pack or tesseract)',
+                ok: Boolean(capabilities?.ocrAvailable),
+                badge:
+                  capabilities?.ocrEngine === 'windows-ocr'
+                    ? lang === 'zh'
+                      ? 'Win 原生零体积'
+                      : 'WinRT Native'
+                    : capabilities?.ocrEngine === 'tesseract'
+                      ? 'Local CLI'
+                      : '',
+              },
             ].map((eng) => (
               <div
                 key={eng.name}
@@ -949,6 +1029,29 @@ export function SettingsView({
                     </button>
                     {ffmpegInstallMsg && (
                       <p className="text-[11px] text-[var(--ink-3)]">{ffmpegInstallMsg}</p>
+                    )}
+                  </div>
+                )}
+
+                {'isSevenZip' in eng && eng.isSevenZip && !eng.ok && (
+                  <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
+                    <button
+                      type="button"
+                      disabled={installingSevenZip}
+                      onClick={handleInstallSevenZip}
+                      className="desk-btn-primary inline-flex h-7.5 items-center gap-1.5 rounded-lg px-3 text-[11.5px] font-medium cursor-pointer"
+                    >
+                      <DownloadSimple size={13} />
+                      <span>
+                        {installingSevenZip
+                          ? `${sevenZipInstallPct}%`
+                          : lang === 'zh'
+                            ? '一键自动配置 7-Zip 引擎'
+                            : 'Auto-Install Managed 7-Zip'}
+                      </span>
+                    </button>
+                    {sevenZipInstallMsg && (
+                      <p className="text-[11px] text-[var(--ink-3)]">{sevenZipInstallMsg}</p>
                     )}
                   </div>
                 )}

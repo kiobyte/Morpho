@@ -343,6 +343,34 @@ export async function sniffFileFormat(
     }
   }
 
+  // 7-Zip (7z): 37 7A BC AF 27 1C
+  if (
+    head.length >= 6 &&
+    head[0] === 0x37 &&
+    head[1] === 0x7a &&
+    head[2] === 0xbc &&
+    head[3] === 0xaf &&
+    head[4] === 0x27 &&
+    head[5] === 0x1c
+  ) {
+    return finalize('7z', 'signature', '7-Zip 归档文件头 (37 7A BC AF 27 1C)', '7-Zip binary magic bytes', originalName);
+  }
+
+  // RAR4 (52 61 72 21 1A 07 00) & RAR5 (52 61 72 21 1A 07 01 00)
+  if (
+    head.length >= 7 &&
+    head[0] === 0x52 &&
+    head[1] === 0x61 &&
+    head[2] === 0x72 &&
+    head[3] === 0x21 &&
+    head[4] === 0x1a &&
+    head[5] === 0x07 &&
+    (head[6] === 0x00 || (head.length >= 8 && head[6] === 0x01 && head[7] === 0x00))
+  ) {
+    const ver = head[6] === 0x01 ? 'RAR5' : 'RAR4';
+    return finalize('rar', 'signature', `${ver} 归档文件头 (Rar!)`, `${ver} archive signature`, originalName);
+  }
+
   // GZIP: 1F 8B -> Distinguish TAR.GZ vs standalone GZ
   if (head.length >= 3 && head[0] === 0x1f && head[1] === 0x8b) {
     try {

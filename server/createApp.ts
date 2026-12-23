@@ -40,6 +40,14 @@ import {
   getFfmpegInstallState,
   installManagedFfmpeg,
 } from './engines/ffmpegLocator.js';
+import {
+  configureSevenZipDirectories,
+  detectSevenZip,
+  getSevenZipInstallState,
+  installManagedSevenZip,
+  resetSevenZipCache,
+} from './engines/sevenZipLocator.js';
+import { detectOcrCapabilities } from './engines/ocrEngine.js';
 import { findHeadlessBrowser } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
 import { buildBatchZip } from './engines/archiveEngine.js';
@@ -132,7 +140,9 @@ export async function startMorphoServer(options: {
   const { projectRoot, port = 3847, serveDist = true, authToken, managedBinDir, userDataDir } = options;
   if (managedBinDir) {
     configureFfmpegDirectories({ managedDir: managedBinDir });
+    configureSevenZipDirectories({ managedDir: managedBinDir });
     resetFfmpegCache();
+    resetSevenZipCache();
   }
   const app = express();
   let activePort = port;
@@ -227,9 +237,13 @@ export async function startMorphoServer(options: {
     };
   }
 
-  // 1. Capabilities (with FFmpeg source & verified GPU hardware encoders)
+  // 1. Capabilities (FFmpeg + GPU, 7-Zip, Native/Offline OCR, Headless PDF)
   app.get('/api/capabilities', async (_req, res) => {
-    const ff = await detectFfmpeg();
+    const [ff, sz, ocr] = await Promise.all([
+      detectFfmpeg(),
+      detectSevenZip(),
+      detectOcrCapabilities(),
+    ]);
     const hwEncoders = ff.available ? await detectHardwareEncoders() : [];
     const chromePdf = Boolean(findHeadlessBrowser());
     const totalPaths = Object.values(CONVERSION_MAP).reduce((acc, list) => acc + list.length, 0);
@@ -239,6 +253,13 @@ export async function startMorphoServer(options: {
       ffmpegVersion: ff.version,
       ffmpegSource: ff.source,
       ffmpegPath: ff.ffmpegPath,
+      sevenZipAvailable: sz.available,
+      sevenZipVersion: sz.version,
+      sevenZipSource: sz.source,
+      sevenZipPath: sz.available ? sz.command : undefined,
+      ocrAvailable: ocr.available,
+      ocrEngine: ocr.engine,
+      ocrLanguages: ocr.languages,
       hwEncoders,
       chromePdfAvailable: chromePdf,
       totalFormats: FORMAT_REGISTRY.length,
@@ -272,6 +293,28 @@ export async function startMorphoServer(options: {
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'FFmpeg 自动安装失败' });
+    }
+  });
+
+  // 1c. Self-contained on-demand 7-Zip installer & status
+  app.get('/api/engines/install-7zip/status', (_req, res) => {
+    res.json(getSevenZipInstallState());
+  });
+
+  app.post('/api/engines/install-7zip', async (_req, res) => {
+    try {
+      const installed = await installManagedSevenZip();
+      resetSevenZipCache();
+      const sz = await detectSevenZip(true);
+      res.json({
+        ok: true,
+        ...installed,
+        sevenZipAvailable: sz.available,
+        sevenZipVersion: sz.version,
+        sevenZipSource: sz.source,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '7-Zip 自动安装失败' });
     }
   });
 
