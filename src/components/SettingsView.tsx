@@ -3,6 +3,7 @@ import {
   CheckCircle,
   Command,
   CursorClick,
+  DownloadSimple,
   FolderOpen,
   Lightning,
   Moon,
@@ -37,6 +38,7 @@ interface SettingsViewProps {
   onChangeOutputMode: (mode: OutputMode) => void;
   onPickOutputFolder: () => void;
   onOpenOutputFolder: () => void;
+  onRefreshCapabilities?: () => Promise<unknown>;
 }
 
 const SHORTCUT_PRESETS = ['Alt+Q', 'Alt+M', 'Ctrl+Shift+M', 'Alt+E'];
@@ -86,8 +88,42 @@ export function SettingsView({
   onChangeOutputMode,
   onPickOutputFolder,
   onOpenOutputFolder,
+  onRefreshCapabilities,
 }: SettingsViewProps) {
   const [recordingKey, setRecordingKey] = useState(false);
+  const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
+  const [ffmpegInstallMsg, setFfmpegInstallMsg] = useState('');
+  const [ffmpegInstallPct, setFfmpegInstallPct] = useState(0);
+
+  const handleInstallFfmpeg = async () => {
+    if (installingFfmpeg) return;
+    setInstallingFfmpeg(true);
+    setFfmpegInstallPct(5);
+    setFfmpegInstallMsg(lang === 'zh' ? '正在准备下载官方 FFmpeg 静态包...' : 'Preparing FFmpeg download...');
+    const poll = window.setInterval(async () => {
+      try {
+        const r = await fetch('/api/engines/install-ffmpeg/status');
+        if (r.ok) {
+          const st = (await r.json()) as { progress?: number; message?: string };
+          if (typeof st.progress === 'number') setFfmpegInstallPct(st.progress);
+          if (st.message) setFfmpegInstallMsg(st.message);
+        }
+      } catch {}
+    }, 500);
+    try {
+      const r = await fetch('/api/engines/install-ffmpeg', { method: 'POST' });
+      const data = (await r.json()) as { ok?: boolean; error?: string };
+      if (!r.ok || !data.ok) throw new Error(data.error || '安装失败');
+      setFfmpegInstallPct(100);
+      setFfmpegInstallMsg(lang === 'zh' ? '独立 FFmpeg 引擎已安装就绪' : 'Managed FFmpeg ready');
+      await onRefreshCapabilities?.();
+    } catch (err) {
+      setFfmpegInstallMsg(err instanceof Error ? err.message : '安装失败');
+    } finally {
+      window.clearInterval(poll);
+      setInstallingFfmpeg(false);
+    }
+  };
 
   useEffect(() => {
     if (!recordingKey) return;
@@ -555,35 +591,90 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Section 3: Local Engine Diagnostics (Fits cleanly above the fold) */}
+        {/* Section 3: Local Engine Diagnostics (with Managed FFmpeg auto-installer & GPU encoder telemetry) */}
         <section className="space-y-2.5">
           <h2 className="text-[13.5px] font-semibold text-[var(--ink)]">
             {lang === 'zh' ? '本地转换引擎状态' : 'Local Conversion Engines'}
           </h2>
           <div className="grid grid-cols-2 gap-3">
             {[
-              { name: 'Sharp (libvips)', desc: lang === 'zh' ? '高清图像编解码与缩放' : 'Fast native image pipeline', ok: true },
+              { name: 'Sharp (libvips)', desc: lang === 'zh' ? '高清图像编解码与缩放' : 'Fast native image pipeline', ok: true, badge: '' },
               {
                 name: ffmpegShort ? `FFmpeg ${ffmpegShort}` : 'FFmpeg',
-                desc: lang === 'zh' ? '全系视频、动图与 12 种音频编码' : 'Video, GIF & 12 audio codecs',
+                desc: capabilities?.ffmpegAvailable
+                  ? capabilities.hwEncoders && capabilities.hwEncoders.length > 0
+                    ? `${lang === 'zh' ? 'GPU 加速就绪：' : 'GPU Ready: '}${capabilities.hwEncoders
+                        .map((h) => `${h.label} (${h.codecs.map((c) => c.toUpperCase()).join('/')})`)
+                        .join(' · ')}`
+                    : lang === 'zh'
+                      ? '全系视频、动图与 12 种音频编码 (CPU 软编)'
+                      : 'Video, GIF & 12 audio codecs (CPU)'
+                  : lang === 'zh'
+                    ? '未检测到系统 FFmpeg，点击下方一键自动配置独立版'
+                    : 'Not found in PATH — install managed copy below',
                 ok: Boolean(capabilities?.ffmpegAvailable),
+                badge:
+                  capabilities?.ffmpegSource === 'managed'
+                    ? lang === 'zh'
+                      ? '内置托管'
+                      : 'Managed'
+                    : capabilities?.ffmpegSource === 'bundled'
+                      ? lang === 'zh'
+                        ? '随包内嵌'
+                        : 'Bundled'
+                      : capabilities?.ffmpegSource === 'system'
+                        ? 'System PATH'
+                        : '',
+                isFfmpeg: true,
               },
-              { name: 'MuPDF WASM', desc: lang === 'zh' ? 'PDF 高清栅格化转图像' : 'High-DPI PDF to image rendering', ok: true },
-              { name: 'Chromium Print / AST', desc: lang === 'zh' ? '中文字体 PDF 排版、Word 与表格解析' : 'CJK PDF print, DOCX & data AST', ok: Boolean(capabilities?.chromePdfAvailable) },
+              { name: 'MuPDF WASM', desc: lang === 'zh' ? 'PDF 高清栅格化转图像' : 'High-DPI PDF to image rendering', ok: true, badge: '' },
+              { name: 'Chromium Print / AST', desc: lang === 'zh' ? '中文字体 PDF 排版、Word 与表格解析' : 'CJK PDF print, DOCX & data AST', ok: Boolean(capabilities?.chromePdfAvailable), badge: '' },
             ].map((eng) => (
               <div
                 key={eng.name}
-                className="desk-card flex items-start justify-between gap-3 rounded-xl px-4 py-3"
+                className="desk-card flex flex-col justify-between gap-2.5 rounded-xl px-4 py-3"
               >
-                <div>
-                  <p className="font-mono-tech text-[13px] font-semibold text-[var(--ink)]">{eng.name}</p>
-                  <p className="mt-0.5 text-[12px] text-[var(--ink-2)]">{eng.desc}</p>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="font-mono-tech text-[13px] font-semibold text-[var(--ink)]">{eng.name}</p>
+                      {eng.badge && (
+                        <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono-tech text-[10px] text-[var(--ink-3)]">
+                          {eng.badge}
+                        </span>
+                      )}
+                    </div>
+                    <p className="mt-0.5 text-[12px] text-[var(--ink-2)]">{eng.desc}</p>
+                  </div>
+                  <CheckCircle
+                    size={17}
+                    weight="fill"
+                    className={eng.ok ? 'shrink-0 text-[var(--success)]' : 'shrink-0 text-[var(--ink-3)]'}
+                  />
                 </div>
-                <CheckCircle
-                  size={17}
-                  weight="fill"
-                  className={eng.ok ? 'shrink-0 text-[var(--success)]' : 'shrink-0 text-[var(--ink-3)]'}
-                />
+
+                {'isFfmpeg' in eng && eng.isFfmpeg && !eng.ok && (
+                  <div className="space-y-1.5 border-t border-[var(--border)] pt-2">
+                    <button
+                      type="button"
+                      disabled={installingFfmpeg}
+                      onClick={handleInstallFfmpeg}
+                      className="desk-btn-primary inline-flex h-7.5 items-center gap-1.5 rounded-lg px-3 text-[11.5px] font-medium cursor-pointer"
+                    >
+                      <DownloadSimple size={13} />
+                      <span>
+                        {installingFfmpeg
+                          ? `${ffmpegInstallPct}%`
+                          : lang === 'zh'
+                            ? '一键自动配置独立 FFmpeg'
+                            : 'Auto-Install Managed FFmpeg'}
+                      </span>
+                    </button>
+                    {ffmpegInstallMsg && (
+                      <p className="text-[11px] text-[var(--ink-3)]">{ffmpegInstallMsg}</p>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>

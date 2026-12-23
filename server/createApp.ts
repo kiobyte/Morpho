@@ -21,7 +21,17 @@ import {
 } from './registry/formats.js';
 import { sniffFileFormat } from './registry/fileSniffer.js';
 import { ConversionManager, ConversionValidationError, type ProgressEvent } from './engines/router.js';
-import { detectFfmpeg } from './engines/mediaEngine.js';
+import {
+  ConversionCancelledError,
+  detectFfmpeg,
+  detectHardwareEncoders,
+  resetFfmpegCache,
+} from './engines/mediaEngine.js';
+import {
+  configureFfmpegDirectories,
+  getFfmpegInstallState,
+  installManagedFfmpeg,
+} from './engines/ffmpegLocator.js';
 import { findHeadlessBrowser } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
 import { buildBatchZip } from './engines/archiveEngine.js';
@@ -101,8 +111,13 @@ export async function startMorphoServer(options: {
   port?: number;
   serveDist?: boolean;
   authToken?: string;
+  managedBinDir?: string;
 }): Promise<MorphoServerHandle> {
-  const { projectRoot, port = 3847, serveDist = true, authToken } = options;
+  const { projectRoot, port = 3847, serveDist = true, authToken, managedBinDir } = options;
+  if (managedBinDir) {
+    configureFfmpegDirectories({ managedDir: managedBinDir });
+    resetFfmpegCache();
+  }
   const app = express();
   let activePort = port;
 
@@ -194,15 +209,19 @@ export async function startMorphoServer(options: {
     };
   }
 
-  // 1. Capabilities
+  // 1. Capabilities (with FFmpeg source & verified GPU hardware encoders)
   app.get('/api/capabilities', async (_req, res) => {
     const ff = await detectFfmpeg();
+    const hwEncoders = ff.available ? await detectHardwareEncoders() : [];
     const chromePdf = Boolean(findHeadlessBrowser());
     const totalPaths = Object.values(CONVERSION_MAP).reduce((acc, list) => acc + list.length, 0);
 
     const payload: EngineCapabilities = {
       ffmpegAvailable: ff.available,
       ffmpegVersion: ff.version,
+      ffmpegSource: ff.source,
+      ffmpegPath: ff.ffmpegPath,
+      hwEncoders,
       chromePdfAvailable: chromePdf,
       totalFormats: FORMAT_REGISTRY.length,
       totalPaths,
@@ -212,6 +231,30 @@ export async function startMorphoServer(options: {
       samples: SAMPLE_PRESETS,
     };
     res.json(payload);
+  });
+
+  // 1b. Self-contained on-demand FFmpeg installer & status
+  app.get('/api/engines/install-ffmpeg/status', (_req, res) => {
+    res.json(getFfmpegInstallState());
+  });
+
+  app.post('/api/engines/install-ffmpeg', async (_req, res) => {
+    try {
+      const installed = await installManagedFfmpeg();
+      resetFfmpegCache();
+      const ff = await detectFfmpeg();
+      const hwEncoders = ff.available ? await detectHardwareEncoders() : [];
+      res.json({
+        ok: true,
+        ...installed,
+        ffmpegAvailable: ff.available,
+        ffmpegVersion: ff.version,
+        ffmpegSource: ff.source,
+        hwEncoders,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'FFmpeg 自动安装失败' });
+    }
   });
 
   // 2. Register Native Desktop File Paths directly (Zero HTTP copy overhead!)
@@ -496,9 +539,20 @@ export async function startMorphoServer(options: {
 
       res.json({ result });
     } catch (err) {
+      if (err instanceof ConversionCancelledError) {
+        res.status(499).json({ error: err.message, cancelled: true });
+        return;
+      }
       const status = err instanceof ConversionValidationError ? err.statusCode : 500;
       res.status(status).json({ error: err instanceof Error ? err.message : '转换失败' });
     }
+  });
+
+  // 8b. Cancel an active conversion job immediately (kills underlying FFmpeg/Chromium child process)
+  app.post('/api/cancel/:jobId', (req, res) => {
+    const { jobId } = req.params;
+    const cancelled = manager.cancelJob(jobId);
+    res.json({ cancelled, jobId });
   });
 
   // 9. Resolve native output path for Electron IPC

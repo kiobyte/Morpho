@@ -25,7 +25,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { convert as htmlToText } from 'html-to-text';
 import sharp from 'sharp';
 import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
-import { runFfmpeg } from './mediaEngine.js';
+import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 
 export interface DocConvertResult {
   outputPath: string;
@@ -212,8 +212,10 @@ export async function renderHtmlToPdf(
   htmlContent: string,
   outputPath: string,
   options: ConversionOptions,
-  tempDir: string
+  tempDir: string,
+  signal?: AbortSignal
 ): Promise<string> {
+  if (signal?.aborted) throw new ConversionCancelledError();
   const browserPath = findHeadlessBrowser();
   if (browserPath) {
     const tmpHtml = path.join(tempDir, `print-${Date.now()}-${nanoid(6)}.html`);
@@ -235,15 +237,30 @@ export async function renderHtmlToPdf(
         ];
         const proc = spawn(browserPath, args, { windowsHide: true });
         let errOut = '';
+        let aborted = false;
+        const onAbort = () => {
+          aborted = true;
+          try {
+            proc.kill();
+          } catch {}
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
         proc.stderr.on('data', (d) => (errOut += d.toString()));
-        proc.on('error', reject);
+        proc.on('error', (err) => {
+          signal?.removeEventListener('abort', onAbort);
+          if (aborted) reject(new ConversionCancelledError());
+          else reject(err);
+        });
         proc.on('close', (code) => {
-          if (code === 0 && existsSync(outputPath)) resolve();
+          signal?.removeEventListener('abort', onAbort);
+          if (aborted || signal?.aborted) reject(new ConversionCancelledError());
+          else if (code === 0 && existsSync(outputPath)) resolve();
           else reject(new Error(errOut || `Chrome PDF exit ${code}`));
         });
       });
       return 'Chromium Headless PDF';
-    } catch {
+    } catch (err) {
+      if (err instanceof ConversionCancelledError) throw err;
       // Fall through to pdf-lib fallback
     } finally {
       await fs.unlink(tmpHtml).catch(() => {});
@@ -738,8 +755,10 @@ export async function convertDocument(
   outputPath: string,
   options: ConversionOptions,
   tempDir: string,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
 ): Promise<DocConvertResult> {
+  if (signal?.aborted) throw new ConversionCancelledError();
   onProgress?.(20, `读取并解析 ${sourceFormat.toUpperCase()} 文档结构`);
 
   // Subtitle family (SRT / VTT / ASS)
@@ -838,7 +857,7 @@ export async function convertDocument(
 
   if (targetFormat === 'pdf') {
     const fullHtml = wrapStyledHtml(htmlBody, path.basename(inputPath), options.pdfTheme, options.pageSize);
-    const engineUsed = await renderHtmlToPdf(fullHtml, outputPath, options, tempDir);
+    const engineUsed = await renderHtmlToPdf(fullHtml, outputPath, options, tempDir, signal);
     onProgress?.(100, '高精度 PDF 排版导出完成');
     return {
       outputPath,

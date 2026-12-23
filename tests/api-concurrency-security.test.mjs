@@ -257,4 +257,48 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     );
     assert.ok(pdfResults.every((d) => d.result?.engineUsed?.includes('Chromium')));
   });
+
+  it('v1.1 API: reports ffmpegSource & hwEncoders, exposes installer status, and cancels active FFmpeg jobs', async () => {
+    const rCaps = await fetch(`${baseUrl}/api/capabilities`, { headers: authHeaders() });
+    assert.equal(rCaps.status, 200);
+    const caps = await rCaps.json();
+    assert.ok(['managed', 'bundled', 'system'].includes(caps.ffmpegSource));
+    assert.ok(Array.isArray(caps.hwEncoders));
+
+    const rInstStatus = await fetch(`${baseUrl}/api/engines/install-ffmpeg/status`, { headers: authHeaders() });
+    assert.equal(rInstStatus.status, 200);
+    assert.equal((await rInstStatus.json()).status, 'idle');
+
+    // Start a heavier video conversion and cancel it mid-flight via POST /api/cancel/:jobId
+    const rVid = await fetch(`${baseUrl}/api/sample/sample-motion-mp4`, { method: 'POST', headers: authHeaders() });
+    const { file: vidFile } = await rVid.json();
+    const cancelJobId = 'cancel-probe-job-01';
+
+    const convPromise = fetch(`${baseUrl}/api/convert`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        uploadId: vidFile.id,
+        targetFormat: 'webm',
+        options: { videoCodec: 'vp9', resolution: '720p' },
+        jobId: cancelJobId,
+        outputMode: 'custom',
+        customOutputDir: customOut,
+      }),
+    });
+
+    await new Promise((r) => setTimeout(r, 80));
+    const rCancel = await fetch(`${baseUrl}/api/cancel/${cancelJobId}`, {
+      method: 'POST',
+      headers: authHeaders(),
+    });
+    assert.equal(rCancel.status, 200);
+    const cancelBody = await rCancel.json();
+    assert.equal(cancelBody.cancelled, true);
+
+    const convResp = await convPromise;
+    assert.equal(convResp.status, 499);
+    const convBody = await convResp.json();
+    assert.equal(convBody.cancelled, true);
+  });
 });

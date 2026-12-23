@@ -2,7 +2,13 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
-import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
+import type { ConversionOptions, FileMetadata, HardwareEncoderInfo } from '../../shared/types.js';
+import {
+  resolveBinaryWithSource,
+  resolveFfmpegCommand,
+  resolveFfprobeCommand,
+  type FfmpegSourceKind,
+} from './ffmpegLocator.js';
 
 export interface MediaConvertResult {
   outputPath: string;
@@ -11,37 +17,187 @@ export interface MediaConvertResult {
   commandSummary?: string;
 }
 
-let cachedFfmpegVersion: string | null | undefined;
-
-export async function detectFfmpeg(): Promise<{ available: boolean; version?: string }> {
-  if (cachedFfmpegVersion !== undefined) {
-    return { available: cachedFfmpegVersion !== null, version: cachedFfmpegVersion || undefined };
+export class ConversionCancelledError extends Error {
+  constructor(message = '转换任务已由用户取消') {
+    super(message);
+    this.name = 'ConversionCancelledError';
   }
+}
+
+let cachedFfmpegDetect: {
+  available: boolean;
+  version?: string;
+  source: FfmpegSourceKind;
+  ffmpegPath?: string;
+} | null = null;
+
+let cachedHwEncoders: HardwareEncoderInfo[] | null = null;
+
+export function resetFfmpegCache(): void {
+  cachedFfmpegDetect = null;
+  cachedHwEncoders = null;
+}
+
+export async function detectFfmpeg(): Promise<{
+  available: boolean;
+  version?: string;
+  source: FfmpegSourceKind;
+  ffmpegPath?: string;
+}> {
+  if (cachedFfmpegDetect !== null) {
+    return cachedFfmpegDetect;
+  }
+  const resolved = resolveBinaryWithSource('ffmpeg');
   return new Promise((resolve) => {
-    const proc = spawn('ffmpeg', ['-version'], { windowsHide: true });
+    const proc = spawn(resolved.command, ['-version'], { windowsHide: true });
     let out = '';
     proc.stdout.on('data', (d) => (out += d.toString()));
     proc.on('error', () => {
-      cachedFfmpegVersion = null;
-      resolve({ available: false });
+      cachedFfmpegDetect = { available: false, source: 'missing' };
+      resolve(cachedFfmpegDetect);
     });
     proc.on('close', (code) => {
       if (code === 0) {
         const firstLine = out.split(/\r?\n/)[0]?.trim() || 'FFmpeg';
-        cachedFfmpegVersion = firstLine;
-        resolve({ available: true, version: firstLine });
+        cachedFfmpegDetect = {
+          available: true,
+          version: firstLine,
+          source: resolved.source,
+          ffmpegPath: resolved.command,
+        };
+        resolve(cachedFfmpegDetect);
       } else {
-        cachedFfmpegVersion = null;
-        resolve({ available: false });
+        cachedFfmpegDetect = { available: false, source: 'missing' };
+        resolve(cachedFfmpegDetect);
       }
     });
   });
 }
 
+/**
+ * Probes whether a specific FFmpeg hardware encoder actually initializes on this machine's GPU driver.
+ */
+async function probeHardwareEncoderUsable(encoderName: string): Promise<boolean> {
+  const ffmpegBin = resolveFfmpegCommand();
+  return new Promise((resolve) => {
+    const proc = spawn(
+      ffmpegBin,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-f',
+        'lavfi',
+        '-i',
+        'color=c=black:s=256x256:d=0.05:r=24',
+        '-frames:v',
+        '1',
+        '-pix_fmt',
+        'yuv420p',
+        '-c:v',
+        encoderName,
+        '-f',
+        'null',
+        '-',
+      ],
+      { windowsHide: true }
+    );
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {}
+      resolve(false);
+    }, 3500);
+    proc.on('error', () => {
+      clearTimeout(timer);
+      resolve(false);
+    });
+    proc.on('close', (code) => {
+      clearTimeout(timer);
+      resolve(code === 0);
+    });
+  });
+}
+
+export async function detectHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
+  if (cachedHwEncoders !== null) return cachedHwEncoders;
+  const ff = await detectFfmpeg();
+  if (!ff.available) {
+    cachedHwEncoders = [];
+    return [];
+  }
+
+  // First inspect ffmpeg -encoders list so we only probe encoders compiled into this binary
+  const encoderListText = await new Promise<string>((resolve) => {
+    const proc = spawn(resolveFfmpegCommand(), ['-hide_banner', '-encoders'], { windowsHide: true });
+    let out = '';
+    proc.stdout.on('data', (d) => (out += d.toString()));
+    proc.on('error', () => resolve(''));
+    proc.on('close', () => resolve(out));
+  });
+
+  const specs: Array<{
+    vendor: 'nvenc' | 'qsv' | 'amf';
+    label: string;
+    candidates: Array<{ codec: 'h264' | 'h265' | 'av1'; enc: string }>;
+  }> = [
+    {
+      vendor: 'nvenc',
+      label: 'NVIDIA NVENC',
+      candidates: [
+        { codec: 'h264', enc: 'h264_nvenc' },
+        { codec: 'h265', enc: 'hevc_nvenc' },
+        { codec: 'av1', enc: 'av1_nvenc' },
+      ],
+    },
+    {
+      vendor: 'qsv',
+      label: 'Intel QSV',
+      candidates: [
+        { codec: 'h264', enc: 'h264_qsv' },
+        { codec: 'h265', enc: 'hevc_qsv' },
+        { codec: 'av1', enc: 'av1_qsv' },
+      ],
+    },
+    {
+      vendor: 'amf',
+      label: 'AMD AMF',
+      candidates: [
+        { codec: 'h264', enc: 'h264_amf' },
+        { codec: 'h265', enc: 'hevc_amf' },
+        { codec: 'av1', enc: 'av1_amf' },
+      ],
+    },
+  ];
+
+  const found: HardwareEncoderInfo[] = [];
+  await Promise.all(
+    specs.map(async (spec) => {
+      const compiled = spec.candidates.filter((c) => encoderListText.includes(` ${c.enc} `));
+      if (compiled.length === 0) return;
+      const working: Array<'h264' | 'h265' | 'av1'> = [];
+      for (const item of compiled) {
+        if (await probeHardwareEncoderUsable(item.enc)) {
+          working.push(item.codec);
+        }
+      }
+      if (working.length > 0) {
+        found.push({ vendor: spec.vendor, label: spec.label, codecs: working });
+      }
+    })
+  );
+
+  // Deterministic vendor order: nvenc -> qsv -> amf
+  const order = { nvenc: 0, qsv: 1, amf: 2 };
+  found.sort((a, b) => order[a.vendor] - order[b.vendor]);
+  cachedHwEncoders = found;
+  return found;
+}
+
 export async function probeMediaMetadata(filePath: string): Promise<FileMetadata | undefined> {
   return new Promise((resolve) => {
     const proc = spawn(
-      'ffprobe',
+      resolveFfprobeCommand(),
       ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
       { windowsHide: true }
     );
@@ -91,11 +247,25 @@ function parseTimeSeconds(str: string): number {
 export async function runFfmpeg(
   args: string[],
   durationSec?: number,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
 ): Promise<void> {
+  if (signal?.aborted) {
+    throw new ConversionCancelledError();
+  }
+
   return new Promise((resolve, reject) => {
-    const proc = spawn('ffmpeg', ['-hide_banner', ...args], { windowsHide: true });
+    const proc = spawn(resolveFfmpegCommand(), ['-hide_banner', ...args], { windowsHide: true });
     let stderrTail = '';
+    let aborted = false;
+
+    const onAbort = () => {
+      aborted = true;
+      try {
+        proc.kill();
+      } catch {}
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     proc.stderr.on('data', (chunk) => {
       const str = chunk.toString();
@@ -109,10 +279,20 @@ export async function runFfmpeg(
       }
     });
 
-    proc.on('error', (err) => reject(new Error(`FFmpeg 启动失败: ${err.message}`)));
+    proc.on('error', (err) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (aborted) reject(new ConversionCancelledError());
+      else reject(new Error(`FFmpeg 启动失败: ${err.message}`));
+    });
     proc.on('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`FFmpeg 退出码 ${code}: ${stderrTail.slice(-400)}`));
+      signal?.removeEventListener('abort', onAbort);
+      if (aborted || signal?.aborted) {
+        reject(new ConversionCancelledError());
+      } else if (code === 0) {
+        resolve();
+      } else {
+        reject(new Error(`FFmpeg 退出码 ${code}: ${stderrTail.slice(-400)}`));
+      }
     });
   });
 }
@@ -132,6 +312,44 @@ function resolutionHeight(res?: ConversionOptions['resolution']): number | null 
   }
 }
 
+function selectHardwareEncoder(
+  requestedAccel: ConversionOptions['hardwareAccel'],
+  desiredCodec: 'h264' | 'h265' | 'av1',
+  available: HardwareEncoderInfo[]
+): { vendor: 'nvenc' | 'qsv' | 'amf'; encoder: string; label: string } | null {
+  if (!requestedAccel || requestedAccel === 'cpu') return null;
+
+  const matchingVendors =
+    requestedAccel === 'auto'
+      ? available
+      : available.filter((hw) => hw.vendor === requestedAccel);
+
+  for (const hw of matchingVendors) {
+    if (!hw.codecs.includes(desiredCodec)) continue;
+    const prefix = desiredCodec === 'h265' ? 'hevc' : desiredCodec;
+    return {
+      vendor: hw.vendor,
+      encoder: `${prefix}_${hw.vendor}`,
+      label: hw.label,
+    };
+  }
+  return null;
+}
+
+function buildHwEncoderArgs(
+  hw: { vendor: 'nvenc' | 'qsv' | 'amf'; encoder: string },
+  crf: number
+): string[] {
+  if (hw.vendor === 'nvenc') {
+    return ['-c:v', hw.encoder, '-preset', 'p4', '-rc', 'vbr', '-cq', String(crf), '-b:v', '0', '-pix_fmt', 'yuv420p'];
+  }
+  if (hw.vendor === 'qsv') {
+    return ['-c:v', hw.encoder, '-global_quality', String(crf), '-pix_fmt', 'nv12'];
+  }
+  // AMD AMF
+  return ['-c:v', hw.encoder, '-rc', 'cqp', '-qp_i', String(crf), '-qp_p', String(crf + 2), '-pix_fmt', 'yuv420p'];
+}
+
 export async function convertMedia(
   inputPath: string,
   sourceFormat: string,
@@ -139,8 +357,11 @@ export async function convertMedia(
   outputPath: string,
   options: ConversionOptions,
   tempDir: string,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
 ): Promise<MediaConvertResult> {
+  if (signal?.aborted) throw new ConversionCancelledError();
+
   const meta = await probeMediaMetadata(inputPath);
   const duration = meta?.duration;
 
@@ -167,7 +388,7 @@ export async function convertMedia(
     const ts = sourceFormat === 'apng' ? 0 : options.frameTime ?? Math.min(1, (duration ?? 2) * 0.25);
     if (['avif', 'ico'].includes(targetFormat)) {
       const tmpPng = path.join(tempDir, `frame-${Date.now()}-${nanoid(6)}.png`);
-      await runFfmpeg(['-y', '-ss', String(ts), '-i', inputPath, '-frames:v', '1', tmpPng], 1, onProgress);
+      await runFfmpeg(['-y', '-ss', String(ts), '-i', inputPath, '-frames:v', '1', tmpPng], 1, onProgress, signal);
       try {
         const { convertImage } = await import('./imageEngine.js');
         const imgRes = await convertImage(tmpPng, 'png', targetFormat, outputPath, options, tempDir, onProgress);
@@ -182,7 +403,7 @@ export async function convertMedia(
       }
     }
     const args = ['-y', '-ss', String(ts), '-i', inputPath, '-frames:v', '1', '-q:v', '2', outputPath];
-    await runFfmpeg(args, 1, onProgress);
+    await runFfmpeg(args, 1, onProgress, signal);
     onProgress?.(100, '关键帧提取完成');
     const outMeta = await probeMediaMetadata(outputPath);
     return {
@@ -203,7 +424,7 @@ export async function convertMedia(
 
     try {
       onProgress?.(25, '第 1 阶段: 生成最佳色彩调色板 (palettegen)');
-      await runFfmpeg(['-y', ...inputTrimArgs, '-i', inputPath, '-vf', `${vf},palettegen`, palettePath]);
+      await runFfmpeg(['-y', ...inputTrimArgs, '-i', inputPath, '-vf', `${vf},palettegen`, palettePath], undefined, undefined, signal);
       onProgress?.(55, '第 2 阶段: 应用调色板合成高清动图 (paletteuse)');
       await runFfmpeg(
         [
@@ -218,7 +439,8 @@ export async function convertMedia(
           outputPath,
         ],
         duration,
-        onProgress
+        onProgress,
+        signal
       );
     } finally {
       await fs.unlink(palettePath).catch(() => {});
@@ -259,7 +481,7 @@ export async function convertMedia(
           ]
         : ['-y', ...inputTrimArgs, '-i', inputPath, '-vf', vf, '-plays', '0', '-f', 'apng', '-an', outputPath];
 
-    await runFfmpeg(args, duration, onProgress);
+    await runFfmpeg(args, duration, onProgress, signal);
     onProgress?.(100, `${targetFormat.toUpperCase()} 动图编码完成`);
     const outMeta = await probeMediaMetadata(outputPath);
     return {
@@ -285,10 +507,8 @@ export async function convertMedia(
     }
 
     if (targetFormat === 'amr') {
-      // AMR-NB strictly requires 8000 Hz mono
       args.push('-ar', '8000', '-ac', '1');
     } else if (targetFormat === 'opus') {
-      // libopus only supports 8000, 12000, 16000, 24000, or 48000 Hz (44100/22050 fail!)
       const opusRates = [8000, 12000, 16000, 24000, 48000];
       const requested = options.sampleRate ?? 48000;
       const safeRate = opusRates.includes(requested)
@@ -347,21 +567,88 @@ export async function convertMedia(
     }
 
     args.push(outputPath);
-    await runFfmpeg(args, duration, onProgress);
+    await runFfmpeg(args, duration, onProgress, signal);
     onProgress?.(100, `${targetFormat.toUpperCase()} 音频转码完成`);
     const outMeta = await probeMediaMetadata(outputPath);
     return {
       outputPath,
       engineUsed: `FFmpeg (${targetFormat.toUpperCase()})`,
       metadata: outMeta,
-      commandSummary: `ffmpeg -vn -b:a ${bitrate}${options.normalizeAudio ? ' loudnorm' : ''} -> ${targetFormat}`,
+      commandSummary: `ffmpeg -vn -b:a ${bitrate}${options.normalizeAudio ? ' loudnorm' : ''}${options.tempo && options.tempo !== 1 ? ` tempo=${options.tempo}x` : ''} -> ${targetFormat}`,
     };
   }
 
-  // Case 5: Video -> Video transcoding
-  const args: string[] = ['-y', ...inputTrimArgs, '-i', inputPath];
-  const vFilters: string[] = [];
+  // Case 5a: Lossless Container Remux (-c:v copy) for instant zero-loss container rewrapping!
+  const REMUX_TARGETS = new Set(['mp4', 'mkv', 'mov', 'm4v', 'mpegts', 'flv']);
+  const hasVideoFilters =
+    Boolean(resolutionHeight(options.resolution)) || Boolean(options.fps && options.fps > 0);
+  if (options.remuxCopy && REMUX_TARGETS.has(targetFormat) && !hasVideoFilters) {
+    onProgress?.(35, `正在执行无损直转 Remux (-c:v copy -> ${targetFormat.toUpperCase()})`);
+    const remuxArgs: string[] = ['-y', ...inputTrimArgs, '-i', inputPath, '-c:v', 'copy'];
+    if (options.muteAudio) {
+      remuxArgs.push('-an');
+    } else {
+      remuxArgs.push('-c:a', 'copy');
+    }
+    if (targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'm4v') {
+      remuxArgs.push('-movflags', '+faststart');
+    } else if (targetFormat === 'mpegts') {
+      remuxArgs.push('-f', 'mpegts');
+    }
+    remuxArgs.push(outputPath);
 
+    try {
+      await runFfmpeg(remuxArgs, duration, onProgress, signal);
+      onProgress?.(100, `无损换封装完成 (${targetFormat.toUpperCase()})`);
+      const outMeta = await probeMediaMetadata(outputPath);
+      return {
+        outputPath,
+        engineUsed: `FFmpeg Remux (Stream Copy)`,
+        metadata: outMeta,
+        commandSummary: `ffmpeg -c:v copy ${options.muteAudio ? '-an' : '-c:a copy'} -> ${targetFormat}`,
+      };
+    } catch (remuxErr) {
+      if (remuxErr instanceof ConversionCancelledError) throw remuxErr;
+      // Retry video stream copy while transcoding incompatible audio track to AAC before falling back to full transcode
+      if (!options.muteAudio) {
+        try {
+          const hybridArgs: string[] = [
+            '-y',
+            ...inputTrimArgs,
+            '-i',
+            inputPath,
+            '-c:v',
+            'copy',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '160k',
+            ...(targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'm4v'
+              ? ['-movflags', '+faststart']
+              : []),
+            ...(targetFormat === 'mpegts' ? ['-f', 'mpegts'] : []),
+            outputPath,
+          ];
+          await runFfmpeg(hybridArgs, duration, onProgress, signal);
+          onProgress?.(100, `视频无损直拷完成 (${targetFormat.toUpperCase()})`);
+          const outMeta = await probeMediaMetadata(outputPath);
+          return {
+            outputPath,
+            engineUsed: `FFmpeg Remux (Video Copy + AAC)`,
+            metadata: outMeta,
+            commandSummary: `ffmpeg -c:v copy -c:a aac -> ${targetFormat}`,
+          };
+        } catch (hybridErr) {
+          if (hybridErr instanceof ConversionCancelledError) throw hybridErr;
+        }
+      }
+      // Graceful fallback to full re-encode when source codec is unsupported in target container
+      onProgress?.(20, '源编码与目标容器不兼容，已自动切换重编码模式');
+    }
+  }
+
+  // Case 5b: Video -> Video transcoding (with optional GPU Hardware Acceleration + automatic CPU fallback)
+  const vFilters: string[] = [];
   const targetH = resolutionHeight(options.resolution);
   if (targetH) {
     vFilters.push(`scale=-2:'min(${targetH},ih)'`);
@@ -371,64 +658,144 @@ export async function convertMedia(
   if (options.fps && options.fps > 0) {
     vFilters.push(`fps=${options.fps}`);
   }
-  if (vFilters.length > 0) {
-    args.push('-vf', vFilters.join(','));
-  }
 
   const crf = Math.min(35, Math.max(16, options.crf ?? 23));
+  const hwAvailable =
+    options.hardwareAccel && options.hardwareAccel !== 'cpu'
+      ? await detectHardwareEncoders()
+      : [];
 
-  if (targetFormat === 'webm') {
-    args.push('-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4');
-    if (options.muteAudio) args.push('-an');
-    else args.push('-c:a', 'libopus', '-b:a', '128k');
-  } else if (targetFormat === 'avi') {
-    args.push('-c:v', 'mpeg4', '-q:v', '5');
-    if (options.muteAudio) args.push('-an');
-    else args.push('-c:a', 'libmp3lame', '-b:a', '192k');
-  } else if (targetFormat === 'flv') {
-    args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
-    if (options.muteAudio) args.push('-an');
-    else args.push('-c:a', 'aac', '-ar', '44100', '-b:a', '128k');
-  } else if (targetFormat === 'wmv') {
-    args.push('-c:v', 'wmv2', '-q:v', '5');
-    if (options.muteAudio) args.push('-an');
-    else args.push('-c:a', 'wmav2', '-b:a', '128k');
-  } else if (targetFormat === 'ogv') {
-    args.push('-c:v', 'libtheora', '-q:v', '6');
-    if (options.muteAudio) args.push('-an');
-    else args.push('-c:a', 'libvorbis', '-q:a', '4');
-  } else if (targetFormat === 'mpegts') {
-    args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p', '-f', 'mpegts');
-    if (options.muteAudio) args.push('-an');
-    else args.push('-c:a', 'aac', '-b:a', '160k');
-  } else if (targetFormat === '3gp') {
-    args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf + 2), '-pix_fmt', 'yuv420p');
-    if (options.muteAudio) args.push('-an');
-    else args.push('-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '96k');
-  } else {
+  const buildVideoArgs = (useHw: boolean): { args: string[]; engineTag: string } => {
+    const args: string[] = ['-y', ...inputTrimArgs, '-i', inputPath];
+    if (vFilters.length > 0) args.push('-vf', vFilters.join(','));
+
+    if (targetFormat === 'webm') {
+      if (options.videoCodec === 'av1') {
+        const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, 'av1', hwAvailable) : null;
+        if (hw) {
+          args.push(...buildHwEncoderArgs(hw, crf));
+          args.push(...(options.muteAudio ? ['-an'] : ['-c:a', 'libopus', '-b:a', '128k']), outputPath);
+          return { args, engineTag: `FFmpeg (${hw.label} AV1)` };
+        }
+        args.push('-c:v', 'libaom-av1', '-crf', String(crf + 6), '-b:v', '0', '-cpu-used', '6', '-pix_fmt', 'yuv420p');
+      } else {
+        args.push('-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4');
+      }
+      if (options.muteAudio) args.push('-an');
+      else args.push('-c:a', 'libopus', '-b:a', '128k');
+      args.push(outputPath);
+      return { args, engineTag: `FFmpeg (${targetFormat.toUpperCase()})` };
+    }
+
+    if (targetFormat === 'avi') {
+      args.push('-c:v', 'mpeg4', '-q:v', '5');
+      if (options.muteAudio) args.push('-an');
+      else args.push('-c:a', 'libmp3lame', '-b:a', '192k');
+      args.push(outputPath);
+      return { args, engineTag: 'FFmpeg (AVI)' };
+    }
+
+    if (targetFormat === 'flv') {
+      const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, 'h264', hwAvailable) : null;
+      if (hw) args.push(...buildHwEncoderArgs(hw, crf));
+      else args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
+      if (options.muteAudio) args.push('-an');
+      else args.push('-c:a', 'aac', '-ar', '44100', '-b:a', '128k');
+      args.push(outputPath);
+      return { args, engineTag: hw ? `FFmpeg (${hw.label})` : 'FFmpeg (FLV)' };
+    }
+
+    if (targetFormat === 'wmv') {
+      args.push('-c:v', 'wmv2', '-q:v', '5');
+      if (options.muteAudio) args.push('-an');
+      else args.push('-c:a', 'wmav2', '-b:a', '128k');
+      args.push(outputPath);
+      return { args, engineTag: 'FFmpeg (WMV)' };
+    }
+
+    if (targetFormat === 'ogv') {
+      args.push('-c:v', 'libtheora', '-q:v', '6');
+      if (options.muteAudio) args.push('-an');
+      else args.push('-c:a', 'libvorbis', '-q:a', '4');
+      args.push(outputPath);
+      return { args, engineTag: 'FFmpeg (OGV)' };
+    }
+
+    if (targetFormat === 'mpegts') {
+      const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, 'h264', hwAvailable) : null;
+      if (hw) args.push(...buildHwEncoderArgs(hw, crf));
+      else args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
+      args.push('-f', 'mpegts');
+      if (options.muteAudio) args.push('-an');
+      else args.push('-c:a', 'aac', '-b:a', '160k');
+      args.push(outputPath);
+      return { args, engineTag: hw ? `FFmpeg (${hw.label})` : 'FFmpeg (MPEGTS)' };
+    }
+
+    if (targetFormat === '3gp') {
+      args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf + 2), '-pix_fmt', 'yuv420p');
+      if (options.muteAudio) args.push('-an');
+      else args.push('-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '96k');
+      args.push(outputPath);
+      return { args, engineTag: 'FFmpeg (3GP)' };
+    }
+
     // mp4, mkv, mov, m4v
+    let engineTag = `FFmpeg (${targetFormat.toUpperCase()})`;
     if (options.videoCodec === 'vp9') {
       args.push('-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4');
+    } else if (options.videoCodec === 'av1') {
+      const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, 'av1', hwAvailable) : null;
+      if (hw) {
+        args.push(...buildHwEncoderArgs(hw, crf));
+        engineTag = `FFmpeg (${hw.label} AV1)`;
+      } else {
+        args.push('-c:v', 'libaom-av1', '-crf', String(crf + 6), '-b:v', '0', '-cpu-used', '6', '-pix_fmt', 'yuv420p');
+        engineTag = `FFmpeg (AV1)`;
+      }
     } else {
-      const codec = options.videoCodec === 'h265' ? 'libx265' : 'libx264';
-      args.push('-c:v', codec, '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
+      const desired: 'h264' | 'h265' = options.videoCodec === 'h265' ? 'h265' : 'h264';
+      const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, desired, hwAvailable) : null;
+      if (hw) {
+        args.push(...buildHwEncoderArgs(hw, crf));
+        engineTag = `FFmpeg (${hw.label} ${desired.toUpperCase()})`;
+      } else {
+        const swCodec = desired === 'h265' ? 'libx265' : 'libx264';
+        args.push('-c:v', swCodec, '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
+      }
     }
+
     if (targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'm4v') {
       args.push('-movflags', '+faststart');
     }
     if (options.muteAudio) args.push('-an');
     else args.push('-c:a', 'aac', '-b:a', '160k');
+    args.push(outputPath);
+    return { args, engineTag };
+  };
+
+  const wantHw = Boolean(options.hardwareAccel && options.hardwareAccel !== 'cpu' && hwAvailable.length > 0);
+  let plan = buildVideoArgs(wantHw);
+  try {
+    await runFfmpeg(plan.args, duration, onProgress, signal);
+  } catch (err) {
+    if (err instanceof ConversionCancelledError) throw err;
+    if (wantHw) {
+      onProgress?.(20, 'GPU 硬件编码不可用，正在无缝回退 CPU 软编码...');
+      plan = buildVideoArgs(false);
+      await runFfmpeg(plan.args, duration, onProgress, signal);
+    } else {
+      throw err;
+    }
   }
 
-  args.push(outputPath);
-  await runFfmpeg(args, duration, onProgress);
   onProgress?.(100, `${targetFormat.toUpperCase()} 视频封装完成`);
   const outMeta = await probeMediaMetadata(outputPath);
 
   return {
     outputPath,
-    engineUsed: `FFmpeg (${targetFormat.toUpperCase()})`,
+    engineUsed: plan.engineTag,
     metadata: outMeta,
-    commandSummary: `ffmpeg crf=${crf}${targetH ? ` ${targetH}p` : ''}${options.muteAudio ? ' muted' : ''}`,
+    commandSummary: `ffmpeg crf=${crf}${targetH ? ` ${targetH}p` : ''}${options.videoCodec && options.videoCodec !== 'auto' ? ` codec=${options.videoCodec}` : ''}${wantHw ? ` hw=${options.hardwareAccel}` : ''}${options.muteAudio ? ' muted' : ''}`,
   };
 }

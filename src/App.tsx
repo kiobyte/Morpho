@@ -18,9 +18,24 @@ import { CommandPalette } from './components/CommandPalette';
 
 export function App() {
   const { theme, setTheme, toggleTheme } = useTheme();
-  const [lang, setLang] = useState<Lang>('zh');
+  const [lang, setLang] = useState<Lang>(() => {
+    try {
+      return localStorage.getItem('morpho-lang') === 'en' ? 'en' : 'zh';
+    } catch {
+      return 'zh';
+    }
+  });
   const [activeSection, setActiveSection] = useState<AppSection>('convert');
-  const [soundOn, setSoundOn] = useState(true);
+  const [soundOn, setSoundOn] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('morpho-sound');
+      const val = saved === null ? true : saved === 'true';
+      soundEngine.enabled = val;
+      return val;
+    } catch {
+      return true;
+    }
+  });
   const [isGlobalDragging, setIsGlobalDragging] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -87,10 +102,20 @@ export function App() {
     });
   };
 
+  const handleChangeLang = (next: Lang) => {
+    setLang(next);
+    try {
+      localStorage.setItem('morpho-lang', next);
+    } catch {}
+  };
+
   const toggleSound = () => {
     setSoundOn((prev) => {
       const next = !prev;
       soundEngine.enabled = next;
+      try {
+        localStorage.setItem('morpho-sound', String(next));
+      } catch {}
       if (next) soundEngine.playClick(640);
       return next;
     });
@@ -269,6 +294,7 @@ export function App() {
               selectedId={activeItem?.id ?? null}
               conversionMap={conv.capabilities?.conversionMap || {}}
               formatById={formatById}
+              hwEncoders={conv.capabilities?.hwEncoders || []}
               totalFormats={conv.capabilities?.totalFormats ?? 68}
               isGlobalDragging={isGlobalDragging}
               uploading={conv.uploading}
@@ -284,6 +310,7 @@ export function App() {
               onRemove={conv.removeItem}
               onClearAll={conv.clearQueue}
               onConvertSingle={conv.convertSingleItem}
+              onCancelSingle={conv.cancelItem}
               onConvertAll={conv.convertAllPending}
               onReconvertAll={conv.reconvertAll}
               onInspect={openInspectorForItem}
@@ -357,7 +384,7 @@ export function App() {
           {activeSection === 'settings' && (
             <SettingsView
               lang={lang}
-              onChangeLang={setLang}
+              onChangeLang={handleChangeLang}
               theme={theme}
               onChangeTheme={setTheme}
               soundOn={soundOn}
@@ -372,6 +399,7 @@ export function App() {
               onChangeOutputMode={conv.setOutputMode}
               onPickOutputFolder={conv.pickOutputFolder}
               onOpenOutputFolder={conv.openOutputDirectory}
+              onRefreshCapabilities={conv.refreshCapabilities}
             />
           )}
         </main>

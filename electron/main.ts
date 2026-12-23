@@ -61,6 +61,7 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
     port: number;
     serveDist: boolean;
     authToken?: string;
+    managedBinDir?: string;
   }) => Promise<{ url: string; port: number; close: () => Promise<void> }>;
 }>;
 
@@ -546,6 +547,7 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
     port: isDev ? 3847 : 0,
     serveDist: !isDev,
     authToken: internalAuthToken,
+    managedBinDir: path.join(app.getPath('userData'), 'bin'),
   });
   serverClose = handle.close;
   internalApiUrl = handle.url;

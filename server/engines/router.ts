@@ -16,7 +16,7 @@ import {
 } from '../registry/formats.js';
 import { sniffFileFormat } from '../registry/fileSniffer.js';
 import { convertImage, probeImageMetadata } from './imageEngine.js';
-import { convertMedia, probeMediaMetadata } from './mediaEngine.js';
+import { ConversionCancelledError, convertMedia, probeMediaMetadata } from './mediaEngine.js';
 import { convertData } from './dataEngine.js';
 import { convertDocument } from './docEngine.js';
 import { convertArchive, inspectZipEntries, packSingleFileToArchive } from './archiveEngine.js';
@@ -70,6 +70,7 @@ export class ConversionManager {
   public readonly outputsDir: string;
   public readonly uploads = new Map<string, StoredUpload>();
   public readonly outputs = new Map<string, StoredOutput>();
+  public readonly activeJobs = new Map<string, AbortController>();
   public readonly events = new EventEmitter();
 
   constructor(baseDir: string) {
@@ -183,6 +184,14 @@ export class ConversionManager {
     return this.registerUpload(copyPath, out.outputName, sniffed.formatId, out.mimeType, sniffed.detection);
   }
 
+  cancelJob(jobId: string): boolean {
+    const controller = this.activeJobs.get(jobId);
+    if (!controller) return false;
+    controller.abort();
+    this.activeJobs.delete(jobId);
+    return true;
+  }
+
   async runConversion(
     uploadId: string,
     targetFormat: string,
@@ -229,6 +238,9 @@ export class ConversionManager {
         status: 'converting',
       } satisfies ProgressEvent);
     };
+
+    const controller = new AbortController();
+    this.activeJobs.set(jobId, controller);
 
     try {
       emitProgress(5, `已接管任务 (${upload.sourceFormat.toUpperCase()} -> ${targetFormat.toUpperCase()})`);
@@ -316,7 +328,8 @@ export class ConversionManager {
           outputPath,
           options,
           this.tempRoot,
-          emitProgress
+          emitProgress,
+          controller.signal
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;
@@ -347,12 +360,17 @@ export class ConversionManager {
           outputPath,
           options,
           this.tempRoot,
-          emitProgress
+          emitProgress,
+          controller.signal
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;
         textPreview = res.textPreview;
         commandSummary = res.commandSummary;
+      }
+
+      if (controller.signal.aborted) {
+        throw new ConversionCancelledError();
       }
 
       const outStat = await fs.stat(outputPath);
@@ -403,15 +421,20 @@ export class ConversionManager {
 
       return result;
     } catch (err) {
+      if (err instanceof ConversionCancelledError) {
+        await fs.unlink(outputPath).catch(() => {});
+      }
       const msg = err instanceof Error ? err.message : String(err);
       this.events.emit(jobId, {
         jobId,
         progress: 0,
-        stageMessage: '转换失败',
+        stageMessage: err instanceof ConversionCancelledError ? '已取消' : '转换失败',
         status: 'error',
         error: msg,
       } satisfies ProgressEvent);
       throw err;
+    } finally {
+      this.activeJobs.delete(jobId);
     }
   }
 }

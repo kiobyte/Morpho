@@ -44,7 +44,9 @@ export interface ConversionOptions {
   resolution?: 'original' | '1080p' | '720p' | '480p' | '360p';
   fps?: number; // 0 = original
   crf?: number; // 18-35
-  videoCodec?: 'auto' | 'h264' | 'h265' | 'vp9';
+  videoCodec?: 'auto' | 'h264' | 'h265' | 'vp9' | 'av1';
+  hardwareAccel?: 'auto' | 'nvenc' | 'qsv' | 'amf' | 'cpu';
+  remuxCopy?: boolean; // Lossless stream-copy remux (-c:v copy)
   muteAudio?: boolean;
   trimStart?: number;
   trimEnd?: number;
@@ -132,6 +134,7 @@ export interface UploadedFileItem {
   options: ConversionOptions;
   status: JobStatus;
   progress: number;
+  activeJobId?: string;
   paramsDirty?: boolean;
   chainFrom?: {
     parentName: string;
@@ -183,9 +186,18 @@ export interface SamplePreset {
   suggestedTarget: string;
 }
 
+export interface HardwareEncoderInfo {
+  vendor: 'nvenc' | 'qsv' | 'amf';
+  label: string;
+  codecs: Array<'h264' | 'h265' | 'av1'>;
+}
+
 export interface EngineCapabilities {
   ffmpegAvailable: boolean;
   ffmpegVersion?: string;
+  ffmpegSource?: 'managed' | 'bundled' | 'system' | 'missing';
+  ffmpegPath?: string;
+  hwEncoders?: HardwareEncoderInfo[];
   chromePdfAvailable: boolean;
   totalFormats: number;
   totalPaths: number;

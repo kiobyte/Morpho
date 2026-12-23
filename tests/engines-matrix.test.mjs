@@ -14,7 +14,7 @@ import * as mupdf from 'mupdf';
 
 import { ConversionManager } from '../dist-server/server/engines/router.js';
 import { generateSampleFile } from '../dist-server/server/engines/sampleFactory.js';
-import { probeMediaMetadata } from '../dist-server/server/engines/mediaEngine.js';
+import { detectHardwareEncoders, probeMediaMetadata } from '../dist-server/server/engines/mediaEngine.js';
 import { sniffFileFormat } from '../dist-server/server/registry/fileSniffer.js';
 import { FORMAT_BY_ID, SAMPLE_PRESETS } from '../dist-server/server/registry/formats.js';
 
@@ -241,5 +241,50 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     assert.ok(minOut.includes('calc(100% - 20px + 4px)'), `Corrupted calc(): ${minOut}`);
     assert.ok(minOut.includes('"a : b ; c"'), `Corrupted string literal: ${minOut}`);
     assert.ok(minOut.includes('@media (min-width:768px)'), `Corrupted @media spacing: ${minOut}`);
+  });
+
+  it('v1.1 Features: Lossless Remux (-c:v copy), GPU HW detection/fallback, custom ICO sizes, CSV delimiter & audio tempo', async () => {
+    const mp4 = samples['sample-motion-mp4'];
+    // 1. Lossless Remux MP4 -> MKV & MOV
+    const rRemuxMkv = await manager.runConversion(mp4.id, 'mkv', { remuxCopy: true });
+    assert.ok(rRemuxMkv.engineUsed.includes('Remux'), `Expected Remux engine, got ${rRemuxMkv.engineUsed}`);
+    const mkvMeta = await probeMediaMetadata(manager.outputs.get(rRemuxMkv.jobId).outputPath);
+    assert.equal(mkvMeta.videoCodec, 'H264');
+
+    const rRemuxMov = await manager.runConversion(mp4.id, 'mov', { remuxCopy: true, muteAudio: true });
+    assert.ok(rRemuxMov.engineUsed.includes('Remux'));
+    const movMeta = await probeMediaMetadata(manager.outputs.get(rRemuxMov.jobId).outputPath);
+    assert.equal(movMeta.audioCodec, undefined);
+
+    // 2. GPU hardware encoder probe + auto acceleration with safe CPU fallback
+    const hwList = await detectHardwareEncoders();
+    assert.ok(Array.isArray(hwList));
+    const rAutoHw = await manager.runConversion(mp4.id, 'mp4', {
+      hardwareAccel: 'auto',
+      resolution: '360p',
+      trimEnd: 0.8,
+    });
+    assert.ok(rAutoHw.outputSize > 100);
+
+    // 3. Custom ICO sizes (3 sizes) & JPG matte background
+    const poster = samples['sample-poster-png'];
+    const rIco = await manager.runConversion(poster.id, 'ico', { icoSizes: [16, 32, 256] });
+    const icoBuf = await fs.readFile(manager.outputs.get(rIco.jobId).outputPath);
+    assert.equal(icoBuf.readUInt16LE(4), 3);
+
+    const rJpgBg = await manager.runConversion(poster.id, 'jpg', { background: '#000000', quality: 85 });
+    assert.ok(rJpgBg.outputSize > 100);
+
+    // 4. Custom CSV semicolon delimiter
+    const jsonRec = samples['sample-config-json'];
+    const rCsvSemi = await manager.runConversion(jsonRec.id, 'csv', { csvDelimiter: ';' });
+    const csvText = await fs.readFile(manager.outputs.get(rCsvSemi.jobId).outputPath, 'utf-8');
+    assert.ok(csvText.includes(';'));
+
+    // 5. Audio tempo 1.5x
+    const wav = samples['sample-synth-wav'];
+    const rFast = await manager.runConversion(wav.id, 'mp3', { tempo: 1.5 });
+    const fastMeta = await probeMediaMetadata(manager.outputs.get(rFast.jobId).outputPath);
+    assert.ok(fastMeta.duration < 3.1 && fastMeta.duration > 2.2);
   });
 });

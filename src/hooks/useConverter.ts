@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ConversionOptions,
   ConversionRecipe,
@@ -8,6 +8,52 @@ import type {
   UploadedFileItem,
 } from '../../shared/types';
 import { soundEngine } from '../utils/soundEngine';
+
+const HISTORY_STORAGE_KEY = 'morpho-history-v1';
+const PREFS_STORAGE_KEY = 'morpho-prefs-v1';
+
+function loadPersistedPrefs(): { outputMode: OutputMode; customOutputDir: string } {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return { outputMode: 'source', customOutputDir: '' };
+    const parsed = JSON.parse(raw) as { outputMode?: OutputMode; customOutputDir?: string };
+    const mode: OutputMode =
+      parsed.outputMode === 'source' || parsed.outputMode === 'default' || parsed.outputMode === 'custom'
+        ? parsed.outputMode
+        : 'source';
+    const customDir = typeof parsed.customOutputDir === 'string' ? parsed.customOutputDir : '';
+    return { outputMode: mode === 'custom' && !customDir ? 'source' : mode, customOutputDir: customDir };
+  } catch {
+    return { outputMode: 'source', customOutputDir: '' };
+  }
+}
+
+function loadPersistedHistory(): HistoryRecord[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as HistoryRecord[]).slice(0, 100) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistHistorySafe(records: HistoryRecord[]): void {
+  try {
+    const compact = records.slice(0, 100).map((r) => ({
+      ...r,
+      sourceTextSnippet: r.sourceTextSnippet?.slice(0, 3000),
+      result: {
+        ...r.result,
+        textPreview: r.result.textPreview?.slice(0, 3000),
+      },
+    }));
+    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(compact));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
 
 export type OutputMode = 'source' | 'default' | 'custom';
 
@@ -64,18 +110,23 @@ function makeDefaultOptions(targetFormat: string): ConversionOptions {
 }
 
 export function useConverter() {
+  const initialPrefs = useMemo(() => loadPersistedPrefs(), []);
   const [capabilities, setCapabilities] = useState<EngineCapabilities | null>(null);
   const [loadingCaps, setLoadingCaps] = useState(true);
   const [items, setItems] = useState<UploadedFileItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [syncSameCategory, setSyncSameCategory] = useState(false);
-  const [history, setHistory] = useState<HistoryRecord[]>([]);
+  const [history, setHistory] = useState<HistoryRecord[]>(() => loadPersistedHistory());
   const [uploading, setUploading] = useState(false);
   const [preferredTargetOverride, setPreferredTargetOverride] = useState<string | null>(null);
-  const [outputMode, setOutputMode] = useState<OutputMode>('source');
-  const [customOutputDir, setCustomOutputDir] = useState<string>('');
+  const [outputMode, setOutputMode] = useState<OutputMode>(initialPrefs.outputMode);
+  const [customOutputDir, setCustomOutputDir] = useState<string>(initialPrefs.customOutputDir);
   const [defaultOutputDir, setDefaultOutputDir] = useState<string>('');
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'success' | 'error' } | null>(null);
+
+  const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const activeJobIdsRef = useRef<Map<string, string>>(new Map());
+  const cancelledItemIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
     setToast({ message, tone });
@@ -84,24 +135,41 @@ export function useConverter() {
   const dismissToast = useCallback(() => setToast(null), []);
 
   useEffect(() => {
+    try {
+      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ outputMode, customOutputDir }));
+    } catch {}
+  }, [outputMode, customOutputDir]);
+
+  useEffect(() => {
+    persistHistorySafe(history);
+  }, [history]);
+
+  useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 3000);
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  const refreshCapabilities = useCallback(async () => {
+    try {
+      const r = await fetch('/api/capabilities');
+      const data = (await r.json()) as EngineCapabilities;
+      setCapabilities(data);
+      setLoadingCaps(false);
+      return data;
+    } catch {
+      setLoadingCaps(false);
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
-    fetch('/api/capabilities')
-      .then((r) => r.json())
-      .then((data: EngineCapabilities) => {
-        setCapabilities(data);
-        setLoadingCaps(false);
-      })
-      .catch(() => setLoadingCaps(false));
+    void refreshCapabilities();
 
     window.morphoDesktop?.getInfo().then((info) => {
       if (info.defaultOutputDir) setDefaultOutputDir(info.defaultOutputDir);
     });
-  }, []);
+  }, [refreshCapabilities]);
 
   const hydrateUploaded = useCallback(
     (
@@ -451,9 +519,49 @@ export function useConverter() {
     []
   );
 
+  const cancelItem = useCallback(
+    async (itemId: string) => {
+      cancelledItemIdsRef.current.add(itemId);
+      const jobId = activeJobIdsRef.current.get(itemId);
+      const ctrl = abortControllersRef.current.get(itemId);
+      if (ctrl) {
+        ctrl.abort();
+        abortControllersRef.current.delete(itemId);
+      }
+      if (jobId) {
+        activeJobIdsRef.current.delete(itemId);
+        fetch(`/api/cancel/${encodeURIComponent(jobId)}`, { method: 'POST' }).catch(() => {});
+      }
+      soundEngine.playClick(380);
+      setItems((prev) =>
+        prev.map((it) =>
+          it.id === itemId && (it.status === 'converting' || it.status === 'queued')
+            ? {
+                ...it,
+                status: 'idle',
+                progress: 0,
+                activeJobId: undefined,
+                stageMessage: undefined,
+                error: undefined,
+              }
+            : it
+        )
+      );
+      showToast('已取消该转换任务', 'info');
+    },
+    [showToast]
+  );
+
   const convertSingleItem = useCallback(
     async (item: UploadedFileItem) => {
+      if (cancelledItemIdsRef.current.has(item.id)) {
+        cancelledItemIdsRef.current.delete(item.id);
+        return false;
+      }
       const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const controller = new AbortController();
+      abortControllersRef.current.set(item.id, controller);
+      activeJobIdsRef.current.set(item.id, jobId);
 
       setItems((prev) =>
         prev.map((it) =>
@@ -462,6 +570,7 @@ export function useConverter() {
                 ...it,
                 status: 'converting',
                 progress: 8,
+                activeJobId: jobId,
                 paramsDirty: false,
                 stageMessage: '正在接入本地引擎...',
                 error: undefined,
@@ -496,6 +605,7 @@ export function useConverter() {
         const res = await fetch('/api/convert', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             uploadId: item.id,
             targetFormat: item.targetFormat,
@@ -507,6 +617,18 @@ export function useConverter() {
         });
         const data = await res.json();
         sse.close();
+        abortControllersRef.current.delete(item.id);
+        activeJobIdsRef.current.delete(item.id);
+        if (res.status === 499 || data.cancelled) {
+          setItems((prev) =>
+            prev.map((it) =>
+              it.id === item.id
+                ? { ...it, status: 'idle', progress: 0, activeJobId: undefined, stageMessage: undefined, error: undefined }
+                : it
+            )
+          );
+          return false;
+        }
         if (!res.ok) throw new Error(data.error || '转换失败');
 
         const result: ConversionResult = data.result;
@@ -517,6 +639,7 @@ export function useConverter() {
                   ...it,
                   status: 'done',
                   progress: 100,
+                  activeJobId: undefined,
                   paramsDirty: false,
                   stageMessage: `完成 · ${result.durationMs} ms`,
                   engineUsed: result.engineUsed,
@@ -525,29 +648,49 @@ export function useConverter() {
               : it
           )
         );
-        setHistory((prev) => [
-          {
-            id: result.jobId,
-            uploadId: item.id,
-            originalName: item.originalName,
-            sourceFormat: item.sourceFormat,
-            sourceCategory: item.category,
-            sourcePreviewUrl: item.previewUrl,
-            sourceTextSnippet: item.textSnippet,
-            sourceMetadata: item.metadata,
-            chainFrom: item.chainFrom,
-            result,
-            completedAt: Date.now(),
-          },
-          ...prev,
-        ]);
+        setHistory((prev) =>
+          [
+            {
+              id: result.jobId,
+              uploadId: item.id,
+              originalName: item.originalName,
+              sourceFormat: item.sourceFormat,
+              sourceCategory: item.category,
+              sourcePreviewUrl: item.previewUrl,
+              sourceTextSnippet: item.textSnippet,
+              sourceMetadata: item.metadata,
+              chainFrom: item.chainFrom,
+              result,
+              completedAt: Date.now(),
+            },
+            ...prev,
+          ].slice(0, 100)
+        );
         return true;
       } catch (err) {
         sse.close();
+        abortControllersRef.current.delete(item.id);
+        activeJobIdsRef.current.delete(item.id);
+        const wasCancelled =
+          cancelledItemIdsRef.current.has(item.id) ||
+          (err instanceof DOMException && err.name === 'AbortError');
+        cancelledItemIdsRef.current.delete(item.id);
+        if (wasCancelled) {
+          setItems((prev) =>
+            prev.map((it) =>
+              it.id === item.id
+                ? { ...it, status: 'idle', progress: 0, activeJobId: undefined, stageMessage: undefined, error: undefined }
+                : it
+            )
+          );
+          return false;
+        }
         const msg = err instanceof Error ? err.message : '转换发生未知错误';
         setItems((prev) =>
           prev.map((it) =>
-            it.id === item.id ? { ...it, status: 'error', progress: 0, error: msg, stageMessage: '失败' } : it
+            it.id === item.id
+              ? { ...it, status: 'error', progress: 0, activeJobId: undefined, error: msg, stageMessage: '失败' }
+              : it
           )
         );
         return false;
@@ -823,7 +966,9 @@ export function useConverter() {
     removeItem,
     clearQueue,
     clearHistory,
+    refreshCapabilities,
     recordQuickConversions,
+    cancelItem,
     convertSingleItem,
     convertAllPending,
     reconvertAll,

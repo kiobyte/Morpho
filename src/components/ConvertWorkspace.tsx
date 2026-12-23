@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkle,
+  StopCircle,
   Trash,
   UploadSimple,
   WarningCircle,
@@ -30,6 +31,7 @@ import type {
   ConversionOptions,
   FormatCategory,
   FormatDefinition,
+  HardwareEncoderInfo,
   UploadedFileItem,
 } from '../../shared/types';
 import type { OutputMode } from '../hooks/useConverter';
@@ -43,6 +45,7 @@ interface ConvertWorkspaceProps {
   selectedId: string | null;
   conversionMap: Record<string, string[]>;
   formatById: Record<string, FormatDefinition>;
+  hwEncoders?: HardwareEncoderInfo[];
   totalFormats: number;
   isGlobalDragging: boolean;
   uploading: boolean;
@@ -58,6 +61,7 @@ interface ConvertWorkspaceProps {
   onRemove: (id: string) => void;
   onClearAll: () => void;
   onConvertSingle: (item: UploadedFileItem) => void;
+  onCancelSingle: (itemId: string) => void;
   onConvertAll: () => void;
   onReconvertAll: () => void;
   onInspect: (item: UploadedFileItem) => void;
@@ -178,6 +182,7 @@ export function ConvertWorkspace({
   selectedId,
   conversionMap,
   formatById,
+  hwEncoders = [],
   totalFormats,
   isGlobalDragging,
   uploading,
@@ -193,6 +198,7 @@ export function ConvertWorkspace({
   onRemove,
   onClearAll,
   onConvertSingle,
+  onCancelSingle,
   onConvertAll,
   onReconvertAll,
   onInspect,
@@ -816,9 +822,20 @@ export function ConvertWorkspace({
                             </button>
                           </div>
                         ) : item.status === 'converting' || item.status === 'queued' ? (
-                          <span className="font-mono-tech text-[13px] font-semibold text-[var(--accent)] px-2">
-                            {item.progress}%
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono-tech text-[13px] font-semibold text-[var(--accent)] px-1.5">
+                              {item.progress}%
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onCancelSingle(item.id)}
+                              title={lang === 'zh' ? '中止此转换任务' : 'Cancel this conversion'}
+                              className="desk-btn flex h-9.5 items-center gap-1 rounded-xl px-2.5 text-[12.5px] font-medium text-[var(--danger)] hover:border-[var(--danger)] cursor-pointer"
+                            >
+                              <StopCircle size={15} weight="fill" />
+                              <span>{lang === 'zh' ? '取消' : 'Cancel'}</span>
+                            </button>
+                          </div>
                         ) : (
                           <button
                             type="button"
@@ -982,6 +999,7 @@ export function ConvertWorkspace({
                                     <div className="rounded-xl border border-[var(--border)] bg-[var(--bg-canvas)] p-4">
                                       <ParameterConsole
                                         item={item}
+                                        hwEncoders={hwEncoders}
                                         lang={lang}
                                         onUpdateOptions={(patch) => onUpdateOptions(item.id, patch)}
                                       />

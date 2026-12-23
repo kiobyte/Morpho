@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { Check, LockSimple, LockSimpleOpen } from '@phosphor-icons/react';
-import type { ConversionOptions, UploadedFileItem } from '../../shared/types';
+import type { ConversionOptions, HardwareEncoderInfo, UploadedFileItem } from '../../shared/types';
 import type { Lang } from '../i18n/strings';
 import { RotaryDial } from './RotaryDial';
 import { soundEngine } from '../utils/soundEngine';
 
 interface ParameterConsoleProps {
   item: UploadedFileItem;
+  hwEncoders?: HardwareEncoderInfo[];
   lang: Lang;
   onUpdateOptions: (patch: Partial<ConversionOptions>) => void;
 }
@@ -78,7 +79,7 @@ function ToggleChip({
   );
 }
 
-export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConsoleProps) {
+export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions }: ParameterConsoleProps) {
   const opts = item.options;
   const target = item.targetFormat;
   const [customDimsOpen, setCustomDimsOpen] = useState(false);
@@ -90,6 +91,8 @@ export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConso
   const isPdfToImageTarget =
     (item.sourceFormat === 'pdf' || item.sourceFormat === 'html') &&
     ['png', 'jpg', 'webp', 'avif', 'tiff', 'bmp'].includes(target);
+  const isVideoFrameTarget =
+    item.category === 'video' && ['png', 'jpg', 'bmp', 'tiff', 'avif', 'ico'].includes(target);
   const isVideoTarget =
     ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp', 'gif', 'apng', 'webp'].includes(target) &&
     item.category === 'video';
@@ -97,6 +100,13 @@ export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConso
   const isDataTarget = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'sql', 'ts', 'css'].includes(target);
   const isPdfOrHtmlTarget = ['pdf', 'html'].includes(target) && item.category !== 'image';
   const isArchiveTarget = ['zip', 'targz', 'gz'].includes(target);
+
+  const supportsRemux = isVideoTarget && ['mp4', 'mkv', 'mov', 'm4v', 'mpegts', 'flv'].includes(target);
+  const supportsVideoCodec = isVideoTarget && ['mp4', 'mkv', 'mov', 'm4v', 'webm'].includes(target);
+  const supportsGpuHw =
+    isVideoTarget &&
+    ['mp4', 'mkv', 'mov', 'm4v', 'flv', 'mpegts', 'webm'].includes(target) &&
+    hwEncoders.length > 0;
 
   const qualityVal = opts.quality ?? 84;
   const qualityTier =
@@ -158,6 +168,64 @@ export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConso
               detents={[60, 75, 84, 95]}
               onChange={(v) => onUpdateOptions({ quality: v })}
             />
+          )}
+
+          {target === 'ico' && (
+            <div className="space-y-1.5">
+              <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? 'ICO 多尺寸打包档位 (px)' : 'ICO Icon Sizes (px)'}
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[16, 32, 48, 64, 128, 256].map((sz) => {
+                  const curSizes = opts.icoSizes?.length ? opts.icoSizes : [16, 32, 48, 64, 128];
+                  const active = curSizes.includes(sz);
+                  return (
+                    <ToggleChip
+                      key={sz}
+                      label={`${sz}×${sz}`}
+                      active={active}
+                      onClick={() => {
+                        const next = active
+                          ? curSizes.filter((x) => x !== sz)
+                          : [...curSizes, sz].sort((a, b) => a - b);
+                        if (next.length > 0) onUpdateOptions({ icoSizes: next });
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {target === 'jpg' && (
+            <div className="space-y-1.5">
+              <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? '透明底色填充' : 'Alpha Matte Background'}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { label: lang === 'zh' ? '纯白' : 'White', hex: '#ffffff' },
+                  { label: lang === 'zh' ? '纯黑' : 'Black', hex: '#000000' },
+                  { label: lang === 'zh' ? '浅灰' : 'Light Gray', hex: '#f3f4f6' },
+                ].map((bg) => (
+                  <SegChip
+                    key={bg.hex}
+                    label={bg.label}
+                    active={(opts.background ?? '#ffffff').toLowerCase() === bg.hex}
+                    onClick={() => onUpdateOptions({ background: bg.hex })}
+                  />
+                ))}
+                <label className="desk-btn inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] text-[var(--ink-2)] cursor-pointer">
+                  <input
+                    type="color"
+                    value={opts.background ?? '#ffffff'}
+                    onChange={(e) => onUpdateOptions({ background: e.target.value })}
+                    className="h-4 w-4 cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  <span className="font-mono-tech">{(opts.background ?? '#ffffff').toUpperCase()}</span>
+                </label>
+              </div>
+            </div>
           )}
 
           {target !== 'ico' && (
@@ -324,53 +392,227 @@ export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConso
         </div>
       )}
 
+      {/* VIDEO KEYFRAME EXTRACT PARAMETERS */}
+      {isVideoFrameTarget && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-[11.5px] font-medium text-[var(--ink-2)]">
+              {lang === 'zh' ? '抽帧时间点 (秒)' : 'Frame Timestamp (sec)'}
+            </span>
+            {item.metadata?.duration && (
+              <span className="font-mono-tech text-[10.5px] text-[var(--ink-3)]">
+                {lang === 'zh' ? `总时长 ${item.metadata.duration}s` : `Duration ${item.metadata.duration}s`}
+              </span>
+            )}
+          </div>
+          <input
+            type="number"
+            min={0}
+            max={item.metadata?.duration ?? 36000}
+            step={0.1}
+            placeholder={lang === 'zh' ? '默认自动取前 25% 关键帧' : 'Auto (25% into clip)'}
+            value={opts.frameTime ?? ''}
+            onChange={(e) =>
+              onUpdateOptions({ frameTime: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)) })
+            }
+            className="desk-input font-mono-tech h-8 w-full rounded-md px-2.5 text-[12px]"
+          />
+        </div>
+      )}
+
       {/* VIDEO PARAMETERS */}
       {isVideoTarget && (
         <div className="space-y-3">
-          {['mp4', 'webm', 'mkv', 'mov', 'flv'].includes(target) && (
-            <RotaryDial
-              label={lang === 'zh' ? 'CRF 编码系数 (越小越清晰)' : 'CRF Quality'}
-              value={opts.crf ?? 23}
-              min={16}
-              max={34}
-              onChange={(v) => onUpdateOptions({ crf: v })}
-            />
-          )}
-          <div className="space-y-1.5">
-            <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
-              {lang === 'zh' ? '分辨率' : 'Resolution'}
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {(['original', '1080p', '720p', '480p', '360p'] as const).map((res) => (
-                <SegChip
-                  key={res}
-                  label={res === 'original' ? (lang === 'zh' ? '原画' : 'Original') : res}
-                  active={(opts.resolution ?? 'original') === res}
-                  onClick={() => onUpdateOptions({ resolution: res })}
-                />
-              ))}
+          {supportsRemux && (
+            <div className="space-y-1.5">
+              <ToggleChip
+                label={
+                  lang === 'zh'
+                    ? '无损极速换封装 Remux (-c:v copy，零画质损失)'
+                    : 'Lossless Remux (-c:v copy, instant rewrap)'
+                }
+                active={Boolean(opts.remuxCopy)}
+                onClick={() =>
+                  onUpdateOptions({
+                    remuxCopy: !opts.remuxCopy,
+                    ...(!opts.remuxCopy ? { resolution: 'original', fps: 0 } : {}),
+                  })
+                }
+              />
+              {opts.remuxCopy && (
+                <p className="text-[11px] text-[var(--success)]">
+                  {lang === 'zh'
+                    ? '已开启直拷模式：跳过视频重编码实现毫秒级封装转换（若源编码与容器不兼容将自动回退重编码）。'
+                    : 'Stream copy active: skips video re-encoding for instant lossless rewrapping.'}
+                </p>
+              )}
             </div>
-          </div>
-          <div className="space-y-1.5">
-            <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
-              {lang === 'zh' ? '帧率与音轨' : 'FPS & Audio'}
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              {[0, 60, 30, 24, 15, 10].map((fps) => (
-                <SegChip
-                  key={fps}
-                  label={fps === 0 ? (lang === 'zh' ? '原帧率' : 'Auto') : `${fps}fps`}
-                  active={(opts.fps ?? 0) === fps}
-                  onClick={() => onUpdateOptions({ fps })}
-                />
-              ))}
-              {!['gif', 'webp', 'apng'].includes(target) && (
-                <SegChip
-                  label={lang === 'zh' ? '移除音轨' : 'Mute'}
-                  active={Boolean(opts.muteAudio)}
-                  onClick={() => onUpdateOptions({ muteAudio: !opts.muteAudio })}
+          )}
+
+          {!opts.remuxCopy && (
+            <>
+              {['mp4', 'webm', 'mkv', 'mov', 'flv', 'm4v', 'mpegts', '3gp'].includes(target) && (
+                <RotaryDial
+                  label={lang === 'zh' ? 'CRF 编码系数 (越小越清晰)' : 'CRF Quality'}
+                  value={opts.crf ?? 23}
+                  min={16}
+                  max={34}
+                  onChange={(v) => onUpdateOptions({ crf: v })}
                 />
               )}
+
+              {supportsVideoCodec && (
+                <div className="space-y-1.5">
+                  <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                    {lang === 'zh' ? '视频编码器' : 'Video Codec'}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(target === 'webm'
+                      ? (['auto', 'vp9', 'av1'] as const)
+                      : (['auto', 'h264', 'h265', 'vp9', 'av1'] as const)
+                    ).map((codec) => (
+                      <SegChip
+                        key={codec}
+                        label={
+                          codec === 'auto'
+                            ? lang === 'zh'
+                              ? '自动'
+                              : 'Auto'
+                            : codec === 'h265'
+                              ? 'H.265 (HEVC)'
+                              : codec.toUpperCase()
+                        }
+                        active={(opts.videoCodec ?? 'auto') === codec}
+                        onClick={() => onUpdateOptions({ videoCodec: codec })}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {supportsGpuHw && (
+                <div className="space-y-1.5">
+                  <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                    {lang === 'zh' ? 'GPU 硬件加速' : 'GPU Hardware Acceleration'}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    <SegChip
+                      label={lang === 'zh' ? 'CPU 软编' : 'CPU'}
+                      active={(opts.hardwareAccel ?? 'cpu') === 'cpu'}
+                      onClick={() => onUpdateOptions({ hardwareAccel: 'cpu' })}
+                    />
+                    <SegChip
+                      label={lang === 'zh' ? '自动 GPU' : 'Auto GPU'}
+                      active={opts.hardwareAccel === 'auto'}
+                      onClick={() => onUpdateOptions({ hardwareAccel: 'auto' })}
+                    />
+                    {hwEncoders.map((hw) => (
+                      <SegChip
+                        key={hw.vendor}
+                        label={hw.label}
+                        active={opts.hardwareAccel === hw.vendor}
+                        onClick={() => onUpdateOptions({ hardwareAccel: hw.vendor })}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                  {lang === 'zh' ? '分辨率' : 'Resolution'}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(['original', '1080p', '720p', '480p', '360p'] as const).map((res) => (
+                    <SegChip
+                      key={res}
+                      label={res === 'original' ? (lang === 'zh' ? '原画' : 'Original') : res}
+                      active={(opts.resolution ?? 'original') === res}
+                      onClick={() => onUpdateOptions({ resolution: res })}
+                    />
+                  ))}
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                  {lang === 'zh' ? '帧率与音轨' : 'FPS & Audio'}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {[0, 60, 30, 24, 15, 10].map((fps) => (
+                    <SegChip
+                      key={fps}
+                      label={fps === 0 ? (lang === 'zh' ? '原帧率' : 'Auto') : `${fps}fps`}
+                      active={(opts.fps ?? 0) === fps}
+                      onClick={() => onUpdateOptions({ fps })}
+                    />
+                  ))}
+                  {!['gif', 'webp', 'apng'].includes(target) && (
+                    <SegChip
+                      label={lang === 'zh' ? '移除音轨' : 'Mute'}
+                      active={Boolean(opts.muteAudio)}
+                      onClick={() => onUpdateOptions({ muteAudio: !opts.muteAudio })}
+                    />
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {opts.remuxCopy && (
+            <div className="flex flex-wrap gap-1.5">
+              <SegChip
+                label={lang === 'zh' ? '移除音轨' : 'Mute Audio'}
+                active={Boolean(opts.muteAudio)}
+                onClick={() => onUpdateOptions({ muteAudio: !opts.muteAudio })}
+              />
+            </div>
+          )}
+
+          {/* Video Time Range Trim */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? '时间段裁剪 (秒，可选)' : 'Trim Range (sec, optional)'}
+              </span>
+              {item.metadata?.duration && (
+                <span className="font-mono-tech text-[10.5px] text-[var(--ink-3)]">
+                  0 ~ {item.metadata.duration}s
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                placeholder={lang === 'zh' ? '起始秒数 (0)' : 'Start (s)'}
+                value={opts.trimStart ?? ''}
+                onChange={(e) =>
+                  onUpdateOptions({
+                    trimStart: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                  })
+                }
+                className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
+              />
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                placeholder={
+                  item.metadata?.duration
+                    ? `${lang === 'zh' ? '结束秒数' : 'End'} (${item.metadata.duration})`
+                    : lang === 'zh'
+                      ? '结束秒数'
+                      : 'End (s)'
+                }
+                value={opts.trimEnd ?? ''}
+                onChange={(e) =>
+                  onUpdateOptions({
+                    trimEnd: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                  })
+                }
+                className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
+              />
             </div>
           </div>
         </div>
@@ -427,6 +669,63 @@ export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConso
               />
             </div>
           </div>
+
+          <div className="space-y-1.5">
+            <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+              {lang === 'zh' ? '播放倍速 (Tempo)' : 'Playback Speed (Tempo)'}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((sp) => (
+                <SegChip
+                  key={sp}
+                  label={`${sp}×`}
+                  active={(opts.tempo ?? 1) === sp}
+                  onClick={() => onUpdateOptions({ tempo: sp })}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? '音频片段裁剪 (秒，可选)' : 'Audio Trim (sec, optional)'}
+              </span>
+              {item.metadata?.duration && (
+                <span className="font-mono-tech text-[10.5px] text-[var(--ink-3)]">
+                  0 ~ {item.metadata.duration}s
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                placeholder={lang === 'zh' ? '起始秒数 (0)' : 'Start (s)'}
+                value={opts.trimStart ?? ''}
+                onChange={(e) =>
+                  onUpdateOptions({
+                    trimStart: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                  })
+                }
+                className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
+              />
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                placeholder={lang === 'zh' ? '结束秒数' : 'End (s)'}
+                value={opts.trimEnd ?? ''}
+                onChange={(e) =>
+                  onUpdateOptions({
+                    trimEnd: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                  })
+                }
+                className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
+              />
+            </div>
+          </div>
         </div>
       )}
 
@@ -471,6 +770,30 @@ export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConso
             )}
           </div>
 
+          {target === 'csv' && (
+            <div className="space-y-1.5">
+              <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? 'CSV 列分隔符' : 'CSV Delimiter'}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { val: ',', label: lang === 'zh' ? '逗号 (,)' : 'Comma (,)' },
+                    { val: ';', label: lang === 'zh' ? '分号 (;)' : 'Semicolon (;)' },
+                    { val: '\t', label: lang === 'zh' ? '制表符 (Tab)' : 'Tab' },
+                  ] as const
+                ).map((d) => (
+                  <SegChip
+                    key={d.val}
+                    label={d.label}
+                    active={(opts.csvDelimiter ?? ',') === d.val}
+                    onClick={() => onUpdateOptions({ csvDelimiter: d.val })}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+
           {target === 'sql' && (
             <input
               type="text"
@@ -493,28 +816,48 @@ export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConso
         </div>
       )}
 
-      {/* DOCUMENT THEME */}
+      {/* DOCUMENT THEME & PAGE SIZE */}
       {isPdfOrHtmlTarget && (
-        <div className="space-y-1.5">
-          <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
-            {lang === 'zh' ? '排版风格' : 'Document Style'}
-          </span>
-          <div className="flex flex-wrap gap-1.5">
-            {(
-              [
-                { id: 'swiss', zh: '瑞士极简', en: 'Swiss' },
-                { id: 'classic', zh: '经典衬线', en: 'Classic' },
-                { id: 'mono', zh: '等宽代码', en: 'Mono' },
-              ] as const
-            ).map((themeOpt) => (
-              <SegChip
-                key={themeOpt.id}
-                label={lang === 'zh' ? themeOpt.zh : themeOpt.en}
-                active={(opts.pdfTheme ?? 'swiss') === themeOpt.id}
-                onClick={() => onUpdateOptions({ pdfTheme: themeOpt.id })}
-              />
-            ))}
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+              {lang === 'zh' ? '排版风格' : 'Document Style'}
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'swiss', zh: '瑞士极简', en: 'Swiss' },
+                  { id: 'classic', zh: '经典衬线', en: 'Classic' },
+                  { id: 'mono', zh: '等宽代码', en: 'Mono' },
+                ] as const
+              ).map((themeOpt) => (
+                <SegChip
+                  key={themeOpt.id}
+                  label={lang === 'zh' ? themeOpt.zh : themeOpt.en}
+                  active={(opts.pdfTheme ?? 'swiss') === themeOpt.id}
+                  onClick={() => onUpdateOptions({ pdfTheme: themeOpt.id })}
+                />
+              ))}
+            </div>
           </div>
+
+          {target === 'pdf' && (
+            <div className="space-y-1.5">
+              <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? 'PDF 纸张尺寸' : 'PDF Page Size'}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {(['A4', 'Letter'] as const).map((sz) => (
+                  <SegChip
+                    key={sz}
+                    label={sz === 'A4' ? 'A4 (210×297mm)' : 'Letter (8.5×11")'}
+                    active={(opts.pageSize ?? 'A4') === sz}
+                    onClick={() => onUpdateOptions({ pageSize: sz })}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -529,7 +872,7 @@ export function ParameterConsole({ item, lang, onUpdateOptions }: ParameterConso
         />
       )}
 
-      {!isImageTarget && !isPdfToImageTarget && !isVideoTarget && !isAudioTarget && !isDataTarget && !isPdfOrHtmlTarget && !isArchiveTarget && (
+      {!isImageTarget && !isPdfToImageTarget && !isVideoFrameTarget && !isVideoTarget && !isAudioTarget && !isDataTarget && !isPdfOrHtmlTarget && !isArchiveTarget && (
         <p className="text-[11.5px] text-[var(--ink-3)]">
           {lang === 'zh' ? '已启用最佳无损默认参数，无需额外配置。' : 'Optimal defaults active.'}
         </p>
