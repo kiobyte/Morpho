@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle,
   Command,
@@ -12,10 +12,16 @@ import {
   SpeakerHigh,
   SpeakerSlash,
   Sun,
+  Tag,
   Translate,
   WarningCircle,
 } from '@phosphor-icons/react';
 import type { EngineCapabilities, QuickConvertSettings, QuickHoldMode } from '../../shared/types';
+import {
+  DEFAULT_NAMING_TEMPLATE,
+  NAMING_TEMPLATE_PRESETS,
+  formatOutputFilename,
+} from '../../shared/namingTemplate';
 import type { OutputMode } from '../hooks/useConverter';
 import type { ThemeMode } from '../hooks/useTheme';
 import type { Lang } from '../i18n/strings';
@@ -31,11 +37,13 @@ interface SettingsViewProps {
   outputMode: OutputMode;
   customOutputDir: string;
   defaultOutputDir: string;
+  namingTemplate: string;
   capabilities: EngineCapabilities | null;
   quickSettings: QuickConvertSettings;
   onUpdateQuickSettings: (patch: Partial<QuickConvertSettings>) => Promise<void>;
   onTestQuickOverlay: () => Promise<void>;
   onChangeOutputMode: (mode: OutputMode) => void;
+  onChangeNamingTemplate: (template: string) => void;
   onPickOutputFolder: () => void;
   onOpenOutputFolder: () => void;
   onRefreshCapabilities?: () => Promise<unknown>;
@@ -81,11 +89,13 @@ export function SettingsView({
   outputMode,
   customOutputDir,
   defaultOutputDir,
+  namingTemplate,
   capabilities,
   quickSettings,
   onUpdateQuickSettings,
   onTestQuickOverlay,
   onChangeOutputMode,
+  onChangeNamingTemplate,
   onPickOutputFolder,
   onOpenOutputFolder,
   onRefreshCapabilities,
@@ -94,6 +104,20 @@ export function SettingsView({
   const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
   const [ffmpegInstallMsg, setFfmpegInstallMsg] = useState('');
   const [ffmpegInstallPct, setFfmpegInstallPct] = useState(0);
+
+  const samplePreviewName = useMemo(
+    () =>
+      formatOutputFilename(namingTemplate, {
+        originalName: 'poster.png',
+        targetExt: 'webp',
+        targetFormat: 'webp',
+        sourceFormat: 'png',
+        width: 1920,
+        height: 1080,
+        seq: 1,
+      }),
+    [namingTemplate]
+  );
 
   const handleInstallFfmpeg = async () => {
     if (installingFfmpeg) return;
@@ -158,8 +182,8 @@ export function SettingsView({
           </h1>
           <p className="mt-1 text-[13.5px] text-[var(--ink-2)]">
             {lang === 'zh'
-              ? '设置转换完成后文件的默认写入位置，以及应用外观与本机引擎状态。'
-              : 'Configure where converted files are saved and customize appearance.'}
+              ? '设置转换完成后文件的默认写入位置、批量输出命名规则，以及应用外观与本机引擎状态。'
+              : 'Configure output location, batch filename templates, and appearance.'}
           </p>
         </div>
 
@@ -167,7 +191,7 @@ export function SettingsView({
         <section className="space-y-2.5">
           <div className="flex items-center justify-between">
             <h2 className="text-[13.5px] font-semibold text-[var(--ink)]">
-              {lang === 'zh' ? '转换后保存位置' : 'Output Save Location'}
+              {lang === 'zh' ? '转换后保存位置与命名规则' : 'Output Location & Naming'}
             </h2>
             <button
               type="button"
@@ -266,6 +290,95 @@ export function SettingsView({
                 >
                   {outputMode === 'custom' && <span className="h-2.5 w-2.5 rounded-full bg-[var(--accent)]" />}
                 </span>
+              </div>
+            </div>
+
+            {/* Batch Output Naming Template Row */}
+            <div className="space-y-3 px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)]">
+                    <Tag size={16} />
+                  </span>
+                  <div>
+                    <p className="text-[14px] font-semibold text-[var(--ink)]">
+                      {lang === 'zh' ? '批量输出文件名模板' : 'Batch Output Naming Template'}
+                    </p>
+                    <p className="text-[12px] text-[var(--ink-2)]">
+                      {lang === 'zh'
+                        ? '自动按模板重命名导出文件；非图像/视频文件会自动忽略宽高占位符。'
+                        : 'Apply dynamic tokens to output filenames; non-visual files omit width/height cleanly.'}
+                    </p>
+                  </div>
+                </div>
+                {namingTemplate !== DEFAULT_NAMING_TEMPLATE && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick(520);
+                      onChangeNamingTemplate(DEFAULT_NAMING_TEMPLATE);
+                    }}
+                    className="text-[12px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                  >
+                    {lang === 'zh' ? '恢复默认' : 'Reset'}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={namingTemplate}
+                  onChange={(e) => onChangeNamingTemplate(e.target.value)}
+                  placeholder="{name}"
+                  className="desk-input font-mono-tech h-9 min-w-[240px] flex-1 rounded-xl px-3 text-[12.5px]"
+                />
+                <div className="flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)]/65 px-3 py-1.5 text-[12px]">
+                  <span className="text-[var(--ink-3)]">{lang === 'zh' ? '预览：' : 'Preview:'}</span>
+                  <span className="font-mono-tech font-semibold text-[var(--ink)]">{samplePreviewName}</span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {NAMING_TEMPLATE_PRESETS.map((p) => {
+                  const active = namingTemplate.trim() === p.template;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        soundEngine.playClick(560);
+                        onChangeNamingTemplate(p.template);
+                      }}
+                      className={`rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'border-[var(--border)] bg-[var(--bg-panel)] text-[var(--ink-2)] hover:border-[var(--border-strong)] hover:text-[var(--ink)]'
+                      }`}
+                    >
+                      <span>{lang === 'zh' ? p.labelZh : p.labelEn}</span>
+                      <span className="ml-1.5 font-mono-tech text-[10.5px] opacity-75">{p.template}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-3)]">
+                <span>{lang === 'zh' ? '点击插入变量：' : 'Insert token:'}</span>
+                {['{name}', '{width}x{height}', '{date}', '{time}', '{seq:03}', '{format}'].map((tok) => (
+                  <button
+                    key={tok}
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick(580);
+                      const cur = namingTemplate.trim();
+                      onChangeNamingTemplate(cur ? `${cur}_${tok}` : tok);
+                    }}
+                    className="kbd-chip hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                  >
+                    {tok}
+                  </button>
+                ))}
               </div>
             </div>
           </div>

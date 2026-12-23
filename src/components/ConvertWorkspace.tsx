@@ -30,6 +30,7 @@ import {
   Sparkle,
   Square,
   StopCircle,
+  Tag,
   Trash,
   UploadSimple,
   WarningCircle,
@@ -44,6 +45,11 @@ import type {
   PdfImagePageSize,
   UploadedFileItem,
 } from '../../shared/types';
+import {
+  DEFAULT_NAMING_TEMPLATE,
+  NAMING_TEMPLATE_PRESETS,
+  formatOutputFilename,
+} from '../../shared/namingTemplate';
 import type { OutputMode } from '../hooks/useConverter';
 import type { Lang } from '../i18n/strings';
 import { FORMAT_SHORT_TAG, formatBytes, formatDelta, formatMetaLine } from '../utils/formatUtils';
@@ -64,6 +70,7 @@ interface ConvertWorkspaceProps {
   outputMode: OutputMode;
   customOutputDir: string;
   defaultOutputDir: string;
+  namingTemplate?: string;
   quickShortcut?: string;
   lang: Lang;
   onSelect: (id: string) => void;
@@ -88,6 +95,7 @@ interface ConvertWorkspaceProps {
     opts: { pageSize: PdfImagePageSize; quality: number; imageEncoding: PdfImageEncoding }
   ) => void;
   onChangeOutputMode: (mode: OutputMode) => void;
+  onChangeNamingTemplate?: (template: string) => void;
   onPickOutputFolder: () => void;
   onClearPreferredTarget: () => void;
   onBrowseFiles: () => void;
@@ -208,6 +216,7 @@ export function ConvertWorkspace({
   outputMode,
   customOutputDir,
   defaultOutputDir,
+  namingTemplate = DEFAULT_NAMING_TEMPLATE,
   quickShortcut,
   lang,
   onSelect,
@@ -229,6 +238,7 @@ export function ConvertWorkspace({
   onMergePdfs,
   onCombineImagesToPdf,
   onChangeOutputMode,
+  onChangeNamingTemplate,
   onPickOutputFolder,
   onClearPreferredTarget,
   onBrowseFiles,
@@ -239,6 +249,7 @@ export function ConvertWorkspace({
   const fallbackInputRef = useRef<HTMLInputElement>(null);
   const [localDrag, setLocalDrag] = useState(false);
   const [saveMenuOpen, setSaveMenuOpen] = useState(false);
+  const [namingMenuOpen, setNamingMenuOpen] = useState(false);
   const [imgPdfMenuOpen, setImgPdfMenuOpen] = useState(false);
   const [imgPdfPageSize, setImgPdfPageSize] = useState<PdfImagePageSize>('A4');
   const [imgPdfPreset, setImgPdfPreset] = useState<'high' | 'compact' | 'lossless'>('high');
@@ -313,6 +324,18 @@ export function ConvertWorkspace({
       : outputMode === 'custom' && customOutputDir
         ? customOutputDir.split(/[\\/]/).pop() || customOutputDir
         : defaultOutputDir.split(/[\\/]/).pop() || 'Morpho Output';
+
+  const normalizedNamingTemplate = namingTemplate.trim() || DEFAULT_NAMING_TEMPLATE;
+  const isCustomNaming = normalizedNamingTemplate !== DEFAULT_NAMING_TEMPLATE;
+  const sampleItem = items[0];
+  const namingPreview = formatOutputFilename(normalizedNamingTemplate, {
+    originalName: sampleItem?.originalName || 'poster.png',
+    targetExt: sampleItem?.targetFormat || 'webp',
+    sourceFormat: sampleItem?.sourceFormat || 'png',
+    width: sampleItem?.metadata?.width ?? 1920,
+    height: sampleItem?.metadata?.height ?? 1080,
+    seq: 1,
+  });
 
   const getSelfFormatLabel = (fmt: FormatDefinition): string => {
     if (fmt.id === 'pdf') {
@@ -575,6 +598,7 @@ export function ConvertWorkspace({
                   type="button"
                   onClick={() => {
                     soundEngine.playClick(540);
+                    setNamingMenuOpen(false);
                     setSaveMenuOpen((v) => !v);
                   }}
                   className="desk-btn flex h-9.5 items-center gap-2 rounded-full px-3.5 text-[13px] font-medium cursor-pointer"
@@ -644,6 +668,106 @@ export function ConvertWorkspace({
                   </>
                 )}
               </div>
+
+              {/* Inline Batch Output Naming Template Dropdown */}
+              {onChangeNamingTemplate && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playClick(540);
+                      setSaveMenuOpen(false);
+                      setNamingMenuOpen((v) => !v);
+                    }}
+                    title={lang === 'zh' ? '批量输出文件名模板' : 'Batch output naming template'}
+                    className={`desk-btn flex h-9.5 items-center gap-1.5 rounded-full px-3.5 text-[13px] font-medium cursor-pointer ${
+                      isCustomNaming ? 'border-[var(--accent)] text-[var(--accent)]' : ''
+                    }`}
+                  >
+                    <Tag size={15} className={isCustomNaming ? 'text-[var(--accent)]' : 'text-[var(--ink-3)]'} />
+                    <span className={isCustomNaming ? 'text-[var(--accent)]' : 'text-[var(--ink-3)]'}>
+                      {lang === 'zh' ? '命名' : 'Name'}
+                    </span>
+                    {isCustomNaming && (
+                      <span className="max-w-[116px] truncate font-mono-tech text-[11.5px] text-[var(--ink)]">
+                        {normalizedNamingTemplate}
+                      </span>
+                    )}
+                    <CaretDown size={13} className="text-[var(--ink-3)]" />
+                  </button>
+
+                  {namingMenuOpen && (
+                    <>
+                      <div className="fixed inset-0 z-20" onClick={() => setNamingMenuOpen(false)} />
+                      <div className="desk-toast absolute right-0 top-11 z-30 w-80 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12.5px] font-semibold text-[var(--ink)]">
+                            {lang === 'zh' ? '批量输出命名模板' : 'Output Naming Template'}
+                          </span>
+                          {isCustomNaming && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundEngine.playClick(480);
+                                onChangeNamingTemplate(DEFAULT_NAMING_TEMPLATE);
+                              }}
+                              className="text-[11.5px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
+                            >
+                              {lang === 'zh' ? '恢复默认' : 'Reset'}
+                            </button>
+                          )}
+                        </div>
+
+                        <input
+                          type="text"
+                          value={namingTemplate}
+                          onChange={(e) => onChangeNamingTemplate(e.target.value)}
+                          placeholder="{name}_{width}x{height}"
+                          className="desk-input w-full rounded-lg px-2.5 py-1.5 font-mono-tech text-[12px]"
+                        />
+
+                        <div className="rounded-lg bg-[var(--bg-surface)] px-2.5 py-1.5">
+                          <span className="block text-[10.5px] text-[var(--ink-3)]">
+                            {lang === 'zh' ? '输出预览' : 'Preview'}
+                          </span>
+                          <span className="block truncate font-mono-tech text-[12px] text-[var(--ink)]">
+                            {namingPreview}
+                          </span>
+                        </div>
+
+                        <div className="space-y-1">
+                          {NAMING_TEMPLATE_PRESETS.map((preset) => {
+                            const active = normalizedNamingTemplate === preset.template;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                onClick={() => {
+                                  soundEngine.playClick(560);
+                                  onChangeNamingTemplate(preset.template);
+                                  setNamingMenuOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12px] cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                    : 'text-[var(--ink)] hover:bg-[var(--bg-hover)]'
+                                }`}
+                              >
+                                <span className="font-medium">
+                                  {lang === 'zh' ? preset.labelZh : preset.labelEn}
+                                </span>
+                                <span className="font-mono-tech text-[11px] text-[var(--ink-3)]">
+                                  {preset.template}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
 
               <button
                 type="button"

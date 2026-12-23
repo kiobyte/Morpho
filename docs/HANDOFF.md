@@ -1,7 +1,7 @@
 # Morpho 云端 / 手机端续接开发交接文档（HANDOFF）
 
 > **更新日期**：`2026-12-23`  
-> **当前分支**：`main`（最新功能版本：**v1.2-A**，自动化测试 **25+ 项全绿 PASS**）  
+> **当前分支**：`main`（最新功能版本：**v1.2-B**，自动化测试 **30+ 项 / Windows CI 31 项全绿 PASS**）  
 > **用途**：供在手机端或无历史对话上下文的新云端会话中无缝接手开发 `v1.2` / `v2.0` 功能使用。
 
 ---
@@ -18,10 +18,13 @@
    - **视频 GPU 硬件加速**（NVENC / QSV / AMF 1 帧真实探针 + CPU 自动回退）与 **无损换封装 Remux (`-c:v copy`)**、AV1 编码支持。
    - **高级参数 UI 全面释放**（`ParameterConsole.tsx` 补齐视频 Remux/GPU/编码器/裁剪/抽帧秒数、音频变速/裁剪、JPG 底色、ICO 多尺寸勾选、CSV 分隔符、PDF A4/Letter）。
    - **任务实时中止**（`AbortController` + `POST /api/cancel/:jobId` + 卡片取消按钮，立即 kill FFmpeg / Chromium 子进程）与 **历史/偏好 `localStorage` 持久化**。
-4. **Task 1.2-A（PDF 实用工具箱落地）**：
+4. **`2a80e1c` & `3bde215`（Task 1.2-A PDF 实用工具箱 + GitHub Actions Windows CI）**：
    - 新增共享页码范围解析器（`shared/pdfRange.ts`）与零新增依赖引擎（`server/engines/pdfToolboxEngine.ts`），复用 `pdf-lib` + `mupdf` + `sharp` + `jszip` 实现**多 PDF 按序合并**、**多图合单份多页 PDF**（自适应原图 / A4 / Letter + JPG/PNG 编码）、**按页范围拆分**（单份提取 PDF / 逐页拆分 ZIP / 按逗号分段 ZIP）、**PDF 体积压缩**（MuPDF 重采样 + MozJPEG + 矢量 PDF 无损防膨胀保护）。
-   - 新增 `/api/pdf/merge`、`/api/pdf/images-to-pdf`、`/api/pdf/split`、`/api/pdf/compress` 四个受本地安全边界保护的 REST 接口，并打通 `PDF → PDF` 统一路由。
-   - 前端接入队列勾选与上下排序、底部操作栏「合并 PDF / 多图合 PDF」快捷入口与参数浮层、单 PDF 卡片「压缩 PDF / 按页拆分」快捷入口与 `ParameterConsole` 实时页码校验面板，并补充 `tests/pdf-toolbox.test.mjs`。
+   - 新增 `/api/pdf/merge`、`/api/pdf/images-to-pdf`、`/api/pdf/split`、`/api/pdf/compress` 四个受本地安全边界保护的 REST 接口，并打通 `PDF → PDF` 统一路由；接入 `.github/workflows/ci-windows.yml` 实机 `windows-latest` 持续集成（含 FFmpeg 与 Windows Explorer Bridge IPC 验证）。
+5. **Task 1.2-B（图像目标体积压缩 + 自定义裁剪/文字水印 + 批量输出命名模板落地）**：
+   - 新增前后端共享输出命名模板引擎（`shared/namingTemplate.ts`），支持 `{name}` / `{width}x{height}`（非视觉文件自动折叠不留残留） / `{date}` / `{time}` / `{seq:03}` / `{format}` / `{source}` / `{ext}` 与严格路径遍历/非法字符净化；在转换完成后结合实际最终尺寸渲染输出名（兼容 `/api/convert`、`/api/pdf/split`、`/api/pdf/compress`）。
+   - 在 `server/engines/imageEngine.ts` 中新增 **目标体积二分搜索压缩**（4–6 次画质迭代 + 极端大图自动自适应轻度缩尺寸兜底，支持 JPG/WebP/AVIF/PNG）、**预设与自定义宽高比裁剪 + 5 向锚点**（与旋转/缩放严格组合）以及 **矢量 SVG 文字水印叠层**（6 方位含错行斜向平铺 `tile`、XML 安全转义、自适应对比描边）。
+   - 在 `ParameterConsole.tsx`、`SettingsView.tsx` 与 `ConvertWorkspace.tsx` 头部栏补齐完整交互与实时命名预览，`localStorage` 持久化模板，并新增 `tests/image-pro-naming.test.mjs` 自动化测试套件。
 
 ---
 
@@ -29,9 +32,12 @@
 
 ```text
 Morpho/
+├── .github/workflows/
+│   └── ci-windows.yml               # GitHub Actions 真实 windows-latest CI（Node 22 + pnpm + 缓存 FFmpeg + 全量测试）
 ├── shared/
 │   ├── types.ts                     # 前后端共享类型（ConversionOptions / EngineCapabilities / UploadedFileItem）
-│   └── pdfRange.ts                  # 前后端共享 1-based PDF 页码范围解析与校验器
+│   ├── pdfRange.ts                  # 前后端共享 1-based PDF 页码范围解析与校验器
+│   └── namingTemplate.ts            # 前后端共享批量输出文件名模板解析与安全净化器
 ├── server/
 │   ├── createApp.ts                 # Express 5 REST API、本地安全中间件、SSE、取消、FFmpeg 安装与 /api/pdf/* 工具箱接口
 │   ├── index.ts                     # 独立服务启动入口
@@ -39,10 +45,10 @@ Morpho/
 │   │   ├── formats.ts               # 68 种格式注册表、CONVERSION_MAP、文本 AST 嗅探、公共目标交集
 │   │   └── fileSniffer.ts           # 三阶段魔数/容器/文本深度嗅探器
 │   └── engines/
-│       ├── router.ts                # ConversionManager 路由调度、PDF 工具箱任务编排、activeJobs 中止管理、过期临时文件清理
+│       ├── router.ts                # ConversionManager 路由调度、命名模板落盘、PDF 工具箱编排、activeJobs 中止管理
 │       ├── ffmpegLocator.ts         # FFmpeg 三级路径解析与 Windows 静态包按需流式下载解压
 │       ├── mediaEngine.ts           # FFmpeg 音视频引擎、GPU 硬件探测、无损 Remux、AbortSignal 支持
-│       ├── imageEngine.ts           # Sharp / SVGO / ICO 打包 / ASCII / pdf-lib 图像引擎
+│       ├── imageEngine.ts           # Sharp / SVGO / ICO 打包 / ASCII / pdf-lib / 目标体积二分压缩 / 裁剪 / SVG 水印引擎
 │       ├── docEngine.ts             # Chromium Headless PDF（含安全清洗）/ MuPDF WASM / Mammoth / docx 引擎
 │       ├── pdfToolboxEngine.ts      # PDF 实用工具箱引擎（多 PDF 合并、多图合 PDF、按页拆分、MuPDF+MozJPEG 压缩）
 │       ├── dataEngine.ts            # JSON/YAML/TOML/XML/CSV/XLSX/INI/ENV/SQL/TS 转换引擎
@@ -56,13 +62,14 @@ Morpho/
 │   └── explorer-helper.ps1          # 常驻 PowerShell STA + C# Win32/COM/UIA 选区探测脚本
 ├── src/
 │   ├── App.tsx                      # 主布局、全局拖拽/粘贴/快捷键、语言与音效持久化
-│   ├── hooks/useConverter.ts        # 队列状态、并发转换、cancelItem、PDF 工具箱操作、localStorage 持久化
+│   ├── hooks/useConverter.ts        # 队列状态、并发转换、cancelItem、命名模板与序号调度、PDF 工具箱操作、localStorage 持久化
 │   └── components/                  # ConvertWorkspace / ParameterConsole / InspectorDrawer / AudioLab / HistoryView / SettingsView / FormatDirectoryView / QuickOverlay / CommandPalette
 ├── tests/                           # 正式自动化测试套件（pnpm test 运行）
 │   ├── registry-sniffer.test.mjs
 │   ├── engines-matrix.test.mjs
 │   ├── api-concurrency-security.test.mjs
 │   ├── pdf-toolbox.test.mjs
+│   ├── image-pro-naming.test.mjs
 │   └── electron-bridge.test.mjs
 └── docs/                            # 交接文档、QA 测试报告、竞品分析与路线图
 ```
@@ -99,11 +106,11 @@ Morpho/
   3. **PDF 拆分 / 按页码范围提取**（调用 `/api/pdf/split`，支持 `1-3, 5, 8-10` / `odd` / `even` / 中文标点，导出为单份 PDF、逐页独立 PDF ZIP 或按分段独立 PDF ZIP）；
   4. **PDF 体积压缩**（调用 `/api/pdf/compress`，通过 MuPDF 重采样 + Sharp MozJPEG 控制 DPI/质量/灰度，并对纯矢量 PDF 自动对比 MuPDF 结构无损压缩避免膨胀）。
 
-### Task 1.2-B：图像「目标体积压缩」+ 裁剪/水印 + 批量重命名模板
-- **目标能力**：
-  1. **图像压缩至目标体积（如 `≤ 500 KB` / `≤ 200 KB`）**：在 `imageEngine.ts` 中通过二分搜索 `quality`（4~6 次迭代即可精准逼近目标字节数）实现；
-  2. **文字水印与自定义宽高比裁剪**（Sharp SVG 文字叠层 composite + extract）；
-  3. **批量输出文件命名模板**：如 `{name}`, `{name}_{width}x{height}`, `{name}_{date}`, `{seq:03}`，在 `router.ts` / `createApp.ts` 保存输出名时生效并在 `SettingsView` / 队列栏可配置。
+### ✅ Task 1.2-B：图像「目标体积压缩」+ 裁剪/水印 + 批量重命名模板（已完成）
+- **已落地能力**：
+  1. **图像压缩至目标体积（如 `≤ 100 KB` / `≤ 200 KB` / `≤ 500 KB` / `≤ 1 MB` 或自定义 KB）**：在 `imageEngine.ts` 中通过 4–6 次画质二分搜索精准逼近目标字节数，并在极端高熵大图场景下自动轻度自适应缩尺寸兜底；
+  2. **自定义宽高比裁剪与矢量文字水印**：支持 `1:1 / 4:3 / 3:2 / 16:9 / 9:16 / 4:5 / 自定义比例` + 5 向锚点裁剪（旋转→裁剪→缩放几何严格一致），以及 XML 安全转义的 6 方位（含错行斜向平铺）SVG 文字水印；
+  3. **批量输出文件命名模板**：`shared/namingTemplate.ts` 支持 `{name}` / `{width}x{height}` / `{date}` / `{time}` / `{seq:03}` / `{format}` / `{source}` / `{ext}`，在转换后用真实输出尺寸渲染并在设置页与队列头栏提供实时预览与预设切换。
 
 ### Task 1.2-C：用户自定义预设（User Presets）与 `Alt+Q` 悬浮转盘联动
 - **目标能力**：
@@ -126,6 +133,6 @@ Morpho/
 在手机端开启新会话继续开发时，可直接发送以下指令：
 
 ```text
-请先阅读仓库根目录的 README.md、docs/HANDOFF.md 和 docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md，了解当前 Morpho v1.2-A 的代码现状与工程安全红线。
-现在请按 docs/HANDOFF.md 中的 Task 1.2-B（图像目标体积压缩、文字水印/宽高比裁剪、批量输出文件命名模板）进行完整实现，包含后端引擎、API 接口、前端交互与自动化测试，完成后运行 `pnpm test` 确保全部测试通过再提交。
+请先阅读仓库根目录的 README.md、docs/HANDOFF.md 和 docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md，了解当前 Morpho v1.2-B 的代码现状与工程安全红线。
+现在请按 docs/HANDOFF.md 中的 Task 1.2-C（用户自定义预设 User Presets 与 Alt+Q 悬浮转盘联动）进行完整实现，包含预设持久化、ParameterConsole 保存/应用、QuickOverlay 联动与自动化测试，完成后运行 `pnpm test` 确保全部测试通过并推送验证 GitHub Windows CI。
 ```

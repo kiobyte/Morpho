@@ -1,6 +1,15 @@
 import { useMemo, useState } from 'react';
 import { Check, LockSimple, LockSimpleOpen } from '@phosphor-icons/react';
-import type { ConversionOptions, HardwareEncoderInfo, PdfCompressPreset, PdfSplitMode, UploadedFileItem } from '../../shared/types';
+import type {
+  ConversionOptions,
+  CropAspectPreset,
+  CropGravity,
+  HardwareEncoderInfo,
+  PdfCompressPreset,
+  PdfSplitMode,
+  UploadedFileItem,
+  WatermarkPosition,
+} from '../../shared/types';
 import { parsePdfPageRange } from '../../shared/pdfRange';
 import type { Lang } from '../i18n/strings';
 import { RotaryDial } from './RotaryDial';
@@ -169,7 +178,15 @@ export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions 
         <div className="space-y-3.5">
           {['jpg', 'webp', 'avif', 'png', 'tiff'].includes(target) && (
             <RotaryDial
-              label={lang === 'zh' ? '压缩画质' : 'Quality'}
+              label={
+                opts.targetSizeKB && ['jpg', 'webp', 'avif', 'png'].includes(target)
+                  ? lang === 'zh'
+                    ? '起始上限画质（目标体积自动寻优）'
+                    : 'Max Quality Ceiling (Auto Target Size)'
+                  : lang === 'zh'
+                    ? '压缩画质'
+                    : 'Quality'
+              }
               value={qualityVal}
               min={10}
               max={100}
@@ -178,6 +195,61 @@ export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions 
               detents={[60, 75, 84, 95]}
               onChange={(v) => onUpdateOptions({ quality: v })}
             />
+          )}
+
+          {['jpg', 'webp', 'avif', 'png'].includes(target) && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11.5px] font-medium text-[var(--ink-2)]">
+                  {lang === 'zh' ? '压缩至目标体积 (可选)' : 'Target File Size (Optional)'}
+                </span>
+                {opts.targetSizeKB && (
+                  <span className="font-mono-tech text-[10.5px] font-semibold text-[var(--accent)]">
+                    ≤ {opts.targetSizeKB} KB
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { label: lang === 'zh' ? '不限' : 'Off', kb: undefined },
+                  { label: '≤ 100 KB', kb: 100 },
+                  { label: '≤ 200 KB', kb: 200 },
+                  { label: '≤ 500 KB', kb: 500 },
+                  { label: '≤ 1 MB', kb: 1024 },
+                ].map((preset) => (
+                  <SegChip
+                    key={preset.label}
+                    label={preset.label}
+                    active={(opts.targetSizeKB ?? undefined) === preset.kb}
+                    onClick={() => onUpdateOptions({ targetSizeKB: preset.kb })}
+                  />
+                ))}
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    type="number"
+                    min={10}
+                    max={51200}
+                    placeholder={lang === 'zh' ? '自定义 KB' : 'Custom KB'}
+                    value={opts.targetSizeKB ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      onUpdateOptions({
+                        targetSizeKB: raw === '' ? undefined : Math.max(10, Math.round(Number(raw))),
+                      });
+                    }}
+                    className="desk-input font-mono-tech h-7 w-24 rounded-md px-2 text-[11.5px]"
+                  />
+                  <span className="font-mono-tech text-[10.5px] text-[var(--ink-3)]">KB</span>
+                </div>
+              </div>
+              {opts.targetSizeKB && (
+                <p className="text-[11px] text-[var(--ink-3)]">
+                  {lang === 'zh'
+                    ? '将通过 4–6 次画质二分搜索精准逼近目标字节数（极端大图必要时自动轻度缩尺寸）。'
+                    : 'Binary-searches encoder quality (4–6 passes) to fit under the target byte budget.'}
+                </p>
+              )}
+            </div>
           )}
 
           {target === 'ico' && (
@@ -321,6 +393,154 @@ export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions 
                       onChange={(e) => handleCustomHeight(e.target.value)}
                       className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
                     />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ASPECT-RATIO CROP */}
+          {target !== 'ico' && (
+            <div className="space-y-2">
+              <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? '宽高比裁剪' : 'Aspect-Ratio Crop'}
+              </span>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'none', label: lang === 'zh' ? '不裁剪' : 'None' },
+                    { id: '1:1', label: '1:1' },
+                    { id: '4:3', label: '4:3' },
+                    { id: '3:2', label: '3:2' },
+                    { id: '16:9', label: '16:9' },
+                    { id: '9:16', label: '9:16' },
+                    { id: '4:5', label: '4:5' },
+                    { id: 'custom', label: lang === 'zh' ? '自定义' : 'Custom' },
+                  ] as Array<{ id: CropAspectPreset; label: string }>
+                ).map((ratio) => (
+                  <SegChip
+                    key={ratio.id}
+                    label={ratio.label}
+                    active={(opts.cropAspect ?? 'none') === ratio.id}
+                    onClick={() =>
+                      onUpdateOptions({
+                        cropAspect: ratio.id,
+                        ...(ratio.id === 'custom' && !opts.cropCustomRatio ? { cropCustomRatio: '21:9' } : {}),
+                      })
+                    }
+                  />
+                ))}
+              </div>
+
+              {opts.cropAspect === 'custom' && (
+                <input
+                  type="text"
+                  value={opts.cropCustomRatio ?? '21:9'}
+                  onChange={(e) => onUpdateOptions({ cropCustomRatio: e.target.value })}
+                  placeholder={lang === 'zh' ? '例如 21:9 或 2.35:1' : 'e.g. 21:9 or 2.35:1'}
+                  className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2.5 text-[12px]"
+                />
+              )}
+
+              {opts.cropAspect && opts.cropAspect !== 'none' && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--ink-3)]">
+                    {lang === 'zh' ? '裁剪对齐：' : 'Anchor:'}
+                  </span>
+                  {(
+                    [
+                      { id: 'center', zh: '居中', en: 'Center' },
+                      { id: 'top', zh: '顶部', en: 'Top' },
+                      { id: 'bottom', zh: '底部', en: 'Bottom' },
+                      { id: 'left', zh: '左侧', en: 'Left' },
+                      { id: 'right', zh: '右侧', en: 'Right' },
+                    ] as Array<{ id: CropGravity; zh: string; en: string }>
+                  ).map((g) => (
+                    <SegChip
+                      key={g.id}
+                      label={lang === 'zh' ? g.zh : g.en}
+                      active={(opts.cropGravity ?? 'center') === g.id}
+                      onClick={() => onUpdateOptions({ cropGravity: g.id })}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TEXT WATERMARK */}
+          {target !== 'ico' && (
+            <div className="space-y-2">
+              <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                {lang === 'zh' ? '文字水印（可选）' : 'Text Watermark (Optional)'}
+              </span>
+              <input
+                type="text"
+                maxLength={120}
+                value={opts.watermarkText ?? ''}
+                onChange={(e) => onUpdateOptions({ watermarkText: e.target.value })}
+                placeholder={
+                  lang === 'zh'
+                    ? '输入水印文字（如 © Morpho / 仅限内部审阅，留空不添加）'
+                    : 'Watermark text (e.g. © Morpho · leave blank to disable)'
+                }
+                className="desk-input h-8 w-full rounded-md px-2.5 text-[12px]"
+              />
+
+              {opts.watermarkText && opts.watermarkText.trim().length > 0 && (
+                <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--bg-surface)]/45 p-2.5">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: 'bottom-right', zh: '右下', en: 'Bottom Right' },
+                        { id: 'bottom-left', zh: '左下', en: 'Bottom Left' },
+                        { id: 'top-right', zh: '右上', en: 'Top Right' },
+                        { id: 'top-left', zh: '左上', en: 'Top Left' },
+                        { id: 'center', zh: '居中', en: 'Center' },
+                        { id: 'tile', zh: '全图斜铺', en: 'Tiled' },
+                      ] as Array<{ id: WatermarkPosition; zh: string; en: string }>
+                    ).map((pos) => (
+                      <SegChip
+                        key={pos.id}
+                        label={lang === 'zh' ? pos.zh : pos.en}
+                        active={(opts.watermarkPosition ?? 'bottom-right') === pos.id}
+                        onClick={() => onUpdateOptions({ watermarkPosition: pos.id })}
+                      />
+                    ))}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] text-[var(--ink-3)]">{lang === 'zh' ? '透明度：' : 'Opacity:'}</span>
+                    {[0.25, 0.48, 0.7, 0.9].map((op) => (
+                      <SegChip
+                        key={op}
+                        label={`${Math.round(op * 100)}%`}
+                        active={Math.abs((opts.watermarkOpacity ?? 0.48) - op) < 0.05}
+                        onClick={() => onUpdateOptions({ watermarkOpacity: op })}
+                      />
+                    ))}
+                    <span className="ml-1 text-[11px] text-[var(--ink-3)]">{lang === 'zh' ? '字号：' : 'Size:'}</span>
+                    {[
+                      { label: lang === 'zh' ? '小' : 'S', val: 3 },
+                      { label: lang === 'zh' ? '中' : 'M', val: 4.5 },
+                      { label: lang === 'zh' ? '大' : 'L', val: 7 },
+                    ].map((sz) => (
+                      <SegChip
+                        key={sz.label}
+                        label={sz.label}
+                        active={Math.abs((opts.watermarkSize ?? 4.5) - sz.val) < 0.4}
+                        onClick={() => onUpdateOptions({ watermarkSize: sz.val })}
+                      />
+                    ))}
+                    <label className="desk-btn ml-auto inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] text-[var(--ink-2)] cursor-pointer">
+                      <input
+                        type="color"
+                        value={opts.watermarkColor ?? '#ffffff'}
+                        onChange={(e) => onUpdateOptions({ watermarkColor: e.target.value })}
+                        className="h-3.5 w-3.5 cursor-pointer border-0 bg-transparent p-0"
+                      />
+                      <span className="font-mono-tech">{(opts.watermarkColor ?? '#ffffff').toUpperCase()}</span>
+                    </label>
                   </div>
                 </div>
               )}

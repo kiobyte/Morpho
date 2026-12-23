@@ -303,6 +303,7 @@ export function App() {
               outputMode={conv.outputMode}
               customOutputDir={conv.customOutputDir}
               defaultOutputDir={conv.defaultOutputDir}
+              namingTemplate={conv.namingTemplate}
               quickShortcut={quickSettings.enabled && quickSettings.registered ? quickSettings.shortcut : undefined}
               lang={lang}
               onSelect={(id) => conv.setSelectedId(id)}
@@ -330,6 +331,7 @@ export function App() {
                 if (rec) openInspectorForHistory(rec);
               }}
               onChangeOutputMode={conv.setOutputMode}
+              onChangeNamingTemplate={conv.setNamingTemplate}
               onPickOutputFolder={conv.pickOutputFolder}
               onClearPreferredTarget={() => conv.setPreferredTargetOverride(null)}
               onBrowseFiles={() => conv.pickNativeFiles()}
@@ -402,11 +404,13 @@ export function App() {
               outputMode={conv.outputMode}
               customOutputDir={conv.customOutputDir}
               defaultOutputDir={conv.defaultOutputDir}
+              namingTemplate={conv.namingTemplate}
               capabilities={conv.capabilities}
               quickSettings={quickSettings}
               onUpdateQuickSettings={handleUpdateQuickSettings}
               onTestQuickOverlay={handleTestQuickOverlay}
               onChangeOutputMode={conv.setOutputMode}
+              onChangeNamingTemplate={conv.setNamingTemplate}
               onPickOutputFolder={conv.pickOutputFolder}
               onOpenOutputFolder={conv.openOutputDirectory}
               onRefreshCapabilities={conv.refreshCapabilities}

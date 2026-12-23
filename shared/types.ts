@@ -27,6 +27,7 @@ export interface FormatDefinition {
 export interface ConversionOptions {
   // Image options
   quality?: number; // 1-100
+  targetSizeKB?: number; // Binary-search quality to fit <= target KB (e.g. 500, 200)
   width?: number;
   height?: number;
   resizePercent?: number; // 25 | 50 | 75 | 100 | 150 | 200
@@ -39,6 +40,14 @@ export interface ConversionOptions {
   stripMetadata?: boolean;
   background?: string; // hex for flattening alpha
   icoSizes?: number[];
+  cropAspect?: CropAspectPreset;
+  cropCustomRatio?: string; // e.g. "21:9" or "2.35:1"
+  cropGravity?: CropGravity;
+  watermarkText?: string;
+  watermarkPosition?: WatermarkPosition;
+  watermarkOpacity?: number; // 0.1 - 1.0
+  watermarkSize?: number; // % of image short edge (2 - 12)
+  watermarkColor?: string; // hex color, e.g. '#ffffff'
 
   // Video options
   resolution?: 'original' | '1080p' | '720p' | '480p' | '360p';
@@ -81,7 +90,15 @@ export interface ConversionOptions {
 
   // Archive options
   compressionLevel?: number; // 1-9
+
+  // Output filename template options
+  namingTemplate?: string; // e.g. "{name}", "{name}_{width}x{height}", "{name}_{date}_{seq:03}"
+  batchSeq?: number; // 1-based batch sequence index for {seq}
 }
+
+export type CropAspectPreset = 'none' | '1:1' | '4:3' | '3:2' | '16:9' | '9:16' | '3:4' | '4:5' | 'custom';
+export type CropGravity = 'center' | 'top' | 'bottom' | 'left' | 'right';
+export type WatermarkPosition = 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left' | 'center' | 'tile';
 
 export type PdfImagePageSize = 'original' | 'A4' | 'Letter';
 export type PdfImageEncoding = 'auto' | 'jpeg' | 'png';

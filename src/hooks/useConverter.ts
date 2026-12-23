@@ -9,24 +9,37 @@ import type {
   QuickInspectFile,
   UploadedFileItem,
 } from '../../shared/types';
+import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import { soundEngine } from '../utils/soundEngine';
 
 const HISTORY_STORAGE_KEY = 'morpho-history-v1';
 const PREFS_STORAGE_KEY = 'morpho-prefs-v1';
 
-function loadPersistedPrefs(): { outputMode: OutputMode; customOutputDir: string } {
+function loadPersistedPrefs(): { outputMode: OutputMode; customOutputDir: string; namingTemplate: string } {
   try {
     const raw = localStorage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) return { outputMode: 'source', customOutputDir: '' };
-    const parsed = JSON.parse(raw) as { outputMode?: OutputMode; customOutputDir?: string };
+    if (!raw) return { outputMode: 'source', customOutputDir: '', namingTemplate: DEFAULT_NAMING_TEMPLATE };
+    const parsed = JSON.parse(raw) as {
+      outputMode?: OutputMode;
+      customOutputDir?: string;
+      namingTemplate?: string;
+    };
     const mode: OutputMode =
       parsed.outputMode === 'source' || parsed.outputMode === 'default' || parsed.outputMode === 'custom'
         ? parsed.outputMode
         : 'source';
     const customDir = typeof parsed.customOutputDir === 'string' ? parsed.customOutputDir : '';
-    return { outputMode: mode === 'custom' && !customDir ? 'source' : mode, customOutputDir: customDir };
+    const tpl =
+      typeof parsed.namingTemplate === 'string' && parsed.namingTemplate.trim().length > 0
+        ? parsed.namingTemplate
+        : DEFAULT_NAMING_TEMPLATE;
+    return {
+      outputMode: mode === 'custom' && !customDir ? 'source' : mode,
+      customOutputDir: customDir,
+      namingTemplate: tpl,
+    };
   } catch {
-    return { outputMode: 'source', customOutputDir: '' };
+    return { outputMode: 'source', customOutputDir: '', namingTemplate: DEFAULT_NAMING_TEMPLATE };
   }
 }
 
@@ -135,6 +148,7 @@ export function useConverter() {
   const [preferredTargetOverride, setPreferredTargetOverride] = useState<string | null>(null);
   const [outputMode, setOutputMode] = useState<OutputMode>(initialPrefs.outputMode);
   const [customOutputDir, setCustomOutputDir] = useState<string>(initialPrefs.customOutputDir);
+  const [namingTemplate, setNamingTemplate] = useState<string>(initialPrefs.namingTemplate);
   const [defaultOutputDir, setDefaultOutputDir] = useState<string>('');
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'success' | 'error' } | null>(null);
 
@@ -150,9 +164,12 @@ export function useConverter() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify({ outputMode, customOutputDir }));
+      localStorage.setItem(
+        PREFS_STORAGE_KEY,
+        JSON.stringify({ outputMode, customOutputDir, namingTemplate })
+      );
     } catch {}
-  }, [outputMode, customOutputDir]);
+  }, [outputMode, customOutputDir, namingTemplate]);
 
   useEffect(() => {
     persistHistorySafe(history);
@@ -581,7 +598,7 @@ export function useConverter() {
   );
 
   const convertSingleItem = useCallback(
-    async (item: UploadedFileItem) => {
+    async (item: UploadedFileItem, batchSeq = 1) => {
       if (cancelledItemIdsRef.current.has(item.id)) {
         cancelledItemIdsRef.current.delete(item.id);
         return false;
@@ -632,6 +649,7 @@ export function useConverter() {
       try {
         const isPdfToolbox = item.sourceFormat === 'pdf' && item.targetFormat === 'pdf';
         const isPdfSplit = isPdfToolbox && item.options.pdfOperation === 'split';
+        const effectiveTemplate = item.options.namingTemplate?.trim() || namingTemplate;
         const endpoint = isPdfToolbox
           ? isPdfSplit
             ? '/api/pdf/split'
@@ -643,6 +661,8 @@ export function useConverter() {
                 uploadId: item.id,
                 pageRange: item.options.pdfPageRange,
                 splitMode: item.options.pdfSplitMode || 'extract',
+                namingTemplate: effectiveTemplate,
+                batchSeq,
                 jobId,
                 outputMode,
                 customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
@@ -653,6 +673,8 @@ export function useConverter() {
                 dpi: item.options.pdfCompressDpi,
                 quality: item.options.pdfCompressQuality,
                 grayscale: item.options.pdfCompressGrayscale,
+                namingTemplate: effectiveTemplate,
+                batchSeq,
                 jobId,
                 outputMode,
                 customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
@@ -661,6 +683,8 @@ export function useConverter() {
               uploadId: item.id,
               targetFormat: item.targetFormat,
               options: item.options,
+              namingTemplate: effectiveTemplate,
+              batchSeq,
               jobId,
               outputMode,
               customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
@@ -753,7 +777,7 @@ export function useConverter() {
         return false;
       }
     },
-    [customOutputDir, outputMode]
+    [customOutputDir, namingTemplate, outputMode]
   );
 
   const convertAllPending = useCallback(async () => {
@@ -770,12 +794,12 @@ export function useConverter() {
     );
 
     let okCount = 0;
-    const queue = [...targets];
+    const queue = targets.map((item, idx) => ({ item, seq: idx + 1 }));
     const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
       while (queue.length > 0) {
         const next = queue.shift();
         if (!next) break;
-        const ok = await convertSingleItem(next);
+        const ok = await convertSingleItem(next.item, next.seq);
         if (ok) okCount++;
       }
     });
@@ -802,13 +826,13 @@ export function useConverter() {
   const reconvertAll = useCallback(async () => {
     if (items.length === 0) return;
     soundEngine.playClick(540);
-    const targets = [...items];
+    const targets = items.map((item, idx) => ({ item, seq: idx + 1 }));
     let okCount = 0;
     const workers = Array.from({ length: Math.min(3, targets.length) }, async () => {
       while (targets.length > 0) {
         const next = targets.shift();
         if (!next) break;
-        const ok = await convertSingleItem(next);
+        const ok = await convertSingleItem(next.item, next.seq);
         if (ok) okCount++;
       }
     });
@@ -1128,6 +1152,8 @@ export function useConverter() {
     setOutputMode,
     customOutputDir,
     defaultOutputDir,
+    namingTemplate,
+    setNamingTemplate,
     pickOutputFolder,
     openOutputDirectory,
     pickNativeFiles,

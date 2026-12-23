@@ -55,7 +55,7 @@
   - [x] 任务实时取消（Abort + Kill 子进程）与历史记录/偏好 `localStorage` 持久化
 - **🔜 Phase 2（v1.2 · 进行中，详见 `docs/HANDOFF.md` 第 4 节）**
   - [x] PDF 实用工具箱（多 PDF 合并 / 按页范围拆分 / 多图合 PDF / MuPDF+MozJPEG 压缩，复用 `pdf-lib` + `mupdf`）
-  - [ ] 图像目标体积压缩、文字水印/裁剪、批量重命名模板
+  - [x] 图像目标体积压缩、文字水印/裁剪、批量重命名模板（Task 1.2-B）
   - [ ] 用户自定义预设（联动 `Alt+Q` 悬浮转盘）
   - [ ] `7z` / `RAR` 解包（7-Zip 托管）+ Windows 原生离线中文 OCR
 - **🗓️ Phase 3（v2.0 · 自动化中枢与跨平台）**

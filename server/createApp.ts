@@ -542,13 +542,24 @@ export async function startMorphoServer(options: {
   // 8. Convert + Automatic Native Desktop Disk Save!
   app.post('/api/convert', async (req, res) => {
     try {
-      const { uploadId, targetFormat, options: convOpts, jobId, outputMode, customOutputDir } = req.body as {
+      const {
+        uploadId,
+        targetFormat,
+        options: convOpts,
+        jobId,
+        outputMode,
+        customOutputDir,
+        namingTemplate,
+        batchSeq,
+      } = req.body as {
         uploadId: string;
         targetFormat: string;
         options?: ConversionOptions;
         jobId?: string;
         outputMode?: 'source' | 'custom' | 'default';
         customOutputDir?: string;
+        namingTemplate?: string;
+        batchSeq?: number;
       };
       if (!uploadId || !targetFormat) {
         res.status(400).json({ error: '缺少 uploadId 或 targetFormat' });
@@ -563,7 +574,13 @@ export async function startMorphoServer(options: {
         return;
       }
 
-      const result = await manager.runConversion(uploadId, targetFormat, convOpts || {}, jobId);
+      const mergedOptions: ConversionOptions = {
+        ...(convOpts || {}),
+        ...(typeof namingTemplate === 'string' && namingTemplate.trim() ? { namingTemplate } : {}),
+        ...(typeof batchSeq === 'number' && Number.isFinite(batchSeq) ? { batchSeq } : {}),
+      };
+
+      const result = await manager.runConversion(uploadId, targetFormat, mergedOptions, jobId);
       await persistOutputToDisk(result, uploadId, outputMode, customOutputDir);
       res.json({ result });
     } catch (err) {
@@ -661,11 +678,23 @@ export async function startMorphoServer(options: {
   // 8e. PDF Toolbox — Split / extract pages by range expression (PDF or ZIP)
   app.post('/api/pdf/split', async (req, res) => {
     try {
-      const { uploadId, pageRange, splitMode, outputName, jobId, outputMode, customOutputDir } = req.body as {
+      const {
+        uploadId,
+        pageRange,
+        splitMode,
+        outputName,
+        namingTemplate,
+        batchSeq,
+        jobId,
+        outputMode,
+        customOutputDir,
+      } = req.body as {
         uploadId?: string;
         pageRange?: string;
         splitMode?: PdfSplitMode;
         outputName?: string;
+        namingTemplate?: string;
+        batchSeq?: number;
         jobId?: string;
         outputMode?: 'source' | 'custom' | 'default';
         customOutputDir?: string;
@@ -683,7 +712,11 @@ export async function startMorphoServer(options: {
         return;
       }
 
-      const result = await manager.runPdfSplit(uploadId, { pageRange, splitMode, outputName }, jobId);
+      const result = await manager.runPdfSplit(
+        uploadId,
+        { pageRange, splitMode, outputName, namingTemplate, batchSeq },
+        jobId
+      );
       await persistOutputToDisk(result, uploadId, outputMode, customOutputDir);
       res.json({ result });
     } catch (err) {
@@ -694,18 +727,31 @@ export async function startMorphoServer(options: {
   // 8f. PDF Toolbox — Compress PDF via MuPDF resampling + MozJPEG / structural deflate
   app.post('/api/pdf/compress', async (req, res) => {
     try {
-      const { uploadId, preset, dpi, quality, grayscale, outputName, jobId, outputMode, customOutputDir } =
-        req.body as {
-          uploadId?: string;
-          preset?: PdfCompressPreset;
-          dpi?: number;
-          quality?: number;
-          grayscale?: boolean;
-          outputName?: string;
-          jobId?: string;
-          outputMode?: 'source' | 'custom' | 'default';
-          customOutputDir?: string;
-        };
+      const {
+        uploadId,
+        preset,
+        dpi,
+        quality,
+        grayscale,
+        outputName,
+        namingTemplate,
+        batchSeq,
+        jobId,
+        outputMode,
+        customOutputDir,
+      } = req.body as {
+        uploadId?: string;
+        preset?: PdfCompressPreset;
+        dpi?: number;
+        quality?: number;
+        grayscale?: boolean;
+        outputName?: string;
+        namingTemplate?: string;
+        batchSeq?: number;
+        jobId?: string;
+        outputMode?: 'source' | 'custom' | 'default';
+        customOutputDir?: string;
+      };
       if (!uploadId) {
         res.status(400).json({ error: '缺少 uploadId 参数' });
         return;
@@ -721,7 +767,7 @@ export async function startMorphoServer(options: {
 
       const result = await manager.runPdfCompress(
         uploadId,
-        { preset, dpi, quality, grayscale, outputName },
+        { preset, dpi, quality, grayscale, outputName, namingTemplate, batchSeq },
         jobId
       );
       await persistOutputToDisk(result, uploadId, outputMode, customOutputDir);

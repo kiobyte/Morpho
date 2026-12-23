@@ -9,6 +9,7 @@ import type {
   FileMetadata,
   FormatDetectionInfo,
 } from '../../shared/types.js';
+import { formatOutputFilename } from '../../shared/namingTemplate.js';
 import {
   CONVERSION_MAP,
   FORMAT_BY_ID,
@@ -236,6 +237,8 @@ export class ConversionManager {
           {
             pageRange: options.pdfPageRange,
             splitMode: options.pdfSplitMode,
+            namingTemplate: options.namingTemplate,
+            batchSeq: options.batchSeq,
           },
           providedJobId
         );
@@ -247,6 +250,8 @@ export class ConversionManager {
           dpi: options.pdfCompressDpi,
           quality: options.pdfCompressQuality,
           grayscale: options.pdfCompressGrayscale,
+          namingTemplate: options.namingTemplate,
+          batchSeq: options.batchSeq,
         },
         providedJobId
       );
@@ -254,10 +259,6 @@ export class ConversionManager {
 
     const jobId = providedJobId || nanoid(12);
     const started = Date.now();
-    const stem = upload.originalName
-      .replace(/\.tar\.gz$/i, '')
-      .replace(/\.[^.]+$/, '');
-    const outputName = `${stem}.${targetDef.ext}`;
     const safeDiskName = `${jobId}.${targetDef.ext}`;
     const resolvedOutputsRoot = path.resolve(this.outputsDir);
     const outputPath = path.resolve(resolvedOutputsRoot, safeDiskName);
@@ -414,6 +415,16 @@ export class ConversionManager {
         upload.size > 0
           ? Math.round(((outStat.size - upload.size) / upload.size) * 1000) / 10
           : 0;
+
+      const outputName = formatOutputFilename(options.namingTemplate, {
+        originalName: upload.originalName,
+        targetExt: targetDef.ext,
+        targetFormat,
+        sourceFormat: upload.sourceFormat,
+        width: metadata?.width ?? upload.metadata?.width,
+        height: metadata?.height ?? upload.metadata?.height,
+        seq: options.batchSeq,
+      });
 
       const mimeType = targetDef.mimeTypes[0] || 'application/octet-stream';
       const result: ConversionResult = {
@@ -694,7 +705,7 @@ export class ConversionManager {
 
   async runPdfSplit(
     uploadId: string,
-    options: SplitPdfOptions & { outputName?: string } = {},
+    options: SplitPdfOptions & { outputName?: string; namingTemplate?: string; batchSeq?: number } = {},
     providedJobId?: string
   ): Promise<ConversionResult> {
     const rec = this.uploads.get(uploadId);
@@ -711,7 +722,18 @@ export class ConversionManager {
     const outputExt: 'pdf' | 'zip' = splitMode === 'extract' ? 'pdf' : 'zip';
     const baseStem = rec.originalName.replace(/\.pdf$/i, '') || 'document';
     const suffix = splitMode === 'extract' ? 'extracted' : 'split';
-    const outputName = this.sanitizeToolboxFilename(options.outputName, `${baseStem}-${suffix}`, outputExt);
+    const useTemplate = Boolean(options.namingTemplate && options.namingTemplate.trim() && options.namingTemplate.trim() !== '{name}');
+    const outputName = options.outputName
+      ? this.sanitizeToolboxFilename(options.outputName, `${baseStem}-${suffix}`, outputExt)
+      : useTemplate
+        ? formatOutputFilename(options.namingTemplate, {
+            originalName: rec.originalName,
+            targetExt: outputExt,
+            targetFormat: outputExt,
+            sourceFormat: 'pdf',
+            seq: options.batchSeq,
+          })
+        : this.sanitizeToolboxFilename(undefined, `${baseStem}-${suffix}`, outputExt);
 
     return this.runPdfToolboxJob({
       primaryUploadId: rec.id,
@@ -726,7 +748,7 @@ export class ConversionManager {
 
   async runPdfCompress(
     uploadId: string,
-    options: CompressPdfOptions & { outputName?: string } = {},
+    options: CompressPdfOptions & { outputName?: string; namingTemplate?: string; batchSeq?: number } = {},
     providedJobId?: string
   ): Promise<ConversionResult> {
     const rec = this.uploads.get(uploadId);
@@ -736,7 +758,18 @@ export class ConversionManager {
     }
 
     const baseStem = rec.originalName.replace(/\.pdf$/i, '') || 'document';
-    const outputName = this.sanitizeToolboxFilename(options.outputName, `${baseStem}-compressed`, 'pdf');
+    const useTemplate = Boolean(options.namingTemplate && options.namingTemplate.trim() && options.namingTemplate.trim() !== '{name}');
+    const outputName = options.outputName
+      ? this.sanitizeToolboxFilename(options.outputName, `${baseStem}-compressed`, 'pdf')
+      : useTemplate
+        ? formatOutputFilename(options.namingTemplate, {
+            originalName: rec.originalName,
+            targetExt: 'pdf',
+            targetFormat: 'pdf',
+            sourceFormat: 'pdf',
+            seq: options.batchSeq,
+          })
+        : this.sanitizeToolboxFilename(undefined, `${baseStem}-compressed`, 'pdf');
 
     return this.runPdfToolboxJob({
       primaryUploadId: rec.id,
