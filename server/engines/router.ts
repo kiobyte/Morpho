@@ -1,0 +1,381 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { nanoid } from 'nanoid';
+import type {
+  ArchiveEntryInfo,
+  ConversionOptions,
+  ConversionResult,
+  FileMetadata,
+  FormatDetectionInfo,
+} from '../../shared/types.js';
+import {
+  CONVERSION_MAP,
+  FORMAT_BY_ID,
+  getCategoryForFormat,
+} from '../registry/formats.js';
+import { sniffFileFormat } from '../registry/fileSniffer.js';
+import { convertImage, probeImageMetadata } from './imageEngine.js';
+import { convertMedia, probeMediaMetadata } from './mediaEngine.js';
+import { convertData } from './dataEngine.js';
+import { convertDocument } from './docEngine.js';
+import { convertArchive, inspectZipEntries, packSingleFileToArchive } from './archiveEngine.js';
+import { convertEncodingOrUtility } from './encodeEngine.js';
+
+export interface StoredUpload {
+  id: string;
+  filePath: string;
+  originalName: string;
+  sourceFormat: string;
+  mimeType: string;
+  size: number;
+  detection?: FormatDetectionInfo;
+  metadata?: FileMetadata;
+  textSnippet?: string;
+  createdAt: number;
+}
+
+export interface StoredOutput {
+  jobId: string;
+  uploadId: string;
+  outputPath: string;
+  outputName: string;
+  outputFormat: string;
+  mimeType: string;
+  result: ConversionResult;
+  createdAt: number;
+}
+
+export interface ProgressEvent {
+  jobId: string;
+  progress: number;
+  stageMessage: string;
+  status: 'converting' | 'done' | 'error';
+  result?: ConversionResult;
+  error?: string;
+}
+
+export class ConversionManager {
+  public readonly tempRoot: string;
+  public readonly uploadsDir: string;
+  public readonly outputsDir: string;
+  public readonly uploads = new Map<string, StoredUpload>();
+  public readonly outputs = new Map<string, StoredOutput>();
+  public readonly events = new EventEmitter();
+
+  constructor(baseDir: string) {
+    this.tempRoot = path.join(baseDir, 'morpho-runtime-tmp');
+    this.uploadsDir = path.join(this.tempRoot, 'uploads');
+    this.outputsDir = path.join(this.tempRoot, 'outputs');
+  }
+
+  async init(): Promise<void> {
+    await fs.mkdir(this.uploadsDir, { recursive: true });
+    await fs.mkdir(this.outputsDir, { recursive: true });
+  }
+
+  async probeFile(filePath: string, formatId: string): Promise<{ metadata?: FileMetadata; textSnippet?: string }> {
+    const cat = getCategoryForFormat(formatId);
+    if (cat === 'image') {
+      const metadata = await probeImageMetadata(filePath, formatId);
+      let textSnippet: string | undefined;
+      if (formatId === 'svg') {
+        textSnippet = (await fs.readFile(filePath, 'utf-8')).slice(0, 4000);
+      }
+      return { metadata, textSnippet };
+    }
+    if (cat === 'video' || cat === 'audio') {
+      const metadata = await probeMediaMetadata(filePath);
+      return { metadata };
+    }
+    if (formatId === 'pdf') {
+      try {
+        const mupdf = await import('mupdf');
+        const bytes = await fs.readFile(filePath);
+        const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
+        const pages = Math.max(1, doc.countPages());
+        return { metadata: { pages, format: 'PDF' } };
+      } catch {
+        return { metadata: { format: 'PDF' } };
+      }
+    }
+    if (cat === 'archive' && formatId === 'zip') {
+      try {
+        const entries = await inspectZipEntries(filePath);
+        return { metadata: { entries: entries.length, format: 'ZIP' } };
+      } catch {
+        return { metadata: { format: 'ZIP' } };
+      }
+    }
+    if (['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'ndjson', 'ini', 'env', 'md', 'html', 'txt', 'srt', 'vtt', 'ass', 'css', 'base64', 'hex'].includes(formatId)) {
+      try {
+        const raw = await fs.readFile(filePath, 'utf-8');
+        return {
+          metadata: { lines: raw.split(/\r?\n/).length, chars: raw.length, format: formatId.toUpperCase() },
+          textSnippet: raw.slice(0, 6000),
+        };
+      } catch {
+        return {};
+      }
+    }
+    return { metadata: { format: formatId.toUpperCase() } };
+  }
+
+  async registerUpload(
+    filePath: string,
+    originalName: string,
+    sourceFormat: string,
+    mimeType: string,
+    detection?: FormatDetectionInfo
+  ): Promise<StoredUpload> {
+    const st = await fs.stat(filePath);
+    const id = nanoid(12);
+    const { metadata, textSnippet } = await this.probeFile(filePath, sourceFormat);
+    const record: StoredUpload = {
+      id,
+      filePath,
+      originalName,
+      sourceFormat,
+      mimeType: mimeType || FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream',
+      size: st.size,
+      detection,
+      metadata,
+      textSnippet,
+      createdAt: Date.now(),
+    };
+    this.uploads.set(id, record);
+    return record;
+  }
+
+  async registerOutputAsNewUpload(jobId: string): Promise<StoredUpload> {
+    const out = this.outputs.get(jobId);
+    if (!out) throw new Error('找不到对应的转换产物');
+    const copyPath = path.join(this.uploadsDir, `chain-${Date.now()}-${path.basename(out.outputPath)}`);
+    await fs.copyFile(out.outputPath, copyPath);
+    const sniffed = await sniffFileFormat(copyPath, out.outputName, out.mimeType);
+    return this.registerUpload(copyPath, out.outputName, sniffed.formatId, out.mimeType, sniffed.detection);
+  }
+
+  async runConversion(
+    uploadId: string,
+    targetFormat: string,
+    options: ConversionOptions = {},
+    providedJobId?: string
+  ): Promise<ConversionResult> {
+    const upload = this.uploads.get(uploadId);
+    if (!upload) throw new Error('源文件已失效，请重新装载');
+
+    const targetDef = FORMAT_BY_ID[targetFormat];
+    if (!targetDef) throw new Error(`未知目标格式: ${targetFormat}`);
+
+    // Strictly enforce valid domain conversion matrix
+    const allowedTargets = CONVERSION_MAP[upload.sourceFormat] || [];
+    if (!allowedTargets.includes(targetFormat)) {
+      throw new Error(
+        `${upload.sourceFormat.toUpperCase()} 格式不支持转换为 ${targetFormat.toUpperCase()}`
+      );
+    }
+
+    const jobId = providedJobId || nanoid(12);
+    const started = Date.now();
+    const stem = upload.originalName
+      .replace(/\.tar\.gz$/i, '')
+      .replace(/\.[^.]+$/, '');
+    const outputName = `${stem}.${targetDef.ext}`;
+    const safeDiskName = `${jobId}.${targetDef.ext}`;
+    const outputPath = path.join(this.outputsDir, safeDiskName);
+
+    const emitProgress = (progress: number, stageMessage: string) => {
+      this.events.emit(jobId, {
+        jobId,
+        progress,
+        stageMessage,
+        status: 'converting',
+      } satisfies ProgressEvent);
+    };
+
+    try {
+      emitProgress(5, `已接管任务 (${upload.sourceFormat.toUpperCase()} -> ${targetFormat.toUpperCase()})`);
+
+      const srcCat = getCategoryForFormat(upload.sourceFormat);
+      let engineUsed = targetDef.engine;
+      let metadata: FileMetadata | undefined;
+      let textPreview: string | undefined;
+      let archiveEntries: ArchiveEntryInfo[] | undefined;
+      let commandSummary: string | undefined;
+
+      // Route 1: Universal Hash / Base64 / DataURI / Hex / CSS
+      if (
+        ['hash', 'base64', 'datauri', 'hex'].includes(targetFormat) ||
+        ['base64', 'hex', 'css'].includes(upload.sourceFormat)
+      ) {
+        const res = await convertEncodingOrUtility(
+          upload.filePath,
+          upload.originalName,
+          upload.sourceFormat,
+          upload.mimeType,
+          targetFormat,
+          outputPath,
+          options,
+          emitProgress
+        );
+        engineUsed = res.engineUsed;
+        metadata = res.metadata;
+        textPreview = res.textPreview;
+        commandSummary = res.commandSummary;
+      }
+      // Route 2: Archive-to-Archive OR Any-file-to-Archive
+      else if (srcCat === 'archive') {
+        const res = await convertArchive(
+          upload.filePath,
+          upload.sourceFormat,
+          targetFormat,
+          outputPath,
+          options,
+          this.tempRoot,
+          emitProgress
+        );
+        engineUsed = res.engineUsed;
+        metadata = res.metadata;
+        textPreview = res.textPreview;
+        archiveEntries = res.archiveEntries;
+        commandSummary = res.commandSummary;
+      } else if (['zip', 'tar', 'targz', 'gz'].includes(targetFormat)) {
+        const res = await packSingleFileToArchive(
+          upload.filePath,
+          upload.originalName,
+          targetFormat,
+          outputPath,
+          options,
+          this.tempRoot,
+          emitProgress
+        );
+        engineUsed = res.engineUsed;
+        metadata = res.metadata;
+        archiveEntries = res.archiveEntries;
+        commandSummary = res.commandSummary;
+      }
+      // Route 3: Images
+      else if (srcCat === 'image') {
+        const res = await convertImage(
+          upload.filePath,
+          upload.sourceFormat,
+          targetFormat,
+          outputPath,
+          options,
+          this.tempRoot,
+          emitProgress
+        );
+        engineUsed = res.engineUsed;
+        metadata = res.metadata;
+        textPreview = res.textPreview;
+        commandSummary = res.commandSummary;
+      }
+      // Route 4: Video & Audio
+      else if (srcCat === 'video' || srcCat === 'audio') {
+        const res = await convertMedia(
+          upload.filePath,
+          upload.sourceFormat,
+          targetFormat,
+          outputPath,
+          options,
+          this.tempRoot,
+          emitProgress
+        );
+        engineUsed = res.engineUsed;
+        metadata = res.metadata;
+        commandSummary = res.commandSummary;
+      }
+      // Route 5: Structured Data & Spreadsheets
+      else if (srcCat === 'data') {
+        const res = await convertData(
+          upload.filePath,
+          upload.sourceFormat,
+          targetFormat,
+          outputPath,
+          options,
+          this.tempRoot,
+          emitProgress
+        );
+        engineUsed = res.engineUsed;
+        metadata = res.metadata;
+        textPreview = res.textPreview;
+        commandSummary = res.commandSummary;
+      }
+      // Route 6: Documents & Subtitles
+      else {
+        const res = await convertDocument(
+          upload.filePath,
+          upload.sourceFormat,
+          targetFormat,
+          outputPath,
+          options,
+          this.tempRoot,
+          emitProgress
+        );
+        engineUsed = res.engineUsed;
+        metadata = res.metadata;
+        textPreview = res.textPreview;
+        commandSummary = res.commandSummary;
+      }
+
+      const outStat = await fs.stat(outputPath);
+      const durationMs = Math.max(1, Date.now() - started);
+      const sizeDeltaPercent =
+        upload.size > 0
+          ? Math.round(((outStat.size - upload.size) / upload.size) * 1000) / 10
+          : 0;
+
+      const mimeType = targetDef.mimeTypes[0] || 'application/octet-stream';
+      const result: ConversionResult = {
+        jobId,
+        outputName,
+        outputFormat: targetFormat,
+        outputCategory: targetDef.category,
+        outputSize: outStat.size,
+        sourceSize: upload.size,
+        sizeDeltaPercent,
+        durationMs,
+        engineUsed,
+        downloadUrl: `/api/download/${jobId}`,
+        previewUrl: `/api/preview/output/${jobId}`,
+        mimeType,
+        metadata,
+        textPreview,
+        archiveEntries,
+        commandSummary,
+      };
+
+      this.outputs.set(jobId, {
+        jobId,
+        uploadId,
+        outputPath,
+        outputName,
+        outputFormat: targetFormat,
+        mimeType,
+        result,
+        createdAt: Date.now(),
+      });
+
+      this.events.emit(jobId, {
+        jobId,
+        progress: 100,
+        stageMessage: `完成 (${durationMs} ms)`,
+        status: 'done',
+        result,
+      } satisfies ProgressEvent);
+
+      return result;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.events.emit(jobId, {
+        jobId,
+        progress: 0,
+        stageMessage: '转换失败',
+        status: 'error',
+        error: msg,
+      } satisfies ProgressEvent);
+      throw err;
+    }
+  }
+}

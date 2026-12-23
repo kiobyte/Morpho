@@ -1,0 +1,50 @@
+import type {
+  ConversionResult,
+  QuickConvertSettings,
+  QuickInspectFile,
+  QuickOverlayPayload,
+} from '../../shared/types';
+
+export interface MorphoDesktopAPI {
+  getInfo: () => Promise<{
+    isElectron: boolean;
+    platform: string;
+    defaultOutputDir: string;
+    appVersion: string;
+  }>;
+  minimize: () => Promise<void>;
+  toggleMaximize: () => Promise<boolean>;
+  isMaximized: () => Promise<boolean>;
+  close: () => Promise<void>;
+  onMaximizeChange: (cb: (maximized: boolean) => void) => () => void;
+  openFiles: (filters?: Array<{ name: string; extensions: string[] }>) => Promise<string[]>;
+  openFolder: () => Promise<string | null>;
+  revealInFolder: (filePath: string) => Promise<boolean>;
+  openPath: (targetPath: string) => Promise<boolean>;
+  saveAs: (jobId: string, suggestedName: string) => Promise<string | null>;
+  getPathForFile: (file: File) => string;
+
+  // Explorer Quick-Convert Radial Overlay
+  getQuickSettings: () => Promise<QuickConvertSettings>;
+  updateQuickSettings: (patch: Partial<QuickConvertSettings>) => Promise<QuickConvertSettings>;
+  testQuickOverlay: (samplePaths?: string[]) => Promise<boolean>;
+  onQuickOverlayData: (cb: (payload: QuickOverlayPayload) => void) => () => void;
+  quickOverlayReady: () => void;
+  quickOverlayDismiss: () => void;
+  quickOverlayLock: (locked: boolean) => void;
+  quickOverlayOpenInMain: (paths: string[]) => void;
+  quickOverlayNotifyConverted: (data: {
+    files: QuickInspectFile[];
+    results: ConversionResult[];
+  }) => void;
+  onLoadNativePaths: (cb: (paths: string[]) => void) => () => void;
+  onQuickConverted: (
+    cb: (data: { files: QuickInspectFile[]; results: ConversionResult[] }) => void
+  ) => () => void;
+}
+
+declare global {
+  interface Window {
+    morphoDesktop?: MorphoDesktopAPI;
+  }
+}

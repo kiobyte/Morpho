@@ -1,0 +1,872 @@
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import type {
+  QuickConvertSettings,
+  QuickInspectFile,
+  QuickOverlayPayload,
+  QuickTargetOption,
+} from './quickTypes';
+import {
+  WindowsExplorerBridge,
+  acceleratorToVKeys,
+  type ExplorerInspectResult,
+} from './explorerBridge';
+
+// Ensure local engine traffic never routes through system HTTP proxies / VPNs
+app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>');
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.morpho.desktop');
+}
+
+const OVERLAY_SIZE = 540;
+const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
+
+let mainWindow: BrowserWindow | null = null;
+let overlayWindow: BrowserWindow | null = null;
+let appTray: Tray | null = null;
+let overlayRendererReady = false;
+let pendingOverlayPayload: QuickOverlayPayload | null = null;
+
+let serverClose: (() => Promise<void>) | null = null;
+let internalApiUrl = '';
+let baseLoadUrl = '';
+
+const explorerBridge = new WindowsExplorerBridge();
+
+let quickSettings: QuickConvertSettings = {
+  enabled: true,
+  shortcut: 'Alt+Q',
+  holdMode: 'smart',
+  registered: false,
+};
+
+let overlayVisible = false;
+let overlayLocked = false;
+let overlayOpenedAt = 0;
+let overlaySessionId = 0;
+let triggeringQuick = false;
+let keyPollTimer: NodeJS.Timeout | null = null;
+let releaseGraceTimer: NodeJS.Timeout | null = null;
+
+// Preserve native ESM dynamic import() when compiled to CommonJS
+const nativeImport = new Function('specifier', 'return import(specifier)') as (specifier: string) => Promise<{
+  startMorphoServer: (opts: {
+    projectRoot: string;
+    port: number;
+    serveDist: boolean;
+  }) => Promise<{ url: string; port: number; close: () => Promise<void> }>;
+}>;
+
+function resolveProjectRoot(): string {
+  const candidate = path.resolve(__dirname, '..');
+  if (existsSync(path.join(candidate, 'package.json'))) return candidate;
+  return app.getAppPath();
+}
+
+function resolveAppIconPath(): string | undefined {
+  const projectRoot = resolveProjectRoot();
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(__dirname, 'icon.ico'),
+          path.join(projectRoot, 'assets', 'icon.ico'),
+          path.join(__dirname, 'icon.png'),
+          path.join(projectRoot, 'assets', 'icon.png'),
+        ]
+      : [
+          path.join(__dirname, 'icon.png'),
+          path.join(projectRoot, 'assets', 'icon.png'),
+          path.join(__dirname, 'icon.ico'),
+          path.join(projectRoot, 'assets', 'icon.ico'),
+        ];
+  return candidates.find((p) => existsSync(p));
+}
+
+function showAndFocusMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function refreshTrayMenu(): void {
+  if (!appTray || appTray.isDestroyed()) return;
+  const shortcutHint = quickSettings.enabled ? quickSettings.shortcut : '已关闭';
+  appTray.setToolTip(`Morpho · 万物格式工厂 (${shortcutHint} 悬浮快转)`);
+  const menu = Menu.buildFromTemplate([
+    {
+      label: '显示 Morpho 主界面',
+      click: () => showAndFocusMainWindow(),
+    },
+    {
+      label: `预览悬浮快转盘 (${shortcutHint})`,
+      click: () => {
+        void triggerPreviewQuickOverlay();
+      },
+    },
+    {
+      label: '打开默认输出文件夹',
+      click: async () => {
+        await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
+        await shell.openPath(defaultOutputDir);
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '退出 Morpho',
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.close();
+        } else {
+          app.quit();
+        }
+      },
+    },
+  ]);
+  appTray.setContextMenu(menu);
+}
+
+function createAppTray(): void {
+  if (appTray && !appTray.isDestroyed()) return;
+  const iconPath = resolveAppIconPath();
+  if (!iconPath) return;
+
+  try {
+    // Passing native .ico path directly lets Windows pick the exact crisp 16/20/24/32px DPI frame
+    const trayIcon =
+      process.platform === 'win32' && iconPath.endsWith('.ico')
+        ? iconPath
+        : nativeImage.createFromPath(iconPath);
+    appTray = new Tray(trayIcon);
+    appTray.on('click', () => {
+      showAndFocusMainWindow();
+    });
+    appTray.on('double-click', () => {
+      showAndFocusMainWindow();
+    });
+    refreshTrayMenu();
+  } catch (err) {
+    console.warn('[Morpho] Failed to create system tray:', err);
+  }
+}
+
+function destroyAppTray(): void {
+  if (appTray && !appTray.isDestroyed()) {
+    appTray.destroy();
+  }
+  appTray = null;
+}
+
+function getQuickSettingsPath(): string {
+  return path.join(app.getPath('userData'), 'morpho-quick-settings.json');
+}
+
+async function loadQuickSettings(): Promise<void> {
+  try {
+    const p = getQuickSettingsPath();
+    if (!existsSync(p)) return;
+    const raw = JSON.parse(await fs.readFile(p, 'utf-8')) as Partial<QuickConvertSettings>;
+    if (typeof raw.enabled === 'boolean') quickSettings.enabled = raw.enabled;
+    if (typeof raw.shortcut === 'string' && raw.shortcut.trim()) quickSettings.shortcut = raw.shortcut.trim();
+    if (raw.holdMode === 'smart' || raw.holdMode === 'hold' || raw.holdMode === 'toggle') {
+      quickSettings.holdMode = raw.holdMode;
+    }
+  } catch {
+    // Keep defaults
+  }
+}
+
+async function saveQuickSettings(): Promise<void> {
+  try {
+    const p = getQuickSettingsPath();
+    await fs.mkdir(path.dirname(p), { recursive: true });
+    await fs.writeFile(
+      p,
+      JSON.stringify(
+        {
+          enabled: quickSettings.enabled,
+          shortcut: quickSettings.shortcut,
+          holdMode: quickSettings.holdMode,
+        },
+        null,
+        2
+      ),
+      'utf-8'
+    );
+  } catch {
+    // Ignore write failure
+  }
+}
+
+function stopKeyHoldWatcher(): void {
+  if (keyPollTimer) {
+    clearInterval(keyPollTimer);
+    keyPollTimer = null;
+  }
+  if (releaseGraceTimer) {
+    clearTimeout(releaseGraceTimer);
+    releaseGraceTimer = null;
+  }
+}
+
+function hideOverlay(): void {
+  stopKeyHoldWatcher();
+  overlayVisible = false;
+  overlayLocked = false;
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.hide();
+  }
+}
+
+function startKeyHoldWatcher(sessionId: number): void {
+  stopKeyHoldWatcher();
+  if (quickSettings.holdMode === 'toggle') return;
+
+  const vkeys = acceleratorToVKeys(quickSettings.shortcut);
+  if (vkeys.length === 0) return;
+
+  let polling = false;
+  keyPollTimer = setInterval(async () => {
+    if (polling || !overlayVisible || overlaySessionId !== sessionId) return;
+    if (overlayLocked) {
+      stopKeyHoldWatcher();
+      return;
+    }
+    polling = true;
+    try {
+      const state = await explorerBridge.getKeysState(vkeys);
+      if (!overlayVisible || overlaySessionId !== sessionId || overlayLocked) {
+        stopKeyHoldWatcher();
+        return;
+      }
+      if (!state.anyDown) {
+        const heldMs = Date.now() - overlayOpenedAt;
+        stopKeyHoldWatcher();
+        // In 'smart' mode: quick tap (< 340ms) pins open for casual click; hold (>= 340ms) dismisses on release!
+        if (quickSettings.holdMode === 'hold' || (quickSettings.holdMode === 'smart' && heldMs >= 340)) {
+          releaseGraceTimer = setTimeout(() => {
+            if (overlayVisible && overlaySessionId === sessionId && !overlayLocked) {
+              hideOverlay();
+            }
+          }, 95);
+        }
+      }
+    } finally {
+      polling = false;
+    }
+  }, 35);
+}
+
+function computeOverlayPlacement(inspected: ExplorerInspectResult | null): {
+  winX: number;
+  winY: number;
+  anchorLocal: { x: number; y: number };
+} {
+  const cursorDip = screen.getCursorScreenPoint();
+  let ax = cursorDip.x;
+  let ay = cursorDip.y;
+
+  if (inspected?.anchor) {
+    const a = inspected.anchor;
+    const tl = screen.screenToDipPoint({ x: Math.round(a.left), y: Math.round(a.top) });
+    const br = screen.screenToDipPoint({
+      x: Math.round(a.left + a.width),
+      y: Math.round(a.top + a.height),
+    });
+    const rectW = Math.max(1, br.x - tl.x);
+    const rectH = Math.max(1, br.y - tl.y);
+
+    // Vertically align right on the selected file row/icon center
+    ay = tl.y + rectH / 2;
+
+    if (rectW <= 260) {
+      // Icons / Thumbnails / Tiles view: center directly on the file icon
+      ax = tl.x + rectW / 2;
+    } else {
+      // Wide Details-view row: anchor near cursor if over row, else over filename column
+      if (cursorDip.x >= tl.x && cursorDip.x <= br.x) {
+        ax = Math.max(tl.x + 70, Math.min(br.x - 70, cursorDip.x));
+      } else {
+        ax = tl.x + Math.min(180, rectW * 0.25);
+      }
+    }
+  }
+
+  const display = screen.getDisplayNearestPoint({ x: Math.round(ax), y: Math.round(ay) });
+  const wa = display.workArea;
+
+  const winX = Math.max(wa.x, Math.min(wa.x + wa.width - OVERLAY_SIZE, Math.round(ax - OVERLAY_SIZE / 2)));
+  const winY = Math.max(wa.y, Math.min(wa.y + wa.height - OVERLAY_SIZE, Math.round(ay - OVERLAY_SIZE / 2)));
+
+  const rawLocalX = Math.round(ax - winX);
+  const rawLocalY = Math.round(ay - winY);
+
+  // Clamp inner center so radial pills (radius 144 + half-pill 46 = 190) never clip off-window
+  const anchorLocal = {
+    x: Math.max(196, Math.min(OVERLAY_SIZE - 196, rawLocalX)),
+    y: Math.max(196, Math.min(OVERLAY_SIZE - 210, rawLocalY)),
+  };
+
+  return { winX, winY, anchorLocal };
+}
+
+function presentOverlay(
+  payload: QuickOverlayPayload,
+  placement: { winX: number; winY: number },
+  watchHoldKeys: boolean
+): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+
+  overlayVisible = true;
+  overlayLocked = false;
+  overlayOpenedAt = Date.now();
+
+  overlayWindow.setBounds({
+    x: placement.winX,
+    y: placement.winY,
+    width: OVERLAY_SIZE,
+    height: OVERLAY_SIZE,
+  });
+
+  if (overlayRendererReady) {
+    overlayWindow.webContents.send('morpho:quick-overlay-data', payload);
+  } else {
+    pendingOverlayPayload = payload;
+  }
+
+  // Show above Explorer without ripping away Explorer's active selection highlight
+  overlayWindow.showInactive();
+  overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+
+  if (watchHoldKeys && payload.status === 'ready') {
+    startKeyHoldWatcher(payload.sessionId);
+  } else {
+    stopKeyHoldWatcher();
+  }
+}
+
+async function buildPayloadFromPaths(
+  paths: string[],
+  folderPath: string,
+  source: 'explorer' | 'desktop' | 'none',
+  anchorLocal: { x: number; y: number },
+  sessionId: number
+): Promise<QuickOverlayPayload> {
+  const base = {
+    sessionId,
+    source,
+    folderPath,
+    shortcut: quickSettings.shortcut,
+    holdMode: quickSettings.holdMode,
+    anchorLocal,
+    windowSize: { width: OVERLAY_SIZE, height: OVERLAY_SIZE },
+  };
+
+  const resp = await fetch(`${internalApiUrl}/api/quick-inspect`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths }),
+  });
+
+  if (!resp.ok) {
+    const errBody = (await resp.json().catch(() => ({}))) as { error?: string };
+    return {
+      ...base,
+      status: 'error',
+      messageZh: errBody.error || '无法识别所选文件',
+      files: [],
+      commonTargets: [],
+      totalValidTargetCount: 0,
+    };
+  }
+
+  const data = (await resp.json()) as {
+    files: QuickInspectFile[];
+    folderPath: string;
+    commonTargets: QuickTargetOption[];
+    totalValidTargetCount: number;
+  };
+
+  if (data.commonTargets.length === 0) {
+    return {
+      ...base,
+      status: 'incompatible',
+      messageZh: '所选文件类型差异较大，无共同目标格式',
+      folderPath: data.folderPath || folderPath,
+      files: data.files,
+      commonTargets: [],
+      totalValidTargetCount: 0,
+    };
+  }
+
+  return {
+    ...base,
+    status: 'ready',
+    folderPath: data.folderPath || folderPath,
+    files: data.files,
+    commonTargets: data.commonTargets,
+    totalValidTargetCount: data.totalValidTargetCount,
+  };
+}
+
+async function handleQuickShortcutTriggered(): Promise<void> {
+  if (!quickSettings.enabled || !internalApiUrl) return;
+
+  // Toggle mode: pressing shortcut again while open cleanly dismisses
+  if (overlayVisible && !overlayLocked) {
+    if (quickSettings.holdMode === 'toggle' && Date.now() - overlayOpenedAt > 250) {
+      hideOverlay();
+    }
+    return;
+  }
+
+  if (triggeringQuick) return;
+  triggeringQuick = true;
+
+  try {
+    if (!overlayWindow || overlayWindow.isDestroyed()) {
+      await createOverlayWindow();
+    }
+
+    const inspected = await explorerBridge.inspectSelection();
+    const placement = computeOverlayPlacement(inspected);
+    const sessionId = ++overlaySessionId;
+
+    const base = {
+      sessionId,
+      source: inspected.source,
+      folderPath: inspected.folderPath || '',
+      shortcut: quickSettings.shortcut,
+      holdMode: quickSettings.holdMode,
+      anchorLocal: placement.anchorLocal,
+      windowSize: { width: OVERLAY_SIZE, height: OVERLAY_SIZE },
+    };
+
+    if (inspected.source === 'none') {
+      presentOverlay(
+        {
+          ...base,
+          status: 'not_explorer',
+          messageZh: '请在文件资源管理器或桌面选中文件后触发',
+          files: [],
+          commonTargets: [],
+          totalValidTargetCount: 0,
+        },
+        placement,
+        false
+      );
+      return;
+    }
+
+    if (inspected.hasFoldersOnly) {
+      presentOverlay(
+        {
+          ...base,
+          status: 'folders_only',
+          messageZh: '已选中文件夹，请选择具体文件进行转换',
+          files: [],
+          commonTargets: [],
+          totalValidTargetCount: 0,
+        },
+        placement,
+        false
+      );
+      return;
+    }
+
+    if (!inspected.files || inspected.files.length === 0) {
+      presentOverlay(
+        {
+          ...base,
+          status: 'empty',
+          messageZh: '请先在当前文件夹中选中一个或多个文件',
+          files: [],
+          commonTargets: [],
+          totalValidTargetCount: 0,
+        },
+        placement,
+        false
+      );
+      return;
+    }
+
+    const payload = await buildPayloadFromPaths(
+      inspected.files,
+      inspected.folderPath,
+      inspected.source,
+      placement.anchorLocal,
+      sessionId
+    );
+    presentOverlay(payload, placement, payload.status === 'ready');
+  } catch (err) {
+    console.error('[Morpho QuickConvert] trigger error:', err);
+  } finally {
+    triggeringQuick = false;
+  }
+}
+
+function registerQuickShortcut(): boolean {
+  globalShortcut.unregisterAll();
+  quickSettings.registered = false;
+
+  if (!quickSettings.enabled || !quickSettings.shortcut) {
+    return false;
+  }
+
+  try {
+    const ok = globalShortcut.register(quickSettings.shortcut, () => {
+      void handleQuickShortcutTriggered();
+    });
+    quickSettings.registered = ok;
+    return ok;
+  } catch {
+    quickSettings.registered = false;
+    return false;
+  }
+}
+
+async function bootLocalEngine(): Promise<{ url: string; port: number }> {
+  const projectRoot = resolveProjectRoot();
+  const isDev = Boolean(process.env.MORPHO_DEV_URL);
+  const serverModulePath = path.join(projectRoot, 'dist-server', 'server', 'createApp.js');
+  const mod = await nativeImport(pathToFileURL(serverModulePath).href);
+  const handle = await mod.startMorphoServer({
+    projectRoot,
+    port: isDev ? 3847 : 0,
+    serveDist: !isDev,
+  });
+  serverClose = handle.close;
+  internalApiUrl = handle.url;
+  return { url: handle.url, port: handle.port };
+}
+
+async function createOverlayWindow(): Promise<void> {
+  if (overlayWindow && !overlayWindow.isDestroyed()) return;
+  overlayRendererReady = false;
+
+  overlayWindow = new BrowserWindow({
+    width: OVERLAY_SIZE,
+    height: OVERLAY_SIZE,
+    icon: resolveAppIconPath(),
+    frame: false,
+    transparent: true,
+    backgroundColor: '#00000000',
+    hasShadow: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  overlayWindow.on('blur', () => {
+    // Clicking another window dismisses the radial picker cleanly (unless actively converting!)
+    if (overlayVisible && !overlayLocked && Date.now() - overlayOpenedAt > 300) {
+      hideOverlay();
+    }
+  });
+
+  overlayWindow.on('closed', () => {
+    overlayWindow = null;
+    overlayRendererReady = false;
+  });
+
+  const sep = baseLoadUrl.includes('?') ? '&' : '?';
+  await overlayWindow.loadURL(`${baseLoadUrl}${sep}mode=quick-overlay`);
+}
+
+async function createMainWindow() {
+  const engine = await bootLocalEngine();
+  baseLoadUrl = process.env.MORPHO_DEV_URL || engine.url;
+
+  const appIconPath = resolveAppIconPath();
+  mainWindow = new BrowserWindow({
+    width: 1340,
+    height: 840,
+    minWidth: 980,
+    minHeight: 640,
+    icon: appIconPath,
+    frame: false,
+    titleBarStyle: 'hidden',
+    backgroundColor: '#ffffff',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+
+  if (appIconPath && process.platform === 'win32') {
+    mainWindow.setIcon(appIconPath);
+  }
+
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('morpho:maximize-changed', true);
+  });
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('morpho:maximize-changed', false);
+  });
+  mainWindow.once('ready-to-show', () => {
+    mainWindow?.show();
+  });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    // Destroy companion overlay window so closing the main app exits cleanly
+    if (overlayWindow && !overlayWindow.isDestroyed()) {
+      overlayWindow.destroy();
+      overlayWindow = null;
+    }
+  });
+
+  await mainWindow.loadURL(baseLoadUrl);
+
+  // Pre-warm transparent Explorer Quick-Convert overlay + resident Win32 bridge in background
+  void createOverlayWindow().catch((err) => {
+    console.warn('[Morpho] Overlay pre-warm failed:', err);
+  });
+  void explorerBridge.start().catch((err) => {
+    console.warn('[Morpho] Explorer bridge pre-warm failed:', err);
+  });
+}
+
+// ==================== Native Desktop IPC Handlers ====================
+
+ipcMain.handle('morpho:get-info', () => ({
+  isElectron: true,
+  platform: process.platform,
+  defaultOutputDir,
+  appVersion: app.getVersion(),
+}));
+
+ipcMain.handle('morpho:window-minimize', () => {
+  mainWindow?.minimize();
+});
+
+ipcMain.handle('morpho:window-toggle-maximize', () => {
+  if (!mainWindow) return false;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+    return false;
+  }
+  mainWindow.maximize();
+  return true;
+});
+
+ipcMain.handle('morpho:window-is-maximized', () => mainWindow?.isMaximized() ?? false);
+
+ipcMain.handle('morpho:window-close', () => {
+  mainWindow?.close();
+});
+
+ipcMain.handle('morpho:open-files', async (_ev, filters?: Array<{ name: string; extensions: string[] }>) => {
+  if (!mainWindow) return [];
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: '选择要转换的文件',
+    properties: ['openFile', 'multiSelections'],
+    filters: filters && filters.length > 0 ? [...filters, { name: '所有文件', extensions: ['*'] }] : undefined,
+  });
+  return res.canceled ? [] : res.filePaths;
+});
+
+ipcMain.handle('morpho:open-folder', async () => {
+  if (!mainWindow) return null;
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: '选择转换输出文件夹',
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  return res.canceled ? null : res.filePaths[0] || null;
+});
+
+ipcMain.handle('morpho:reveal-in-folder', async (_ev, filePath: string) => {
+  if (!filePath || !existsSync(filePath)) return false;
+  shell.showItemInFolder(filePath);
+  return true;
+});
+
+ipcMain.handle('morpho:open-path', async (_ev, targetPath: string) => {
+  if (!targetPath) return false;
+  if (!existsSync(targetPath)) {
+    await fs.mkdir(targetPath, { recursive: true }).catch(() => {});
+  }
+  await shell.openPath(targetPath);
+  return true;
+});
+
+ipcMain.handle('morpho:save-as', async (_ev, jobId: string, suggestedName: string) => {
+  if (!mainWindow || !internalApiUrl) return null;
+  const res = await dialog.showSaveDialog(mainWindow, {
+    title: '另存转换结果',
+    defaultPath: path.join(defaultOutputDir, suggestedName),
+  });
+  if (res.canceled || !res.filePath) return null;
+
+  const infoResp = await fetch(`${internalApiUrl}/api/output-path/${encodeURIComponent(jobId)}`);
+  if (!infoResp.ok) return null;
+  const info = (await infoResp.json()) as { filePath: string };
+  await fs.copyFile(info.filePath, res.filePath);
+  return res.filePath;
+});
+
+// ==================== Explorer Quick-Convert IPC Handlers ====================
+
+ipcMain.handle('morpho:quick-get-settings', () => ({ ...quickSettings }));
+
+ipcMain.handle('morpho:quick-update-settings', async (_ev, patch: Partial<QuickConvertSettings>) => {
+  if (typeof patch.enabled === 'boolean') quickSettings.enabled = patch.enabled;
+  if (typeof patch.shortcut === 'string' && patch.shortcut.trim()) {
+    quickSettings.shortcut = patch.shortcut.trim();
+  }
+  if (patch.holdMode === 'smart' || patch.holdMode === 'hold' || patch.holdMode === 'toggle') {
+    quickSettings.holdMode = patch.holdMode;
+  }
+  registerQuickShortcut();
+  refreshTrayMenu();
+  await saveQuickSettings();
+  return { ...quickSettings };
+});
+
+async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boolean> {
+  if (!internalApiUrl) return false;
+  if (!overlayWindow || overlayWindow.isDestroyed()) {
+    await createOverlayWindow();
+  }
+
+  let targetPaths = Array.isArray(customPaths) ? customPaths.filter((p) => p && existsSync(p)) : [];
+  if (targetPaths.length === 0) {
+    await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
+    const demoPath = path.join(defaultOutputDir, 'Morpho-快捷转盘演示.md');
+    if (!existsSync(demoPath)) {
+      await fs.writeFile(
+        demoPath,
+        '# Morpho 资源管理器快捷转盘演示\n\n点击任意目标格式，转换结果会直接保存在同一文件夹下。\n',
+        'utf-8'
+      );
+    }
+    targetPaths = [demoPath];
+  }
+
+  let cx = screen.getCursorScreenPoint().x;
+  let cy = screen.getCursorScreenPoint().y;
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+    const b = mainWindow.getBounds();
+    cx = Math.round(b.x + b.width / 2);
+    cy = Math.round(b.y + b.height / 2);
+  }
+  const display = screen.getDisplayNearestPoint({ x: cx, y: cy });
+  const wa = display.workArea;
+  const winX = Math.max(wa.x, Math.min(wa.x + wa.width - OVERLAY_SIZE, Math.round(cx - OVERLAY_SIZE / 2)));
+  const winY = Math.max(wa.y, Math.min(wa.y + wa.height - OVERLAY_SIZE, Math.round(cy - OVERLAY_SIZE / 2)));
+  const anchorLocal = { x: Math.round(OVERLAY_SIZE / 2), y: Math.round(OVERLAY_SIZE / 2) };
+
+  const sessionId = ++overlaySessionId;
+  const payload = await buildPayloadFromPaths(
+    targetPaths,
+    path.dirname(targetPaths[0]),
+    'explorer',
+    anchorLocal,
+    sessionId
+  );
+
+  presentOverlay(payload, { winX, winY }, false);
+  return true;
+}
+
+ipcMain.handle('morpho:quick-test-overlay', async (_ev, customPaths?: string[]) => {
+  return triggerPreviewQuickOverlay(customPaths);
+});
+
+ipcMain.on('morpho:quick-overlay-ready', () => {
+  overlayRendererReady = true;
+  if (pendingOverlayPayload && overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.webContents.send('morpho:quick-overlay-data', pendingOverlayPayload);
+    pendingOverlayPayload = null;
+  }
+});
+
+ipcMain.on('morpho:quick-overlay-dismiss', () => {
+  hideOverlay();
+});
+
+ipcMain.on('morpho:quick-overlay-lock', (_ev, locked: boolean) => {
+  overlayLocked = Boolean(locked);
+  if (overlayLocked) {
+    stopKeyHoldWatcher();
+  }
+});
+
+ipcMain.on('morpho:quick-overlay-open-in-main', (_ev, paths: string[]) => {
+  hideOverlay();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+    if (Array.isArray(paths) && paths.length > 0) {
+      mainWindow.webContents.send('morpho:load-native-paths', paths);
+    }
+  }
+});
+
+ipcMain.on('morpho:quick-overlay-converted', (_ev, data) => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('morpho:quick-converted', data);
+  }
+});
+
+// ==================== App Lifecycle ====================
+
+app.whenReady()
+  .then(async () => {
+    await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
+    await loadQuickSettings();
+    await createMainWindow();
+    registerQuickShortcut();
+    createAppTray();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createMainWindow().catch((err) => {
+          console.error('[Morpho Main] Failed to recreate window:', err);
+        });
+      }
+    });
+  })
+  .catch((err) => {
+    console.error('[Morpho Main] Fatal startup error:', err);
+    app.exit(1);
+  });
+
+app.on('will-quit', () => {
+  stopKeyHoldWatcher();
+  globalShortcut.unregisterAll();
+  destroyAppTray();
+  explorerBridge.dispose();
+});
+
+app.on('window-all-closed', async () => {
+  stopKeyHoldWatcher();
+  globalShortcut.unregisterAll();
+  destroyAppTray();
+  explorerBridge.dispose();
+  if (serverClose) {
+    await serverClose().catch(() => {});
+    serverClose = null;
+  }
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

@@ -1,0 +1,529 @@
+import express from 'express';
+import cors from 'cors';
+import multer from 'multer';
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type http from 'node:http';
+import { nanoid } from 'nanoid';
+import type { ConversionOptions, EngineCapabilities } from '../shared/types.js';
+import {
+  CONVERSION_MAP,
+  FORMAT_BY_ID,
+  FORMAT_REGISTRY,
+  RECIPES,
+  SAMPLE_PRESETS,
+  detectFormatFromFilename,
+  detectFormatFromTextContent,
+  getCategoryForFormat,
+  getCommonTargetsForSources,
+  getDefaultTargetForSource,
+} from './registry/formats.js';
+import { sniffFileFormat } from './registry/fileSniffer.js';
+import { ConversionManager, type ProgressEvent } from './engines/router.js';
+import { detectFfmpeg } from './engines/mediaEngine.js';
+import { findHeadlessBrowser } from './engines/docEngine.js';
+import { generateSampleFile } from './engines/sampleFactory.js';
+import { buildBatchZip } from './engines/archiveEngine.js';
+
+export interface MorphoServerHandle {
+  app: express.Express;
+  server: http.Server;
+  port: number;
+  url: string;
+  manager: ConversionManager;
+  defaultOutputDir: string;
+  close: () => Promise<void>;
+}
+
+function decodeUploadedFilename(raw: string): string {
+  try {
+    const buf = Buffer.from(raw, 'latin1');
+    const utf8 = buf.toString('utf8');
+    if (utf8 && !utf8.includes('\uFFFD')) return utf8;
+    return raw;
+  } catch {
+    return raw;
+  }
+}
+
+async function copyOutputToDestination(
+  srcOutputPath: string,
+  destDir: string,
+  outputName: string
+): Promise<string> {
+  await fs.mkdir(destDir, { recursive: true });
+  const ext = outputName.toLowerCase().endsWith('.tar.gz')
+    ? '.tar.gz'
+    : path.extname(outputName);
+  const stem = outputName.slice(0, outputName.length - ext.length);
+
+  let candidate = path.join(destDir, outputName);
+  let counter = 1;
+  while (existsSync(candidate)) {
+    candidate = path.join(destDir, `${stem} (${counter++})${ext}`);
+  }
+  await fs.copyFile(srcOutputPath, candidate);
+  return candidate;
+}
+
+export async function startMorphoServer(options: {
+  projectRoot: string;
+  port?: number;
+  serveDist?: boolean;
+}): Promise<MorphoServerHandle> {
+  const { projectRoot, port = 3847, serveDist = true } = options;
+  const app = express();
+  app.use(cors());
+  app.use(express.json({ limit: '50mb' }));
+
+  const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
+  const manager = new ConversionManager(projectRoot);
+  await manager.init();
+
+  // Track original native source paths for desktop files so we can save right next to them!
+  const nativeSourcePaths = new Map<string, string>();
+  const savedDiskPaths = new Map<string, string>();
+
+  const storage = multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, manager.uploadsDir),
+    filename: (_req, file, cb) => {
+      const safeExt = path.extname(file.originalname).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12);
+      cb(null, `up-${Date.now()}-${nanoid(8)}${safeExt}`);
+    },
+  });
+
+  const upload = multer({
+    storage,
+    limits: { fileSize: 1024 * 1024 * 1024 }, // 1GB local desktop limit
+  });
+
+  function serializeUpload(
+    u: Awaited<ReturnType<ConversionManager['registerUpload']>>,
+    nativePath?: string
+  ) {
+    const defaultTarget = getDefaultTargetForSource(u.sourceFormat);
+    return {
+      id: u.id,
+      originalName: u.originalName,
+      sourceFormat: u.sourceFormat,
+      category: getCategoryForFormat(u.sourceFormat),
+      size: u.size,
+      mimeType: u.mimeType,
+      detection: u.detection,
+      metadata: u.metadata,
+      previewUrl: `/api/preview/upload/${u.id}`,
+      textSnippet: u.textSnippet,
+      targetFormat: defaultTarget,
+      nativePath,
+      createdAt: u.createdAt,
+    };
+  }
+
+  // 1. Capabilities
+  app.get('/api/capabilities', async (_req, res) => {
+    const ff = await detectFfmpeg();
+    const chromePdf = Boolean(findHeadlessBrowser());
+    const totalPaths = Object.values(CONVERSION_MAP).reduce((acc, list) => acc + list.length, 0);
+
+    const payload: EngineCapabilities = {
+      ffmpegAvailable: ff.available,
+      ffmpegVersion: ff.version,
+      chromePdfAvailable: chromePdf,
+      totalFormats: FORMAT_REGISTRY.length,
+      totalPaths,
+      formats: FORMAT_REGISTRY,
+      conversionMap: CONVERSION_MAP,
+      recipes: RECIPES,
+      samples: SAMPLE_PRESETS,
+    };
+    res.json(payload);
+  });
+
+  // 2. Register Native Desktop File Paths directly (Zero HTTP copy overhead!)
+  app.post('/api/register-paths', async (req, res) => {
+    try {
+      const { paths } = req.body as { paths?: string[] };
+      if (!Array.isArray(paths) || paths.length === 0) {
+        res.status(400).json({ error: '未选择任何本地文件路径' });
+        return;
+      }
+      const results = [];
+      for (const rawPath of paths) {
+        if (!rawPath || !existsSync(rawPath)) continue;
+        const st = await fs.stat(rawPath);
+        if (!st.isFile()) continue;
+        const cleanName = path.basename(rawPath);
+        const sniffed = await sniffFileFormat(rawPath, cleanName);
+        const sourceFormat = sniffed.formatId;
+        const mime = FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream';
+        const record = await manager.registerUpload(rawPath, cleanName, sourceFormat, mime, sniffed.detection);
+        nativeSourcePaths.set(record.id, rawPath);
+        results.push(serializeUpload(record, rawPath));
+      }
+      if (results.length === 0) {
+        res.status(400).json({ error: '所选路径中不包含可读取的文件' });
+        return;
+      }
+      res.json({ files: results });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '本地路径装载失败' });
+    }
+  });
+
+  // 2b. Fast Explorer Quick-Inspect (magic-byte sniff + register native paths + top common valid targets)
+  app.post('/api/quick-inspect', async (req, res) => {
+    try {
+      const { paths } = req.body as { paths?: string[] };
+      if (!Array.isArray(paths) || paths.length === 0) {
+        res.status(400).json({ error: '未选中任何有效文件' });
+        return;
+      }
+
+      const inspected = [];
+      for (const rawPath of paths.slice(0, 24)) {
+        if (!rawPath || !existsSync(rawPath)) continue;
+        const st = await fs.stat(rawPath);
+        if (!st.isFile()) continue;
+        const cleanName = path.basename(rawPath);
+        const sniffed = await sniffFileFormat(rawPath, cleanName);
+        const sourceFormat = sniffed.formatId;
+        const fmtDef = FORMAT_BY_ID[sourceFormat];
+        const mime = fmtDef?.mimeTypes[0] || 'application/octet-stream';
+        const record = await manager.registerUpload(rawPath, cleanName, sourceFormat, mime, sniffed.detection);
+        nativeSourcePaths.set(record.id, rawPath);
+        inspected.push({
+          uploadId: record.id,
+          nativePath: rawPath,
+          originalName: cleanName,
+          sourceFormat,
+          sourceLabel: fmtDef?.label || sourceFormat.toUpperCase(),
+          category: getCategoryForFormat(sourceFormat),
+          size: record.size,
+          detection: record.detection,
+          folderPath: path.dirname(rawPath),
+        });
+      }
+
+      if (inspected.length === 0) {
+        res.status(400).json({ error: '所选路径中不包含可读取的文件' });
+        return;
+      }
+
+      const { targets, totalValidCount } = getCommonTargetsForSources(
+        inspected.map((f) => f.sourceFormat),
+        8
+      );
+
+      res.json({
+        files: inspected,
+        folderPath: inspected[0].folderPath,
+        totalValidTargetCount: totalValidCount,
+        commonTargets: targets.map((t) => ({
+          id: t.id,
+          label: t.label,
+          category: t.category,
+          descriptionZh: t.descriptionZh,
+          descriptionEn: t.descriptionEn,
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '快速识别失败' });
+    }
+  });
+
+  // 3. Multipart Upload (Drag/drop fallback or clipboard image paste)
+  app.post('/api/upload', upload.array('files', 100), async (req, res) => {
+    try {
+      const files = (req.files as Express.Multer.File[]) || [];
+      if (files.length === 0) {
+        res.status(400).json({ error: '未接收到任何文件' });
+        return;
+      }
+      const results = [];
+      for (const f of files) {
+        const cleanName = decodeUploadedFilename(f.originalname);
+        const sniffed = await sniffFileFormat(f.path, cleanName, f.mimetype);
+        const sourceFormat = sniffed.formatId;
+        const mime = FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || f.mimetype;
+        const record = await manager.registerUpload(f.path, cleanName, sourceFormat, mime, sniffed.detection);
+        results.push(serializeUpload(record));
+      }
+      res.json({ files: results });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '上传处理失败' });
+    }
+  });
+
+  // 4. Raw Text / Pasted Code
+  app.post('/api/upload-text', async (req, res) => {
+    try {
+      const { content, filename, formatHint } = req.body as {
+        content?: string;
+        filename?: string;
+        formatHint?: string;
+      };
+      if (typeof content !== 'string' || content.trim().length === 0) {
+        res.status(400).json({ error: '请输入或粘贴有效文本内容' });
+        return;
+      }
+      let detected: string | undefined;
+      if (formatHint && FORMAT_BY_ID[formatHint]) {
+        detected = formatHint;
+      } else if (filename && path.extname(filename.trim())) {
+        const extFmt = detectFormatFromFilename(filename.trim());
+        detected = extFmt !== 'txt' || filename.trim().toLowerCase().endsWith('.txt')
+          ? extFmt
+          : detectFormatFromTextContent(content);
+      } else {
+        detected = detectFormatFromTextContent(content);
+      }
+      const ext = FORMAT_BY_ID[detected]?.ext || 'txt';
+      const cleanName = filename?.trim() || `clipboard-${Date.now().toString().slice(-4)}.${ext}`;
+      const filePath = path.join(manager.uploadsDir, `txt-${Date.now()}-${nanoid(6)}.${ext}`);
+      await fs.writeFile(filePath, content, 'utf-8');
+      const mime = FORMAT_BY_ID[detected]?.mimeTypes[0] || 'text/plain';
+      const record = await manager.registerUpload(filePath, cleanName, detected, mime, {
+        method: 'content',
+        detailZh: `文本内容语法识别 (${detected.toUpperCase()})`,
+        detailEn: `Detected from content syntax (${detected.toUpperCase()})`,
+      });
+      res.json({ file: serializeUpload(record) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '文本装载失败' });
+    }
+  });
+
+  // 5. Generate Live Sample Asset
+  app.post('/api/sample/:sampleId', async (req, res) => {
+    try {
+      const { sampleId } = req.params;
+      const preset = SAMPLE_PRESETS.find((s) => s.id === sampleId);
+      if (!preset) {
+        res.status(404).json({ error: '样本不存在' });
+        return;
+      }
+      const generated = await generateSampleFile(sampleId, manager.uploadsDir);
+      const sniffed = await sniffFileFormat(generated.filePath, generated.originalName, generated.mimeType);
+      const record = await manager.registerUpload(
+        generated.filePath,
+        generated.originalName,
+        sniffed.formatId,
+        generated.mimeType,
+        sniffed.detection
+      );
+      const serialized = serializeUpload(record);
+      serialized.targetFormat = preset.suggestedTarget;
+      res.json({ file: serialized });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '样本生成失败' });
+    }
+  });
+
+  // 6. Chain Output back as new Input
+  app.post('/api/chain/:jobId', async (req, res) => {
+    try {
+      const record = await manager.registerOutputAsNewUpload(req.params.jobId);
+      res.json({ file: serializeUpload(record) });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : '无法回投产物' });
+    }
+  });
+
+  // 7. SSE Progress Stream
+  app.get('/api/progress/:jobId', (req, res) => {
+    const { jobId } = req.params;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const existing = manager.outputs.get(jobId);
+    if (existing) {
+      const ev: ProgressEvent = {
+        jobId,
+        progress: 100,
+        stageMessage: `完成 (${existing.result.durationMs} ms)`,
+        status: 'done',
+        result: existing.result,
+      };
+      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      res.end();
+      return;
+    }
+
+    const listener = (ev: ProgressEvent) => {
+      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      if (ev.status === 'done' || ev.status === 'error') {
+        manager.events.off(jobId, listener);
+        res.end();
+      }
+    };
+
+    manager.events.on(jobId, listener);
+    req.on('close', () => manager.events.off(jobId, listener));
+  });
+
+  // 8. Convert + Automatic Native Desktop Disk Save!
+  app.post('/api/convert', async (req, res) => {
+    try {
+      const { uploadId, targetFormat, options: convOpts, jobId, outputMode, customOutputDir } = req.body as {
+        uploadId: string;
+        targetFormat: string;
+        options?: ConversionOptions;
+        jobId?: string;
+        outputMode?: 'source' | 'custom' | 'default';
+        customOutputDir?: string;
+      };
+      if (!uploadId || !targetFormat) {
+        res.status(400).json({ error: '缺少 uploadId 或 targetFormat' });
+        return;
+      }
+
+      const result = await manager.runConversion(uploadId, targetFormat, convOpts || {}, jobId);
+      const storedOut = manager.outputs.get(result.jobId);
+
+      // Persist directly to native desktop output folder when requested
+      if (storedOut) {
+        const srcNative = nativeSourcePaths.get(uploadId);
+        let destDir = defaultOutputDir;
+        if (outputMode === 'custom' && customOutputDir) {
+          destDir = customOutputDir;
+        } else if (outputMode === 'source' && srcNative) {
+          destDir = path.dirname(srcNative);
+        }
+        try {
+          const savedPath = await copyOutputToDestination(
+            storedOut.outputPath,
+            destDir,
+            result.outputName
+          );
+          savedDiskPaths.set(result.jobId, savedPath);
+          result.savedPath = savedPath;
+        } catch {
+          // If saving to source dir fails (e.g. read-only), fall back to defaultOutputDir
+          const savedPath = await copyOutputToDestination(
+            storedOut.outputPath,
+            defaultOutputDir,
+            result.outputName
+          ).catch(() => storedOut.outputPath);
+          savedDiskPaths.set(result.jobId, savedPath);
+          result.savedPath = savedPath;
+        }
+      }
+
+      res.json({ result });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '转换失败' });
+    }
+  });
+
+  // 9. Resolve native output path for Electron IPC
+  app.get('/api/output-path/:jobId', (req, res) => {
+    const saved = savedDiskPaths.get(req.params.jobId);
+    const out = manager.outputs.get(req.params.jobId);
+    const resolved = saved || out?.outputPath;
+    if (!resolved || !existsSync(resolved)) {
+      res.status(404).json({ error: '输出文件不存在' });
+      return;
+    }
+    res.json({ filePath: resolved, outputName: out?.outputName });
+  });
+
+  // 10. Inline Previews
+  app.get('/api/preview/upload/:uploadId', (req, res) => {
+    const rec = manager.uploads.get(req.params.uploadId);
+    if (!rec || !existsSync(rec.filePath)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', rec.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(rec.filePath, { dotfiles: 'allow' });
+  });
+
+  app.get('/api/preview/output/:jobId', (req, res) => {
+    const out = manager.outputs.get(req.params.jobId);
+    if (!out || !existsSync(out.outputPath)) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Content-Type', out.mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(out.outputPath, { dotfiles: 'allow' });
+  });
+
+  // 11. Download Single Output
+  app.get('/api/download/:jobId', (req, res) => {
+    const out = manager.outputs.get(req.params.jobId);
+    if (!out || !existsSync(out.outputPath)) {
+      res.status(404).json({ error: '文件已过期或不存在' });
+      return;
+    }
+    const encodedName = encodeURIComponent(out.outputName);
+    res.setHeader('Content-Type', out.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="morpho-output.${out.outputFormat}"; filename*=UTF-8''${encodedName}`
+    );
+    res.sendFile(out.outputPath, { dotfiles: 'allow' });
+  });
+
+  // 12. Batch Download ZIP (and save copy to disk if desired)
+  app.post('/api/download-batch', async (req, res) => {
+    try {
+      const { jobIds } = req.body as { jobIds?: string[] };
+      if (!Array.isArray(jobIds) || jobIds.length === 0) {
+        res.status(400).json({ error: '未选择任何已转换文件' });
+        return;
+      }
+      const items: Array<{ filePath: string; name: string }> = [];
+      for (const id of jobIds) {
+        const out = manager.outputs.get(id);
+        if (out && existsSync(out.outputPath)) {
+          items.push({ filePath: out.outputPath, name: out.outputName });
+        }
+      }
+      if (items.length === 0) {
+        res.status(404).json({ error: '没有可打包的有效文件' });
+        return;
+      }
+      const zipBuf = await buildBatchZip(items);
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="morpho-batch-${items.length}-files.zip"`);
+      res.send(zipBuf);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '批量打包失败' });
+    }
+  });
+
+  // Serve built SPA bundle inside Electron / standalone mode
+  const distDir = path.join(projectRoot, 'dist');
+  if (serveDist && existsSync(distDir)) {
+    app.use(express.static(distDir));
+    app.get('/{*splat}', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  return new Promise<MorphoServerHandle>((resolve, reject) => {
+    const server = app.listen(port, '127.0.0.1', () => {
+      const addr = server.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+      resolve({
+        app,
+        server,
+        port: boundPort,
+        url: `http://127.0.0.1:${boundPort}`,
+        manager,
+        defaultOutputDir,
+        close: () =>
+          new Promise<void>((resClose) => {
+            server.close(() => resClose());
+          }),
+      });
+    });
+    server.on('error', reject);
+  });
+}

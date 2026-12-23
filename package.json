@@ -1,0 +1,87 @@
+{
+  "name": "morpho-converter-factory",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist-electron/main.js",
+  "description": "Morpho - Native Desktop Universal Format Transmutation Studio",
+  "scripts": {
+    "dev": "tsc -p tsconfig.server.json && tsc -p tsconfig.electron.json && node scripts/emit-electron-cjs.mjs && concurrently -k -n VITE,APP -c cyan,green \"vite\" \"node scripts/launch-dev-electron.mjs\"",
+    "desktop": "pnpm run build && electron .",
+    "build": "vite build && tsc -p tsconfig.server.json && tsc -p tsconfig.electron.json && node scripts/emit-electron-cjs.mjs",
+    "dist": "pnpm run build && electron-builder --win --dir",
+    "dist:installer": "pnpm run build && electron-builder --win",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.electron.json --noEmit"
+  },
+  "build": {
+    "appId": "com.morpho.desktop",
+    "productName": "Morpho",
+    "icon": "assets/icon.ico",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-server/**/*",
+      "dist-electron/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": "dir"
+    }
+  },
+  "dependencies": {
+    "@fontsource/jetbrains-mono": "^5.2.5",
+    "@fontsource/plus-jakarta-sans": "^5.2.5",
+    "@fontsource/space-grotesk": "^5.2.5",
+    "@pdf-lib/fontkit": "^1.1.1",
+    "@phosphor-icons/react": "^2.1.7",
+    "cors": "^2.8.5",
+    "docx": "^9.5.0",
+    "express": "^5.1.0",
+    "fast-xml-parser": "^5.2.3",
+    "html-to-text": "^9.0.5",
+    "js-yaml": "^4.1.0",
+    "jszip": "^3.10.1",
+    "mammoth": "^1.9.1",
+    "marked": "^15.0.12",
+    "motion": "^12.15.0",
+    "multer": "^2.0.0",
+    "mupdf": "^1.28.6",
+    "nanoid": "^5.1.5",
+    "papaparse": "^5.5.3",
+    "pdf-lib": "^1.17.1",
+    "pdf-parse": "^1.1.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "sharp": "^0.34.2",
+    "smol-toml": "^1.3.3",
+    "svgo": "^3.3.2",
+    "tar": "^7.4.3",
+    "turndown": "^7.2.0",
+    "xlsx": "^0.18.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.2",
+    "@types/html-to-text": "^9.0.4",
+    "@types/js-yaml": "^4.0.9",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.15.21",
+    "@types/papaparse": "^5.3.16",
+    "@types/react": "^19.1.5",
+    "@types/react-dom": "^19.1.5",
+    "@types/turndown": "^5.0.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "concurrently": "^9.1.2",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "tailwindcss": "^4.1.7",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

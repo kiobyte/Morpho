@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-server/
+dist-electron/
+release/
+morpho-runtime-tmp/
+.morpho-temp/
+*.log
+.DS_Store
