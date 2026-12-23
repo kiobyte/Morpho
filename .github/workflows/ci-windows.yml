@@ -1,0 +1,134 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      build_dist:
+        description: 'Also build unpacked Windows Electron directory package (pnpm run dist)'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-test:
+    name: Windows Build & Full Test Suite
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CI: true
+      FORCE_COLOR: '1'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Cache Windows FFmpeg binaries
+        id: cache-ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: C:\morpho-ci-ffmpeg
+          key: win-ffmpeg-essentials-v1
+
+      - name: Install FFmpeg (Gyan essentials) if not cached
+        shell: pwsh
+        run: |
+          $binDir = 'C:\morpho-ci-ffmpeg'
+          $ffmpegExe = Join-Path $binDir 'ffmpeg.exe'
+          $ffprobeExe = Join-Path $binDir 'ffprobe.exe'
+          if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffprobeExe)) {
+            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+            $zipPath = Join-Path $env:RUNNER_TEMP 'ffmpeg-essentials.zip'
+            $urls = @(
+              'https://github.com/GyanD/codexffmpeg/releases/latest/download/ffmpeg-release-essentials.zip',
+              'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+            )
+            $downloaded = $false
+            foreach ($url in $urls) {
+              try {
+                Write-Host "Downloading FFmpeg from $url ..."
+                Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -MaximumRedirection 10
+                if ((Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 10MB)) {
+                  $downloaded = $true
+                  break
+                }
+              } catch {
+                Write-Warning "Failed to download from ${url}: $($_.Exception.Message)"
+              }
+            }
+            if (-not $downloaded) {
+              throw 'Unable to download Windows FFmpeg archive from any mirror'
+            }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+              foreach ($entry in $zip.Entries) {
+                if ($entry.Name -ieq 'ffmpeg.exe' -or $entry.Name -ieq 'ffprobe.exe') {
+                  $dest = Join-Path $binDir $entry.Name
+                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+                }
+              }
+            } finally {
+              $zip.Dispose()
+              Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $binDir
+
+      - name: Verify Windows toolchain (Node, pnpm, FFmpeg, Chromium/Edge)
+        shell: pwsh
+        run: |
+          node -v
+          pnpm -v
+          ffmpeg -version | Select-Object -First 2
+          ffprobe -version | Select-Object -First 1
+          $browsers = @(
+            'C:\Program Files\Google\Chrome\Application\chrome.exe',
+            'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
+            'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+            'C:\Program Files\Microsoft\Edge\Application\msedge.exe'
+          )
+          $found = $browsers | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $found) {
+            throw 'No Chrome/Edge headless browser detected on runner'
+          }
+          Write-Host "Headless PDF browser: $found"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run typecheck, build, and full test suite (including Windows Explorer Bridge)
+        run: pnpm test
+
+      - name: Package Windows desktop directory build (optional manual dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
+        run: pnpm run dist
+
+      - name: Upload Windows package artifact (optional manual dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: morpho-win-unpacked
+          path: release/win-unpacked
+          retention-days: 7
