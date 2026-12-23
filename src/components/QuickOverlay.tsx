@@ -4,10 +4,12 @@ import {
   ArrowSquareOut,
   CheckCircle,
   FolderOpen,
+  Sparkle,
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
-import type { ConversionResult, QuickOverlayPayload, QuickTargetOption } from '../../shared/types';
+import type { ConversionResult, QuickOverlayPayload, QuickTargetOption, UserPreset } from '../../shared/types';
+import { summarizePresetOptions } from '../../shared/presets';
 import { useTheme } from '../hooks/useTheme';
 import { soundEngine } from '../utils/soundEngine';
 import { BrandMark } from './BrandMark';
@@ -78,6 +80,7 @@ export function QuickOverlay() {
   useTheme(); // Applies saved light/dark class on <html>
   const [payload, setPayload] = useState<QuickOverlayPayload | null>(null);
   const [hoveredTarget, setHoveredTarget] = useState<QuickTargetOption | null>(null);
+  const [hoveredPreset, setHoveredPreset] = useState<UserPreset | null>(null);
   const [phase, setPhase] = useState<OverlayPhase>('picking');
   const [progress, setProgress] = useState(0);
   const [convertingLabel, setConvertingLabel] = useState('');
@@ -132,6 +135,7 @@ export function QuickOverlay() {
       hoverPauseRef.current = false;
       setPayload(data);
       setHoveredTarget(null);
+      setHoveredPreset(null);
       setPhase('picking');
       setProgress(0);
       setErrorMsg('');
@@ -164,8 +168,13 @@ export function QuickOverlay() {
     return () => window.removeEventListener('keydown', onKey);
   }, [dismiss]);
 
-  const handleSelectTarget = useCallback(
-    async (target: QuickTargetOption) => {
+  const runOverlayBatch = useCallback(
+    async (
+      displayLabel: string,
+      targetFormat: string,
+      options: Record<string, unknown>,
+      namingTemplate?: string
+    ) => {
       if (!payload || payload.files.length === 0 || phase !== 'picking') return;
       clearAutoClose();
       soundEngine.playClick(720);
@@ -174,7 +183,7 @@ export function QuickOverlay() {
       window.morphoDesktop?.quickOverlayLock(true);
 
       setPhase('converting');
-      setConvertingLabel(target.label);
+      setConvertingLabel(displayLabel);
       setConvertingIndex({ current: 1, total: payload.files.length });
       setProgress(12);
 
@@ -212,8 +221,10 @@ export function QuickOverlay() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               uploadId: file.uploadId,
-              targetFormat: target.id,
-              options: { quality: 90 },
+              targetFormat,
+              options,
+              namingTemplate,
+              batchSeq: i + 1,
               jobId,
               outputMode: 'source', // Always save straight into the selected file's Explorer folder!
             }),
@@ -233,7 +244,7 @@ export function QuickOverlay() {
         setPhase('done');
         setProgress(100);
         setSummary({
-          targetLabel: target.label,
+          targetLabel: displayLabel,
           count: results.length,
           firstSavedPath: results[0]?.savedPath,
           firstOutputName: results[0]?.outputName,
@@ -255,6 +266,25 @@ export function QuickOverlay() {
       }
     },
     [clearAutoClose, payload, phase, scheduleAutoClose]
+  );
+
+  const handleSelectTarget = useCallback(
+    (target: QuickTargetOption) => {
+      void runOverlayBatch(target.label, target.id, { quality: 90 });
+    },
+    [runOverlayBatch]
+  );
+
+  const handleSelectPreset = useCallback(
+    (preset: UserPreset) => {
+      void runOverlayBatch(
+        preset.name,
+        preset.targetFormat,
+        preset.options || {},
+        preset.namingTemplate
+      );
+    },
+    [runOverlayBatch]
   );
 
   const handleOpenInMain = useCallback(() => {
@@ -467,6 +497,59 @@ export function QuickOverlay() {
           })}
       </AnimatePresence>
 
+      {/* Floating Pinned User Presets Ribbon (synced live from Main Window & Settings) */}
+      <AnimatePresence>
+        {phase === 'picking' && (payload.matchingPresets?.length ?? 0) > 0 && (
+          <motion.div
+            key={`presets-ribbon-${payload.sessionId}`}
+            initial={{ opacity: 0, y: 6, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 32, delay: 0.04 }}
+            style={{
+              left: centerX,
+              top: Math.max(26, centerY - orbitRadius - 52),
+            }}
+            className="quick-glass-dock absolute -translate-x-1/2 -translate-y-1/2 flex max-w-[500px] items-center gap-1.5 rounded-full px-2.5 py-1.5"
+          >
+            <span className="inline-flex shrink-0 items-center gap-1 pl-1 text-[10.5px] font-semibold text-[var(--accent)]">
+              <Sparkle size={12} weight="fill" />
+              <span>预设</span>
+            </span>
+            {payload.matchingPresets!.map((preset, idx) => {
+              const isPresetHover = hoveredPreset?.id === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  title={summarizePresetOptions(preset, 'zh')}
+                  onMouseEnter={() => {
+                    setHoveredPreset(preset);
+                    setHoveredTarget(null);
+                    soundEngine.playClick(640 + idx * 24);
+                  }}
+                  onMouseLeave={() => setHoveredPreset((cur) => (cur?.id === preset.id ? null : cur))}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleSelectPreset(preset);
+                  }}
+                  className={`inline-flex max-w-[138px] items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer ${
+                    isPresetHover
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-sm'
+                      : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  <span className="truncate">{preset.name}</span>
+                  <span className={`font-mono-tech text-[9.5px] shrink-0 ${isPresetHover ? 'text-white/85' : 'opacity-75'}`}>
+                    {preset.targetFormat.toUpperCase()}
+                  </span>
+                </button>
+              );
+            })}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Center Anchor Hub / Progress / Completion Card */}
       <div
         style={{ left: centerX, top: centerY }}
@@ -486,12 +569,20 @@ export function QuickOverlay() {
 
             <p
               className="mt-1.5 max-w-[92px] truncate text-[11.5px] font-semibold text-[var(--ink)]"
-              title={primaryFile?.originalName}
+              title={hoveredPreset ? hoveredPreset.name : primaryFile?.originalName}
             >
-              {isMulti ? `${primaryFile?.sourceLabel} 等` : primaryFile?.originalName}
+              {hoveredPreset
+                ? hoveredPreset.name
+                : isMulti
+                  ? `${primaryFile?.sourceLabel} 等`
+                  : primaryFile?.originalName}
             </p>
 
-            {hoveredTarget ? (
+            {hoveredPreset ? (
+              <span className="mt-1 max-w-[96px] truncate font-mono-tech text-[10px] font-bold text-[var(--accent)]">
+                ★ {hoveredPreset.targetFormat.toUpperCase()}
+              </span>
+            ) : hoveredTarget ? (
               <span className="mt-1 font-mono-tech text-[11px] font-bold text-[var(--accent)]">
                 → {hoveredTarget.label}
               </span>

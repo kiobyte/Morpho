@@ -8,6 +8,7 @@ import type {
   PdfImagePageSize,
   QuickInspectFile,
   UploadedFileItem,
+  UserPreset,
 } from '../../shared/types';
 import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import { soundEngine } from '../utils/soundEngine';
@@ -505,6 +506,54 @@ export function useConverter() {
       showToast(`已应用配方：${recipe.nameZh}`, 'info');
     },
     [capabilities, syncSameCategory, showToast]
+  );
+
+  const applyUserPreset = useCallback(
+    (
+      preset: Pick<UserPreset, 'name' | 'targetFormat' | 'options' | 'sourceCategories' | 'namingTemplate'>,
+      scope: 'item' | 'category',
+      itemId?: string
+    ) => {
+      soundEngine.playSnap();
+      let appliedCount = 0;
+      setItems((prev) =>
+        prev.map((it) => {
+          const matchesTarget =
+            scope === 'item'
+              ? it.id === itemId
+              : preset.sourceCategories.length === 0 || preset.sourceCategories.includes(it.category);
+          if (!matchesTarget) return it;
+          if (!capabilities?.conversionMap[it.sourceFormat]?.includes(preset.targetFormat)) {
+            return it;
+          }
+          appliedCount++;
+          const mergedOptions: ConversionOptions = {
+            ...makeDefaultOptions(preset.targetFormat, it.sourceFormat),
+            ...(preset.options || {}),
+            ...(preset.namingTemplate ? { namingTemplate: preset.namingTemplate } : {}),
+          };
+          return {
+            ...it,
+            targetFormat: preset.targetFormat,
+            options: mergedOptions,
+            paramsDirty: it.status === 'done' ? true : false,
+            status: it.status === 'error' ? 'idle' : it.status,
+            error: undefined,
+          };
+        })
+      );
+      if (preset.namingTemplate && scope === 'category') {
+        setNamingTemplate(preset.namingTemplate);
+      }
+      showToast(
+        scope === 'category'
+          ? `已将预设「${preset.name}」批量应用到同类文件`
+          : `已应用预设「${preset.name}」`,
+        'success'
+      );
+      return appliedCount;
+    },
+    [capabilities, showToast]
   );
 
   const removeItem = useCallback((itemId: string) => {
@@ -1166,6 +1215,7 @@ export function useConverter() {
     setTargetFormatForItem,
     updateItemOptions,
     applyRecipe,
+    applyUserPreset,
     removeItem,
     moveItem,
     clearQueue,

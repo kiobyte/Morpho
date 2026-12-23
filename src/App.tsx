@@ -4,6 +4,7 @@ import { CheckCircle, WarningCircle } from '@phosphor-icons/react';
 import type { FormatDefinition, QuickConvertSettings, UploadedFileItem } from '../shared/types';
 import { useTheme } from './hooks/useTheme';
 import { useConverter, type HistoryRecord } from './hooks/useConverter';
+import { usePresets } from './hooks/usePresets';
 import { soundEngine } from './utils/soundEngine';
 import type { Lang } from './i18n/strings';
 import { Sidebar, type AppSection } from './components/Sidebar';
@@ -49,6 +50,7 @@ export function App() {
   });
 
   const conv = useConverter();
+  const presetStore = usePresets();
   const convRef = useRef(conv);
   convRef.current = conv;
   const activeSectionRef = useRef(activeSection);
@@ -304,11 +306,34 @@ export function App() {
               customOutputDir={conv.customOutputDir}
               defaultOutputDir={conv.defaultOutputDir}
               namingTemplate={conv.namingTemplate}
+              userPresets={presetStore.presets}
               quickShortcut={quickSettings.enabled && quickSettings.registered ? quickSettings.shortcut : undefined}
               lang={lang}
               onSelect={(id) => conv.setSelectedId(id)}
               onSelectTarget={(itemId, tgt) => conv.setTargetFormatForItem(itemId, tgt, false)}
               onUpdateOptions={(itemId, patch) => conv.updateItemOptions(itemId, patch)}
+              onApplyPreset={(preset, scope, itemId) => conv.applyUserPreset(preset, scope, itemId)}
+              onCreatePreset={async (input) => {
+                try {
+                  const created = await presetStore.createPreset(input);
+                  if (created) {
+                    conv.showToast(
+                      lang === 'zh'
+                        ? `已保存预设「${created.name}」${created.pinToQuickOverlay ? '（已同步至 Alt+Q）' : ''}`
+                        : `Saved preset "${created.name}"`,
+                      'success'
+                    );
+                  }
+                } catch (err) {
+                  conv.showToast(err instanceof Error ? err.message : '保存预设失败', 'error');
+                }
+              }}
+              onDeletePreset={async (id) => {
+                const ok = await presetStore.deletePreset(id);
+                if (ok) {
+                  conv.showToast(lang === 'zh' ? '已删除预设' : 'Preset deleted', 'info');
+                }
+              }}
               onRemove={conv.removeItem}
               onMoveItem={conv.moveItem}
               onClearAll={conv.clearQueue}
@@ -405,12 +430,21 @@ export function App() {
               customOutputDir={conv.customOutputDir}
               defaultOutputDir={conv.defaultOutputDir}
               namingTemplate={conv.namingTemplate}
+              userPresets={presetStore.presets}
               capabilities={conv.capabilities}
               quickSettings={quickSettings}
               onUpdateQuickSettings={handleUpdateQuickSettings}
               onTestQuickOverlay={handleTestQuickOverlay}
               onChangeOutputMode={conv.setOutputMode}
               onChangeNamingTemplate={conv.setNamingTemplate}
+              onTogglePresetPin={async (preset) => {
+                await presetStore.updatePreset(preset.id, { pinToQuickOverlay: !preset.pinToQuickOverlay });
+              }}
+              onDeletePreset={async (id) => {
+                const ok = await presetStore.deletePreset(id);
+                if (ok) conv.showToast(lang === 'zh' ? '已删除预设' : 'Preset deleted', 'info');
+              }}
+              onImportPresets={presetStore.importPresets}
               onPickOutputFolder={conv.pickOutputFolder}
               onOpenOutputFolder={conv.openOutputDirectory}
               onRefreshCapabilities={conv.refreshCapabilities}

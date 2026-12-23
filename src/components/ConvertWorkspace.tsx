@@ -44,6 +44,7 @@ import type {
   PdfImageEncoding,
   PdfImagePageSize,
   UploadedFileItem,
+  UserPreset,
 } from '../../shared/types';
 import {
   DEFAULT_NAMING_TEMPLATE,
@@ -71,11 +72,27 @@ interface ConvertWorkspaceProps {
   customOutputDir: string;
   defaultOutputDir: string;
   namingTemplate?: string;
+  userPresets?: UserPreset[];
   quickShortcut?: string;
   lang: Lang;
   onSelect: (id: string) => void;
   onSelectTarget: (itemId: string, targetFormat: string) => void;
   onUpdateOptions: (itemId: string, patch: Partial<ConversionOptions>) => void;
+  onApplyPreset?: (
+    preset: Pick<UserPreset, 'name' | 'targetFormat' | 'options' | 'sourceCategories' | 'namingTemplate'>,
+    scope: 'item' | 'category',
+    itemId: string
+  ) => void;
+  onCreatePreset?: (input: {
+    name: string;
+    description?: string;
+    sourceCategories: FormatCategory[];
+    targetFormat: string;
+    options: Partial<ConversionOptions>;
+    namingTemplate?: string;
+    pinToQuickOverlay: boolean;
+  }) => Promise<void> | void;
+  onDeletePreset?: (id: string) => Promise<void> | void;
   onRemove: (id: string) => void;
   onMoveItem?: (id: string, direction: 'up' | 'down') => void;
   onClearAll: () => void;
@@ -217,11 +234,15 @@ export function ConvertWorkspace({
   customOutputDir,
   defaultOutputDir,
   namingTemplate = DEFAULT_NAMING_TEMPLATE,
+  userPresets = [],
   quickShortcut,
   lang,
   onSelect,
   onSelectTarget,
   onUpdateOptions,
+  onApplyPreset,
+  onCreatePreset,
+  onDeletePreset,
   onRemove,
   onMoveItem,
   onClearAll,
@@ -1293,8 +1314,19 @@ export function ConvertWorkspace({
                                       <ParameterConsole
                                         item={item}
                                         hwEncoders={hwEncoders}
+                                        namingTemplate={namingTemplate}
+                                        userPresets={userPresets}
+                                        sameCategoryCount={items.filter((i) => i.category === item.category).length}
+                                        conversionMap={conversionMap}
                                         lang={lang}
                                         onUpdateOptions={(patch) => onUpdateOptions(item.id, patch)}
+                                        onApplyPreset={
+                                          onApplyPreset
+                                            ? (preset, scope) => onApplyPreset(preset, scope, item.id)
+                                            : undefined
+                                        }
+                                        onCreatePreset={onCreatePreset}
+                                        onDeletePreset={onDeletePreset}
                                       />
                                     </div>
                                   </div>

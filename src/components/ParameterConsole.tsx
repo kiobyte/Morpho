@@ -1,16 +1,30 @@
 import { useMemo, useState } from 'react';
-import { Check, LockSimple, LockSimpleOpen } from '@phosphor-icons/react';
+import {
+  BookmarkSimple,
+  Check,
+  Lightning,
+  LockSimple,
+  LockSimpleOpen,
+  Sparkle,
+  Stack,
+  Trash,
+  X,
+} from '@phosphor-icons/react';
 import type {
   ConversionOptions,
   CropAspectPreset,
   CropGravity,
+  FormatCategory,
   HardwareEncoderInfo,
   PdfCompressPreset,
   PdfSplitMode,
   UploadedFileItem,
+  UserPreset,
   WatermarkPosition,
 } from '../../shared/types';
 import { parsePdfPageRange } from '../../shared/pdfRange';
+import { STARTER_PRESET_TEMPLATES, summarizePresetOptions } from '../../shared/presets';
+import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import type { Lang } from '../i18n/strings';
 import { RotaryDial } from './RotaryDial';
 import { soundEngine } from '../utils/soundEngine';
@@ -18,8 +32,26 @@ import { soundEngine } from '../utils/soundEngine';
 interface ParameterConsoleProps {
   item: UploadedFileItem;
   hwEncoders?: HardwareEncoderInfo[];
+  namingTemplate?: string;
+  userPresets?: UserPreset[];
+  sameCategoryCount?: number;
+  conversionMap?: Record<string, string[]>;
   lang: Lang;
   onUpdateOptions: (patch: Partial<ConversionOptions>) => void;
+  onApplyPreset?: (
+    preset: Pick<UserPreset, 'name' | 'targetFormat' | 'options' | 'sourceCategories' | 'namingTemplate'>,
+    scope: 'item' | 'category'
+  ) => void;
+  onCreatePreset?: (input: {
+    name: string;
+    description?: string;
+    sourceCategories: FormatCategory[];
+    targetFormat: string;
+    options: Partial<ConversionOptions>;
+    namingTemplate?: string;
+    pinToQuickOverlay: boolean;
+  }) => Promise<void> | void;
+  onDeletePreset?: (id: string) => Promise<void> | void;
 }
 
 /** Single-select radio preset chip */
@@ -89,11 +121,28 @@ function ToggleChip({
   );
 }
 
-export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions }: ParameterConsoleProps) {
+export function ParameterConsole({
+  item,
+  hwEncoders = [],
+  namingTemplate = DEFAULT_NAMING_TEMPLATE,
+  userPresets = [],
+  sameCategoryCount = 1,
+  conversionMap,
+  lang,
+  onUpdateOptions,
+  onApplyPreset,
+  onCreatePreset,
+  onDeletePreset,
+}: ParameterConsoleProps) {
   const opts = item.options;
   const target = item.targetFormat;
   const [customDimsOpen, setCustomDimsOpen] = useState(false);
   const [lockAspect, setLockAspect] = useState(true);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [presetName, setPresetName] = useState('');
+  const [pinToQuick, setPinToQuick] = useState(true);
+  const [includeNaming, setIncludeNaming] = useState(false);
+  const [savingPreset, setSavingPreset] = useState(false);
 
   const isImageTarget =
     ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'tga', 'ppm', 'qoi', 'jp2'].includes(target) &&
@@ -162,16 +211,268 @@ export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions 
     }
   };
 
+  const allowedTargets = conversionMap?.[item.sourceFormat];
+  const matchingUserPresets = useMemo(
+    () =>
+      userPresets.filter((p) => {
+        if (p.sourceCategories.length > 0 && !p.sourceCategories.includes(item.category)) return false;
+        if (allowedTargets && !allowedTargets.includes(p.targetFormat)) return false;
+        return true;
+      }),
+    [allowedTargets, item.category, userPresets]
+  );
+
+  const matchingStarters = useMemo(
+    () =>
+      STARTER_PRESET_TEMPLATES.filter((t) => {
+        if (!t.sourceCategories.includes(item.category)) return false;
+        if (allowedTargets && !allowedTargets.includes(t.targetFormat)) return false;
+        return true;
+      }),
+    [allowedTargets, item.category]
+  );
+
+  const handleSaveCurrentPreset = async () => {
+    if (!onCreatePreset || savingPreset) return;
+    const trimmed = presetName.trim();
+    if (!trimmed) return;
+    setSavingPreset(true);
+    try {
+      const cleanedOptions: Partial<ConversionOptions> = { ...opts };
+      delete cleanedOptions.batchSeq;
+      if (!includeNaming) delete cleanedOptions.namingTemplate;
+      await onCreatePreset({
+        name: trimmed,
+        sourceCategories: [item.category],
+        targetFormat: target,
+        options: cleanedOptions,
+        namingTemplate:
+          includeNaming && namingTemplate.trim() && namingTemplate.trim() !== DEFAULT_NAMING_TEMPLATE
+            ? namingTemplate.trim()
+            : undefined,
+        pinToQuickOverlay: pinToQuick,
+      });
+      soundEngine.playComplete();
+      setPresetName('');
+      setSaveOpen(false);
+    } finally {
+      setSavingPreset(false);
+    }
+  };
+
   return (
     <div className="space-y-3.5 border-t border-[var(--border)] pt-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[11px] font-semibold tracking-wide text-[var(--ink-3)]">
           {lang === 'zh' ? '参数调谐' : 'PARAMETERS'}
         </span>
-        <span className="font-mono-tech text-[10.5px] text-[var(--ink-3)]">
-          {target.toUpperCase()}
-        </span>
+        <div className="flex items-center gap-2">
+          {onCreatePreset && (
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.playClick(580);
+                setSaveOpen((v) => {
+                  const next = !v;
+                  if (next && !presetName) {
+                    setPresetName(
+                      lang === 'zh'
+                        ? `${target.toUpperCase()} 常用方案`
+                        : `${target.toUpperCase()} Preset`
+                    );
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex h-6.5 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors cursor-pointer ${
+                saveOpen
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border)] bg-[var(--bg-surface)]/70 text-[var(--ink-2)] hover:border-[var(--border-strong)] hover:text-[var(--ink)]'
+              }`}
+            >
+              <BookmarkSimple size={12} weight={saveOpen ? 'fill' : 'regular'} />
+              <span>{lang === 'zh' ? '存为预设' : 'Save Preset'}</span>
+            </button>
+          )}
+          <span className="font-mono-tech text-[10.5px] text-[var(--ink-3)]">
+            {target.toUpperCase()}
+          </span>
+        </div>
       </div>
+
+      {/* Inline Save Current Configuration as Reusable User Preset */}
+      {saveOpen && onCreatePreset && (
+        <div className="space-y-2.5 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--accent)]">
+              <Sparkle size={13} weight="fill" />
+              <span>{lang === 'zh' ? '保存当前格式与参数为自定义预设' : 'Save Current Setup as Preset'}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSaveOpen(false)}
+              className="text-[var(--ink-3)] hover:text-[var(--ink)] cursor-pointer"
+              aria-label="Close"
+            >
+              <X size={13} />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              maxLength={60}
+              value={presetName}
+              onChange={(e) => setPresetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSaveCurrentPreset();
+                }
+              }}
+              placeholder={lang === 'zh' ? '如：微信 ≤200KB 轻图' : 'e.g. Web ≤200KB WebP'}
+              className="desk-input h-8 min-w-[180px] flex-1 rounded-lg px-2.5 text-[12px]"
+            />
+            <button
+              type="button"
+              disabled={!presetName.trim() || savingPreset}
+              onClick={() => void handleSaveCurrentPreset()}
+              className="desk-btn-primary inline-flex h-8 items-center gap-1 rounded-lg px-3 text-[12px] font-semibold cursor-pointer disabled:opacity-50"
+            >
+              <Check size={13} weight="bold" />
+              <span>{lang === 'zh' ? '保存预设' : 'Save'}</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--ink-2)]">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={pinToQuick}
+                onChange={(e) => setPinToQuick(e.target.checked)}
+                className="accent-[var(--accent)]"
+              />
+              <Lightning size={12} weight="fill" className="text-[var(--accent)]" />
+              <span>{lang === 'zh' ? '同步至 Alt+Q 悬浮转盘' : 'Pin to Alt+Q Quick Wheel'}</span>
+            </label>
+            {namingTemplate.trim() && namingTemplate.trim() !== DEFAULT_NAMING_TEMPLATE && (
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeNaming}
+                  onChange={(e) => setIncludeNaming(e.target.checked)}
+                  className="accent-[var(--accent)]"
+                />
+                <span>
+                  {lang === 'zh'
+                    ? `附带命名模板 (${namingTemplate.trim()})`
+                    : `Include naming (${namingTemplate.trim()})`}
+                </span>
+              </label>
+            )}
+          </div>
+          <p className="font-mono-tech text-[10.5px] text-[var(--ink-3)]">
+            {summarizePresetOptions(
+              {
+                targetFormat: target,
+                options: opts,
+                namingTemplate: includeNaming ? namingTemplate : undefined,
+              },
+              lang
+            )}
+          </p>
+        </div>
+      )}
+
+      {/* Quick Apply User Presets (or Starter Templates when user has none for this category) */}
+      {onApplyPreset && (matchingUserPresets.length > 0 || matchingStarters.length > 0) && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-[var(--ink-3)]">
+              {matchingUserPresets.length > 0
+                ? lang === 'zh'
+                  ? `我的预设 (${matchingUserPresets.length})`
+                  : `My Presets (${matchingUserPresets.length})`
+                : lang === 'zh'
+                  ? '推荐快捷预设'
+                  : 'Starter Presets'}
+            </span>
+            {sameCategoryCount > 1 && matchingUserPresets.length > 0 && (
+              <span className="text-[10.5px] text-[var(--ink-3)]">
+                {lang === 'zh' ? '点击右侧图标可一键套用到同类文件' : 'Use stack icon to apply to all same-type files'}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {matchingUserPresets.map((preset) => (
+              <div
+                key={preset.id}
+                className="group inline-flex items-center rounded-lg border border-[var(--border)] bg-[var(--bg-surface)]/65 transition-colors hover:border-[var(--accent-border)]"
+              >
+                <button
+                  type="button"
+                  onClick={() => onApplyPreset(preset, 'item')}
+                  title={summarizePresetOptions(preset, lang)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink)] hover:text-[var(--accent)] cursor-pointer"
+                >
+                  {preset.pinToQuickOverlay && (
+                    <Lightning size={11} weight="fill" className="text-[var(--accent)] shrink-0" />
+                  )}
+                  <span className="max-w-[140px] truncate">{preset.name}</span>
+                  <span className="font-mono-tech text-[10px] text-[var(--ink-3)]">
+                    {preset.targetFormat.toUpperCase()}
+                  </span>
+                </button>
+                {sameCategoryCount > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onApplyPreset(preset, 'category')}
+                    title={lang === 'zh' ? `应用到全部 ${sameCategoryCount} 个同类文件` : `Apply to all ${sameCategoryCount} matching files`}
+                    className="flex h-6 w-6 items-center justify-center border-l border-[var(--border)] text-[var(--ink-3)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)] cursor-pointer"
+                  >
+                    <Stack size={12} />
+                  </button>
+                )}
+                {onDeletePreset && (
+                  <button
+                    type="button"
+                    onClick={() => void onDeletePreset(preset.id)}
+                    title={lang === 'zh' ? '删除此预设' : 'Delete preset'}
+                    className="flex h-6 w-6 items-center justify-center rounded-r-lg border-l border-[var(--border)] text-[var(--ink-3)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] cursor-pointer"
+                  >
+                    <Trash size={11} />
+                  </button>
+                )}
+              </div>
+            ))}
+
+            {matchingUserPresets.length === 0 &&
+              matchingStarters.map((tpl) => (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  title={lang === 'zh' ? tpl.descriptionZh : tpl.descriptionEn}
+                  onClick={() =>
+                    onApplyPreset(
+                      {
+                        name: lang === 'zh' ? tpl.nameZh : tpl.nameEn,
+                        targetFormat: tpl.targetFormat,
+                        options: tpl.options,
+                        sourceCategories: tpl.sourceCategories,
+                        namingTemplate: tpl.namingTemplate,
+                      },
+                      'item'
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/45 px-2.5 py-1 text-[11.5px] font-medium text-[var(--ink-2)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors cursor-pointer"
+                >
+                  <Sparkle size={11} weight="fill" className="text-[var(--accent)]" />
+                  <span>{lang === 'zh' ? tpl.nameZh : tpl.nameEn}</span>
+                </button>
+              ))}
+          </div>
+        </div>
+      )}
 
       {/* IMAGE PARAMETERS */}
       {isImageTarget && (

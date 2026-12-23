@@ -265,6 +265,19 @@ export interface QuickTargetOption {
   descriptionEn: string;
 }
 
+export interface UserPreset {
+  id: string;
+  name: string;
+  description?: string;
+  sourceCategories: FormatCategory[];
+  targetFormat: string;
+  options: Partial<ConversionOptions>;
+  namingTemplate?: string;
+  pinToQuickOverlay: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface QuickOverlayPayload {
   sessionId: number;
   status: 'ready' | 'empty' | 'folders_only' | 'not_explorer' | 'incompatible' | 'error';
@@ -274,6 +287,7 @@ export interface QuickOverlayPayload {
   folderPath: string;
   files: QuickInspectFile[];
   commonTargets: QuickTargetOption[];
+  matchingPresets?: UserPreset[];
   totalValidTargetCount: number;
   shortcut: string;
   holdMode: QuickHoldMode;

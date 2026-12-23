@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookmarkSimple,
   CheckCircle,
   Command,
   CursorClick,
@@ -14,14 +15,17 @@ import {
   Sun,
   Tag,
   Translate,
+  Trash,
+  UploadSimple,
   WarningCircle,
 } from '@phosphor-icons/react';
-import type { EngineCapabilities, QuickConvertSettings, QuickHoldMode } from '../../shared/types';
+import type { EngineCapabilities, QuickConvertSettings, QuickHoldMode, UserPreset } from '../../shared/types';
 import {
   DEFAULT_NAMING_TEMPLATE,
   NAMING_TEMPLATE_PRESETS,
   formatOutputFilename,
 } from '../../shared/namingTemplate';
+import { summarizePresetOptions } from '../../shared/presets';
 import type { OutputMode } from '../hooks/useConverter';
 import type { ThemeMode } from '../hooks/useTheme';
 import type { Lang } from '../i18n/strings';
@@ -38,12 +42,16 @@ interface SettingsViewProps {
   customOutputDir: string;
   defaultOutputDir: string;
   namingTemplate: string;
+  userPresets?: UserPreset[];
   capabilities: EngineCapabilities | null;
   quickSettings: QuickConvertSettings;
   onUpdateQuickSettings: (patch: Partial<QuickConvertSettings>) => Promise<void>;
   onTestQuickOverlay: () => Promise<void>;
   onChangeOutputMode: (mode: OutputMode) => void;
   onChangeNamingTemplate: (template: string) => void;
+  onTogglePresetPin?: (preset: UserPreset) => Promise<void> | void;
+  onDeletePreset?: (id: string) => Promise<void> | void;
+  onImportPresets?: (rawPresets: unknown[]) => Promise<number>;
   onPickOutputFolder: () => void;
   onOpenOutputFolder: () => void;
   onRefreshCapabilities?: () => Promise<unknown>;
@@ -90,12 +98,16 @@ export function SettingsView({
   customOutputDir,
   defaultOutputDir,
   namingTemplate,
+  userPresets = [],
   capabilities,
   quickSettings,
   onUpdateQuickSettings,
   onTestQuickOverlay,
   onChangeOutputMode,
   onChangeNamingTemplate,
+  onTogglePresetPin,
+  onDeletePreset,
+  onImportPresets,
   onPickOutputFolder,
   onOpenOutputFolder,
   onRefreshCapabilities,
@@ -103,6 +115,8 @@ export function SettingsView({
   const [recordingKey, setRecordingKey] = useState(false);
   const [installingFfmpeg, setInstallingFfmpeg] = useState(false);
   const [ffmpegInstallMsg, setFfmpegInstallMsg] = useState('');
+  const [presetMsg, setPresetMsg] = useState('');
+  const presetFileInputRef = useRef<HTMLInputElement>(null);
   const [ffmpegInstallPct, setFfmpegInstallPct] = useState(0);
 
   const samplePreviewName = useMemo(
@@ -381,6 +395,156 @@ export function SettingsView({
                 ))}
               </div>
             </div>
+          </div>
+        </section>
+
+        {/* Section 1b: User Custom Presets Manager (Synced with Alt+Q Radial Wheel) */}
+        <section className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[13.5px] font-semibold text-[var(--ink)]">
+              {lang === 'zh'
+                ? `用户自定义预设 (${userPresets.length})`
+                : `User Custom Presets (${userPresets.length})`}
+            </h2>
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={presetFileInputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file || !onImportPresets) return;
+                  try {
+                    const parsed = JSON.parse(await file.text());
+                    const arr = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.presets) ? parsed.presets : null;
+                    if (!arr) throw new Error('JSON 格式无效');
+                    const count = await onImportPresets(arr);
+                    soundEngine.playComplete();
+                    setPresetMsg(lang === 'zh' ? `已导入 ${count} 条预设` : `Imported ${count} presets`);
+                  } catch (err) {
+                    setPresetMsg(err instanceof Error ? err.message : '导入失败');
+                  }
+                }}
+              />
+              {onImportPresets && (
+                <button
+                  type="button"
+                  onClick={() => presetFileInputRef.current?.click()}
+                  className="desk-btn inline-flex h-7.5 items-center gap-1 rounded-lg px-2.5 text-[11.5px] font-medium cursor-pointer"
+                >
+                  <UploadSimple size={13} />
+                  <span>{lang === 'zh' ? '导入 JSON' : 'Import'}</span>
+                </button>
+              )}
+              {userPresets.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick(560);
+                    const blob = new Blob([JSON.stringify({ presets: userPresets }, null, 2)], {
+                      type: 'application/json',
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `morpho-presets-${new Date().toISOString().slice(0, 10)}.json`;
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    setPresetMsg(lang === 'zh' ? '已导出预设 JSON 文件' : 'Exported presets JSON');
+                  }}
+                  className="desk-btn inline-flex h-7.5 items-center gap-1 rounded-lg px-2.5 text-[11.5px] font-medium cursor-pointer"
+                >
+                  <DownloadSimple size={13} />
+                  <span>{lang === 'zh' ? '导出 JSON' : 'Export'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="desk-card divide-y divide-[var(--border)] overflow-hidden rounded-2xl">
+            {userPresets.length === 0 ? (
+              <div className="flex items-center gap-3.5 px-5 py-4">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-surface)] text-[var(--ink-3)]">
+                  <BookmarkSimple size={16} />
+                </span>
+                <div>
+                  <p className="text-[13.5px] font-medium text-[var(--ink)]">
+                    {lang === 'zh' ? '暂无已保存的个人预设' : 'No custom presets saved yet'}
+                  </p>
+                  <p className="mt-0.5 text-[12px] text-[var(--ink-3)]">
+                    {lang === 'zh'
+                      ? '在转换工作台展开任意文件的「高级参数」，点击「存为预设」即可复用并自动同步到 Alt+Q 悬浮转盘。'
+                      : 'Open "Options" on any queued file and click "Save Preset" to reuse and pin to the Alt+Q radial wheel.'}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              userPresets.map((preset) => (
+                <div key={preset.id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-[13.5px] font-semibold text-[var(--ink)]">
+                        {preset.name}
+                      </span>
+                      <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-mono-tech text-[10.5px] font-semibold text-[var(--accent)]">
+                        {preset.targetFormat.toUpperCase()}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 truncate font-mono-tech text-[11.5px] text-[var(--ink-3)]">
+                      {summarizePresetOptions(preset, lang)}
+                    </p>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    {onTogglePresetPin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playClick(580);
+                          void onTogglePresetPin(preset);
+                        }}
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                          preset.pinToQuickOverlay
+                            ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                            : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--ink-3)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        <Lightning size={13} weight={preset.pinToQuickOverlay ? 'fill' : 'regular'} />
+                        <span>
+                          {preset.pinToQuickOverlay
+                            ? lang === 'zh'
+                              ? '已固定 Alt+Q'
+                              : 'Pinned Alt+Q'
+                            : lang === 'zh'
+                              ? '未固定'
+                              : 'Unpinned'}
+                        </span>
+                      </button>
+                    )}
+                    {onDeletePreset && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.playClick(420);
+                          void onDeletePreset(preset.id);
+                        }}
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-3)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] transition-colors cursor-pointer"
+                        title={lang === 'zh' ? '删除预设' : 'Delete preset'}
+                      >
+                        <Trash size={15} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+            {presetMsg && (
+              <div className="bg-[var(--bg-surface)]/50 px-5 py-2 text-[11.5px] font-medium text-[var(--accent)]">
+                {presetMsg}
+              </div>
+            )}
           </div>
         </section>
 

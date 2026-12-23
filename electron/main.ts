@@ -10,6 +10,7 @@ import type {
   QuickInspectFile,
   QuickOverlayPayload,
   QuickTargetOption,
+  QuickUserPreset,
 } from './quickTypes';
 import {
   WindowsExplorerBridge,
@@ -62,6 +63,7 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
     serveDist: boolean;
     authToken?: string;
     managedBinDir?: string;
+    userDataDir?: string;
   }) => Promise<{ url: string; port: number; close: () => Promise<void> }>;
 }>;
 
@@ -395,6 +397,7 @@ async function buildPayloadFromPaths(
     files: QuickInspectFile[];
     folderPath: string;
     commonTargets: QuickTargetOption[];
+    matchingPresets?: QuickUserPreset[];
     totalValidTargetCount: number;
   };
 
@@ -406,6 +409,7 @@ async function buildPayloadFromPaths(
       folderPath: data.folderPath || folderPath,
       files: data.files,
       commonTargets: [],
+      matchingPresets: [],
       totalValidTargetCount: 0,
     };
   }
@@ -416,6 +420,7 @@ async function buildPayloadFromPaths(
     folderPath: data.folderPath || folderPath,
     files: data.files,
     commonTargets: data.commonTargets,
+    matchingPresets: Array.isArray(data.matchingPresets) ? data.matchingPresets : [],
     totalValidTargetCount: data.totalValidTargetCount,
   };
 }
@@ -548,6 +553,7 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
     serveDist: !isDev,
     authToken: internalAuthToken,
     managedBinDir: path.join(app.getPath('userData'), 'bin'),
+    userDataDir: app.getPath('userData'),
   });
   serverClose = handle.close;
   internalApiUrl = handle.url;

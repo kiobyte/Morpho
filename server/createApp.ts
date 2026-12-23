@@ -43,6 +43,7 @@ import {
 import { findHeadlessBrowser } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
 import { buildBatchZip } from './engines/archiveEngine.js';
+import { PresetStore, PresetValidationError, type CreatePresetInput } from './engines/presetStore.js';
 
 export interface MorphoServerHandle {
   app: express.Express;
@@ -51,6 +52,7 @@ export interface MorphoServerHandle {
   url: string;
   authToken?: string;
   manager: ConversionManager;
+  presetStore: PresetStore;
   defaultOutputDir: string;
   close: () => Promise<void>;
 }
@@ -125,8 +127,9 @@ export async function startMorphoServer(options: {
   serveDist?: boolean;
   authToken?: string;
   managedBinDir?: string;
+  userDataDir?: string;
 }): Promise<MorphoServerHandle> {
-  const { projectRoot, port = 3847, serveDist = true, authToken, managedBinDir } = options;
+  const { projectRoot, port = 3847, serveDist = true, authToken, managedBinDir, userDataDir } = options;
   if (managedBinDir) {
     configureFfmpegDirectories({ managedDir: managedBinDir });
     resetFfmpegCache();
@@ -153,7 +156,7 @@ export async function startMorphoServer(options: {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Morpho-Token');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     }
 
     if (req.headers['sec-fetch-site'] === 'cross-site' && req.path.startsWith('/api/')) {
@@ -180,6 +183,8 @@ export async function startMorphoServer(options: {
   app.use(express.json({ limit: '50mb' }));
 
   const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
+  const resolvedUserDataDir = userDataDir || path.join(projectRoot, '.morpho-data');
+  const presetStore = new PresetStore(resolvedUserDataDir);
   const manager = new ConversionManager(projectRoot);
   await manager.init();
 
@@ -344,11 +349,16 @@ export async function startMorphoServer(options: {
         inspected.map((f) => f.sourceFormat),
         8
       );
+      const matchingPresets = await presetStore.findMatchingForSources(
+        inspected.map((f) => ({ sourceFormat: f.sourceFormat, category: f.category })),
+        { pinnedOnly: true, limit: 4 }
+      );
 
       res.json({
         files: inspected,
         folderPath: inspected[0].folderPath,
         totalValidTargetCount: totalValidCount,
+        matchingPresets,
         commonTargets: targets.map((t) => ({
           id: t.id,
           label: t.label,
@@ -359,6 +369,64 @@ export async function startMorphoServer(options: {
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '快速识别失败' });
+    }
+  });
+
+  // 2c. User Custom Presets CRUD (shared by Main Window & Alt+Q QuickOverlay)
+  app.get('/api/presets', async (_req, res) => {
+    try {
+      const presets = await presetStore.list();
+      res.json({ presets });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取自定义预设失败' });
+    }
+  });
+
+  app.post('/api/presets', async (req, res) => {
+    try {
+      const preset = await presetStore.create(req.body as CreatePresetInput);
+      res.status(201).json({ preset });
+    } catch (err) {
+      const status = err instanceof PresetValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '创建预设失败' });
+    }
+  });
+
+  app.put('/api/presets/:id', async (req, res) => {
+    try {
+      const preset = await presetStore.update(req.params.id, req.body as Partial<CreatePresetInput>);
+      res.json({ preset });
+    } catch (err) {
+      const status = err instanceof PresetValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '更新预设失败' });
+    }
+  });
+
+  app.delete('/api/presets/:id', async (req, res) => {
+    try {
+      const deleted = await presetStore.delete(req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: '预设不存在' });
+        return;
+      }
+      res.json({ deleted: true, id: req.params.id });
+    } catch (err) {
+      const status = err instanceof PresetValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '删除预设失败' });
+    }
+  });
+
+  app.post('/api/presets/import', async (req, res) => {
+    try {
+      const body = req.body as { presets?: unknown[] };
+      if (!Array.isArray(body?.presets)) {
+        res.status(400).json({ error: '缺少 presets 数组' });
+        return;
+      }
+      const result = await presetStore.importMany(body.presets);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '导入预设失败' });
     }
   });
 
@@ -879,6 +947,7 @@ export async function startMorphoServer(options: {
         url: `http://127.0.0.1:${boundPort}`,
         authToken,
         manager,
+        presetStore,
         defaultOutputDir,
         close: () =>
           new Promise<void>((resClose) => {
