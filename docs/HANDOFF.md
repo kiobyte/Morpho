@@ -1,7 +1,7 @@
 # Morpho 云端 / 手机端续接开发交接文档（HANDOFF）
 
 > **更新日期**：`2026-12-23`  
-> **当前分支**：`main`（最新功能版本：**v1.1**，自动化测试 **20/20 PASS**）  
+> **当前分支**：`main`（最新功能版本：**v1.2-A**，自动化测试 **25+ 项全绿 PASS**）  
 > **用途**：供在手机端或无历史对话上下文的新云端会话中无缝接手开发 `v1.2` / `v2.0` 功能使用。
 
 ---
@@ -18,6 +18,10 @@
    - **视频 GPU 硬件加速**（NVENC / QSV / AMF 1 帧真实探针 + CPU 自动回退）与 **无损换封装 Remux (`-c:v copy`)**、AV1 编码支持。
    - **高级参数 UI 全面释放**（`ParameterConsole.tsx` 补齐视频 Remux/GPU/编码器/裁剪/抽帧秒数、音频变速/裁剪、JPG 底色、ICO 多尺寸勾选、CSV 分隔符、PDF A4/Letter）。
    - **任务实时中止**（`AbortController` + `POST /api/cancel/:jobId` + 卡片取消按钮，立即 kill FFmpeg / Chromium 子进程）与 **历史/偏好 `localStorage` 持久化**。
+4. **Task 1.2-A（PDF 实用工具箱落地）**：
+   - 新增共享页码范围解析器（`shared/pdfRange.ts`）与零新增依赖引擎（`server/engines/pdfToolboxEngine.ts`），复用 `pdf-lib` + `mupdf` + `sharp` + `jszip` 实现**多 PDF 按序合并**、**多图合单份多页 PDF**（自适应原图 / A4 / Letter + JPG/PNG 编码）、**按页范围拆分**（单份提取 PDF / 逐页拆分 ZIP / 按逗号分段 ZIP）、**PDF 体积压缩**（MuPDF 重采样 + MozJPEG + 矢量 PDF 无损防膨胀保护）。
+   - 新增 `/api/pdf/merge`、`/api/pdf/images-to-pdf`、`/api/pdf/split`、`/api/pdf/compress` 四个受本地安全边界保护的 REST 接口，并打通 `PDF → PDF` 统一路由。
+   - 前端接入队列勾选与上下排序、底部操作栏「合并 PDF / 多图合 PDF」快捷入口与参数浮层、单 PDF 卡片「压缩 PDF / 按页拆分」快捷入口与 `ParameterConsole` 实时页码校验面板，并补充 `tests/pdf-toolbox.test.mjs`。
 
 ---
 
@@ -25,19 +29,22 @@
 
 ```text
 Morpho/
-├── shared/types.ts                  # 前后端共享类型（ConversionOptions / EngineCapabilities / UploadedFileItem）
+├── shared/
+│   ├── types.ts                     # 前后端共享类型（ConversionOptions / EngineCapabilities / UploadedFileItem）
+│   └── pdfRange.ts                  # 前后端共享 1-based PDF 页码范围解析与校验器
 ├── server/
-│   ├── createApp.ts                 # Express 5 REST API、本地安全中间件、SSE、取消、FFmpeg 安装接口
+│   ├── createApp.ts                 # Express 5 REST API、本地安全中间件、SSE、取消、FFmpeg 安装与 /api/pdf/* 工具箱接口
 │   ├── index.ts                     # 独立服务启动入口
 │   ├── registry/
 │   │   ├── formats.ts               # 68 种格式注册表、CONVERSION_MAP、文本 AST 嗅探、公共目标交集
 │   │   └── fileSniffer.ts           # 三阶段魔数/容器/文本深度嗅探器
 │   └── engines/
-│       ├── router.ts                # ConversionManager 路由调度、activeJobs 中止管理、过期临时文件清理
+│       ├── router.ts                # ConversionManager 路由调度、PDF 工具箱任务编排、activeJobs 中止管理、过期临时文件清理
 │       ├── ffmpegLocator.ts         # FFmpeg 三级路径解析与 Windows 静态包按需流式下载解压
 │       ├── mediaEngine.ts           # FFmpeg 音视频引擎、GPU 硬件探测、无损 Remux、AbortSignal 支持
 │       ├── imageEngine.ts           # Sharp / SVGO / ICO 打包 / ASCII / pdf-lib 图像引擎
 │       ├── docEngine.ts             # Chromium Headless PDF（含安全清洗）/ MuPDF WASM / Mammoth / docx 引擎
+│       ├── pdfToolboxEngine.ts      # PDF 实用工具箱引擎（多 PDF 合并、多图合 PDF、按页拆分、MuPDF+MozJPEG 压缩）
 │       ├── dataEngine.ts            # JSON/YAML/TOML/XML/CSV/XLSX/INI/ENV/SQL/TS 转换引擎
 │       ├── archiveEngine.ts         # ZIP/TAR/TAR.GZ/GZ 归档与批量 ZIP 打包
 │       ├── encodeEngine.ts          # Base64/DataURI/Hex/Hash 与词法感知 CSS 压缩美化
@@ -49,12 +56,13 @@ Morpho/
 │   └── explorer-helper.ps1          # 常驻 PowerShell STA + C# Win32/COM/UIA 选区探测脚本
 ├── src/
 │   ├── App.tsx                      # 主布局、全局拖拽/粘贴/快捷键、语言与音效持久化
-│   ├── hooks/useConverter.ts        # 队列状态、并发转换、cancelItem、localStorage 持久化
+│   ├── hooks/useConverter.ts        # 队列状态、并发转换、cancelItem、PDF 工具箱操作、localStorage 持久化
 │   └── components/                  # ConvertWorkspace / ParameterConsole / InspectorDrawer / AudioLab / HistoryView / SettingsView / FormatDirectoryView / QuickOverlay / CommandPalette
-├── tests/                           # 正式自动化测试套件（pnpm test 运行，当前 20/20 PASS）
+├── tests/                           # 正式自动化测试套件（pnpm test 运行）
 │   ├── registry-sniffer.test.mjs
 │   ├── engines-matrix.test.mjs
 │   ├── api-concurrency-security.test.mjs
+│   ├── pdf-toolbox.test.mjs
 │   └── electron-bridge.test.mjs
 └── docs/                            # 交接文档、QA 测试报告、竞品分析与路线图
 ```
@@ -84,16 +92,12 @@ Morpho/
 
 > 竞品依据详见 [`docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md`](COMPETITIVE_ANALYSIS_AND_ROADMAP.md)。以下任务**高度解耦、可按顺序逐个提交 PR/Commit**，非常适合在手机端/云端分步推进：
 
-### Task 1.2-A：PDF 实用工具箱（零新重依赖，直接复用现有 `pdf-lib` + `mupdf`）
-- **目标能力**：
-  1. **多 PDF 合并**（按队列顺序合并多个 PDF 为单个 PDF）；
-  2. **多图合并为单份多页 PDF**（解决当前只能单图转单页 PDF 的痛点）；
-  3. **PDF 拆分 / 按页码范围提取**（如 `1-3, 5, 8-10` 导出为新 PDF 或每页单独导出打包 ZIP）；
-  4. **PDF 体积压缩**（通过 MuPDF 栅格/重采样控制 DPI 与 JPEG 质量压缩扫描型大 PDF）。
-- **建议改动点**：
-  - 新增 `server/engines/pdfToolboxEngine.ts` + `server/createApp.ts` 路由（`/api/pdf/merge`、`/api/pdf/split`、`/api/pdf/compress`、`/api/pdf/images-to-pdf`）；
-  - 在 `ConvertWorkspace.tsx` 底部操作栏（多选 2+ 个 PDF 或 2+ 张图片时出现快捷入口）与 `ParameterConsole.tsx`（单 PDF 拆分/压缩选项）接入 UI；
-  - 新增 `tests/pdf-toolbox.test.mjs` 验证页数、合并顺序与压缩体积下降。
+### ✅ Task 1.2-A：PDF 实用工具箱（已完成，零新重依赖，直接复用 `pdf-lib` + `mupdf`）
+- **已落地能力**：
+  1. **多 PDF 合并**（按队列顺序或勾选子集调用 `/api/pdf/merge` 合并多个 PDF 为单个 PDF）；
+  2. **多图合并为单份多页 PDF**（调用 `/api/pdf/images-to-pdf`，支持原图尺寸 / A4 / Letter 及高清 JPG / 轻量 JPG / 无损 PNG）；
+  3. **PDF 拆分 / 按页码范围提取**（调用 `/api/pdf/split`，支持 `1-3, 5, 8-10` / `odd` / `even` / 中文标点，导出为单份 PDF、逐页独立 PDF ZIP 或按分段独立 PDF ZIP）；
+  4. **PDF 体积压缩**（调用 `/api/pdf/compress`，通过 MuPDF 重采样 + Sharp MozJPEG 控制 DPI/质量/灰度，并对纯矢量 PDF 自动对比 MuPDF 结构无损压缩避免膨胀）。
 
 ### Task 1.2-B：图像「目标体积压缩」+ 裁剪/水印 + 批量重命名模板
 - **目标能力**：
@@ -122,6 +126,6 @@ Morpho/
 在手机端开启新会话继续开发时，可直接发送以下指令：
 
 ```text
-请先阅读仓库根目录的 README.md、docs/HANDOFF.md 和 docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md，了解当前 Morpho v1.1 的代码现状与工程安全红线。
-现在请按 docs/HANDOFF.md 中的 Task 1.2-A（PDF 实用工具箱：多 PDF 合并、多图合单 PDF、按页范围拆分、PDF 压缩）进行完整实现，包含后端引擎、API 接口、前端交互与自动化测试，完成后运行 `pnpm test` 确保全部测试通过再提交。
+请先阅读仓库根目录的 README.md、docs/HANDOFF.md 和 docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md，了解当前 Morpho v1.2-A 的代码现状与工程安全红线。
+现在请按 docs/HANDOFF.md 中的 Task 1.2-B（图像目标体积压缩、文字水印/宽高比裁剪、批量输出文件命名模板）进行完整实现，包含后端引擎、API 接口、前端交互与自动化测试，完成后运行 `pnpm test` 确保全部测试通过再提交。
 ```

@@ -21,6 +21,17 @@ import { convertData } from './dataEngine.js';
 import { convertDocument } from './docEngine.js';
 import { convertArchive, inspectZipEntries, packSingleFileToArchive } from './archiveEngine.js';
 import { convertEncodingOrUtility } from './encodeEngine.js';
+import {
+  compressPdf,
+  imagesToPdf,
+  mergePdfs,
+  RangeValidationError,
+  splitPdf,
+  type CompressPdfOptions,
+  type ImagesToPdfOptions,
+  type PdfToolboxResult,
+  type SplitPdfOptions,
+} from './pdfToolboxEngine.js';
 
 export interface StoredUpload {
   id: string;
@@ -215,6 +226,30 @@ export class ConversionManager {
 
     if (providedJobId !== undefined && !/^[a-zA-Z0-9_-]{4,64}$/.test(providedJobId)) {
       throw new ConversionValidationError('非法任务标识符 (jobId)', 400);
+    }
+
+    // PDF -> PDF self-route delegates directly to the PDF Toolbox (compress or page-range split)
+    if (upload.sourceFormat === 'pdf' && targetFormat === 'pdf') {
+      if (options.pdfOperation === 'split') {
+        return this.runPdfSplit(
+          uploadId,
+          {
+            pageRange: options.pdfPageRange,
+            splitMode: options.pdfSplitMode,
+          },
+          providedJobId
+        );
+      }
+      return this.runPdfCompress(
+        uploadId,
+        {
+          preset: options.pdfCompressPreset,
+          dpi: options.pdfCompressDpi,
+          quality: options.pdfCompressQuality,
+          grayscale: options.pdfCompressGrayscale,
+        },
+        providedJobId
+      );
     }
 
     const jobId = providedJobId || nanoid(12);
@@ -436,5 +471,281 @@ export class ConversionManager {
     } finally {
       this.activeJobs.delete(jobId);
     }
+  }
+
+  private sanitizeToolboxFilename(rawName: string | undefined, fallbackStem: string, ext: 'pdf' | 'zip'): string {
+    const base = path.basename((rawName || '').replace(/\0/g, '').trim());
+    const stripped = base
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/\.+(pdf|zip)$/i, '')
+      .replace(/^\.+|\.+$/g, '')
+      .trim()
+      .slice(0, 120);
+    const stem = stripped || fallbackStem.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 100) || 'morpho-pdf';
+    return `${stem}.${ext}`;
+  }
+
+  private async runPdfToolboxJob(params: {
+    primaryUploadId: string;
+    sourceSize: number;
+    outputExt: 'pdf' | 'zip';
+    outputName: string;
+    providedJobId?: string;
+    executor: (
+      outputPath: string,
+      emitProgress: (progress: number, stageMessage: string) => void,
+      signal: AbortSignal
+    ) => Promise<PdfToolboxResult>;
+  }): Promise<ConversionResult> {
+    const { primaryUploadId, sourceSize, outputExt, outputName, providedJobId, executor } = params;
+
+    if (providedJobId !== undefined && !/^[a-zA-Z0-9_-]{4,64}$/.test(providedJobId)) {
+      throw new ConversionValidationError('非法任务标识符 (jobId)', 400);
+    }
+
+    const jobId = providedJobId || nanoid(12);
+    const started = Date.now();
+    const safeDiskName = `${jobId}.${outputExt}`;
+    const resolvedOutputsRoot = path.resolve(this.outputsDir);
+    const outputPath = path.resolve(resolvedOutputsRoot, safeDiskName);
+    if (!outputPath.startsWith(resolvedOutputsRoot + path.sep)) {
+      throw new ConversionValidationError('非法的输出路径', 400);
+    }
+
+    const emitProgress = (progress: number, stageMessage: string) => {
+      this.events.emit(jobId, {
+        jobId,
+        progress,
+        stageMessage,
+        status: 'converting',
+      } satisfies ProgressEvent);
+    };
+
+    const controller = new AbortController();
+    this.activeJobs.set(jobId, controller);
+
+    try {
+      emitProgress(5, '正在启动 PDF 工具箱引擎');
+      const res = await executor(outputPath, emitProgress, controller.signal);
+
+      if (controller.signal.aborted) {
+        throw new ConversionCancelledError();
+      }
+
+      const outStat = await fs.stat(outputPath);
+      const durationMs = Math.max(1, Date.now() - started);
+      const sizeDeltaPercent =
+        sourceSize > 0
+          ? Math.round(((outStat.size - sourceSize) / sourceSize) * 1000) / 10
+          : 0;
+
+      const outputCategory = res.outputFormat === 'zip' ? 'archive' : 'document';
+      const result: ConversionResult = {
+        jobId,
+        outputName,
+        outputFormat: res.outputFormat,
+        outputCategory,
+        outputSize: outStat.size,
+        sourceSize,
+        sizeDeltaPercent,
+        durationMs,
+        engineUsed: res.engineUsed,
+        downloadUrl: `/api/download/${jobId}`,
+        previewUrl: `/api/preview/output/${jobId}`,
+        mimeType: res.mimeType,
+        metadata: res.metadata,
+        archiveEntries: res.archiveEntries,
+        commandSummary: res.commandSummary,
+      };
+
+      this.outputs.set(jobId, {
+        jobId,
+        uploadId: primaryUploadId,
+        outputPath,
+        outputName,
+        outputFormat: res.outputFormat,
+        mimeType: res.mimeType,
+        result,
+        createdAt: Date.now(),
+      });
+
+      this.events.emit(jobId, {
+        jobId,
+        progress: 100,
+        stageMessage: `完成 (${durationMs} ms)`,
+        status: 'done',
+        result,
+      } satisfies ProgressEvent);
+
+      return result;
+    } catch (err) {
+      if (err instanceof ConversionCancelledError) {
+        await fs.unlink(outputPath).catch(() => {});
+      }
+      const wrapped =
+        err instanceof RangeValidationError
+          ? new ConversionValidationError(err.message, 400)
+          : err;
+      const msg = wrapped instanceof Error ? wrapped.message : String(wrapped);
+      this.events.emit(jobId, {
+        jobId,
+        progress: 0,
+        stageMessage: wrapped instanceof ConversionCancelledError ? '已取消' : '处理失败',
+        status: 'error',
+        error: msg,
+      } satisfies ProgressEvent);
+      throw wrapped;
+    } finally {
+      this.activeJobs.delete(jobId);
+    }
+  }
+
+  async runPdfMerge(
+    uploadIds: string[],
+    options: { outputName?: string } = {},
+    providedJobId?: string
+  ): Promise<ConversionResult> {
+    if (!Array.isArray(uploadIds) || uploadIds.length < 2) {
+      throw new ConversionValidationError('合并 PDF 至少需要选择 2 份 PDF 文件', 400);
+    }
+
+    const records: StoredUpload[] = [];
+    for (const id of uploadIds) {
+      const rec = this.uploads.get(id);
+      if (!rec) throw new ConversionValidationError(`找不到待合并的文件 (${id})，请重新装载`, 404);
+      if (rec.sourceFormat !== 'pdf') {
+        throw new ConversionValidationError(`文件 ${rec.originalName} 不是 PDF 格式，无法参与 PDF 合并`, 400);
+      }
+      records.push(rec);
+    }
+
+    const totalSourceSize = records.reduce((sum, r) => sum + r.size, 0);
+    const firstStem = records[0].originalName.replace(/\.pdf$/i, '') || 'document';
+    const outputName = this.sanitizeToolboxFilename(
+      options.outputName,
+      `${firstStem}-merged-${records.length}files`,
+      'pdf'
+    );
+
+    return this.runPdfToolboxJob({
+      primaryUploadId: records[0].id,
+      sourceSize: totalSourceSize,
+      outputExt: 'pdf',
+      outputName,
+      providedJobId,
+      executor: (outputPath, emitProgress, signal) =>
+        mergePdfs(
+          records.map((r) => ({ filePath: r.filePath, originalName: r.originalName })),
+          outputPath,
+          emitProgress,
+          signal
+        ),
+    });
+  }
+
+  async runPdfImagesToPdf(
+    uploadIds: string[],
+    options: ImagesToPdfOptions & { outputName?: string } = {},
+    providedJobId?: string
+  ): Promise<ConversionResult> {
+    if (!Array.isArray(uploadIds) || uploadIds.length < 1) {
+      throw new ConversionValidationError('请至少选择 1 张图片以生成多页 PDF', 400);
+    }
+
+    const records: StoredUpload[] = [];
+    for (const id of uploadIds) {
+      const rec = this.uploads.get(id);
+      if (!rec) throw new ConversionValidationError(`找不到待合成的图片 (${id})，请重新装载`, 404);
+      if (getCategoryForFormat(rec.sourceFormat) !== 'image') {
+        throw new ConversionValidationError(`文件 ${rec.originalName} 不是图像格式，无法合成 PDF`, 400);
+      }
+      records.push(rec);
+    }
+
+    const totalSourceSize = records.reduce((sum, r) => sum + r.size, 0);
+    const firstStem = records[0].originalName.replace(/\.[^.]+$/, '') || 'images';
+    const outputName = this.sanitizeToolboxFilename(
+      options.outputName,
+      `${firstStem}-${records.length}pages`,
+      'pdf'
+    );
+
+    return this.runPdfToolboxJob({
+      primaryUploadId: records[0].id,
+      sourceSize: totalSourceSize,
+      outputExt: 'pdf',
+      outputName,
+      providedJobId,
+      executor: (outputPath, emitProgress, signal) =>
+        imagesToPdf(
+          records.map((r) => ({
+            filePath: r.filePath,
+            originalName: r.originalName,
+            sourceFormat: r.sourceFormat,
+          })),
+          outputPath,
+          options,
+          this.tempRoot,
+          emitProgress,
+          signal
+        ),
+    });
+  }
+
+  async runPdfSplit(
+    uploadId: string,
+    options: SplitPdfOptions & { outputName?: string } = {},
+    providedJobId?: string
+  ): Promise<ConversionResult> {
+    const rec = this.uploads.get(uploadId);
+    if (!rec) throw new ConversionValidationError('源 PDF 文件已失效，请重新装载', 404);
+    if (rec.sourceFormat !== 'pdf') {
+      throw new ConversionValidationError(`文件 ${rec.originalName} 不是 PDF 格式，无法执行拆分`, 400);
+    }
+
+    const splitMode = options.splitMode || 'extract';
+    if (!['extract', 'burst', 'ranges'].includes(splitMode)) {
+      throw new ConversionValidationError(`不支持的拆分模式: ${splitMode}`, 400);
+    }
+
+    const outputExt: 'pdf' | 'zip' = splitMode === 'extract' ? 'pdf' : 'zip';
+    const baseStem = rec.originalName.replace(/\.pdf$/i, '') || 'document';
+    const suffix = splitMode === 'extract' ? 'extracted' : 'split';
+    const outputName = this.sanitizeToolboxFilename(options.outputName, `${baseStem}-${suffix}`, outputExt);
+
+    return this.runPdfToolboxJob({
+      primaryUploadId: rec.id,
+      sourceSize: rec.size,
+      outputExt,
+      outputName,
+      providedJobId,
+      executor: (outputPath, emitProgress, signal) =>
+        splitPdf(rec.filePath, rec.originalName, outputPath, { ...options, splitMode }, emitProgress, signal),
+    });
+  }
+
+  async runPdfCompress(
+    uploadId: string,
+    options: CompressPdfOptions & { outputName?: string } = {},
+    providedJobId?: string
+  ): Promise<ConversionResult> {
+    const rec = this.uploads.get(uploadId);
+    if (!rec) throw new ConversionValidationError('源 PDF 文件已失效，请重新装载', 404);
+    if (rec.sourceFormat !== 'pdf') {
+      throw new ConversionValidationError(`文件 ${rec.originalName} 不是 PDF 格式，无法执行压缩`, 400);
+    }
+
+    const baseStem = rec.originalName.replace(/\.pdf$/i, '') || 'document';
+    const outputName = this.sanitizeToolboxFilename(options.outputName, `${baseStem}-compressed`, 'pdf');
+
+    return this.runPdfToolboxJob({
+      primaryUploadId: rec.id,
+      sourceSize: rec.size,
+      outputExt: 'pdf',
+      outputName,
+      providedJobId,
+      executor: (outputPath, emitProgress, signal) =>
+        compressPdf(rec.filePath, outputPath, options, emitProgress, signal),
+    });
   }
 }

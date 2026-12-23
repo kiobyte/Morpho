@@ -53,8 +53,8 @@
   - [x] GPU 硬件加速（NVENC/QSV/AMF 探测 + CPU 自动回退）与无损直转 Remux (`-c:v copy`) + AV1
   - [x] `ParameterConsole` 全面释放隐藏/新增高级参数 UI（裁剪/抽帧/变速/编码器/底色/ICO 尺寸/CSV 分隔符/PDF 纸张尺寸）
   - [x] 任务实时取消（Abort + Kill 子进程）与历史记录/偏好 `localStorage` 持久化
-- **🔜 Phase 2（v1.2 · 下一步重点，详见 `docs/HANDOFF.md` 第 4 节）**
-  - [ ] PDF 实用工具箱（合并/拆分/多图合 PDF/压缩，复用 `pdf-lib` + `mupdf`）
+- **🔜 Phase 2（v1.2 · 进行中，详见 `docs/HANDOFF.md` 第 4 节）**
+  - [x] PDF 实用工具箱（多 PDF 合并 / 按页范围拆分 / 多图合 PDF / MuPDF+MozJPEG 压缩，复用 `pdf-lib` + `mupdf`）
   - [ ] 图像目标体积压缩、文字水印/裁剪、批量重命名模板
   - [ ] 用户自定义预设（联动 `Alt+Q` 悬浮转盘）
   - [ ] `7z` / `RAR` 解包（7-Zip 托管）+ Windows 原生离线中文 OCR

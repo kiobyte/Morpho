@@ -959,8 +959,8 @@ export function buildConversionMap(): Record<string, string[]> {
     map[src] = [...DATA_OUTPUTS.filter((t) => t !== src), src];
   }
 
-  // 5. Documents -> Strictly Document + Rendered Page Images (PDF/HTML) + Structured Text JSON
-  map['pdf'] = ['docx', 'md', 'html', 'txt', 'json', 'png', 'jpg', 'webp', 'avif', 'tiff', 'bmp'];
+  // 5. Documents -> Strictly Document + Rendered Page Images (PDF/HTML) + Structured Text JSON (+ PDF self-route for Compress/Split)
+  map['pdf'] = ['docx', 'md', 'html', 'txt', 'json', 'png', 'jpg', 'webp', 'avif', 'tiff', 'bmp', 'pdf'];
   map['docx'] = ['pdf', 'md', 'html', 'txt', 'json'];
   map['md'] = ['pdf', 'docx', 'html', 'txt', 'json'];
   map['html'] = ['pdf', 'docx', 'md', 'txt', 'png', 'jpg', 'webp'];

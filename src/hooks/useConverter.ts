@@ -4,6 +4,8 @@ import type {
   ConversionRecipe,
   ConversionResult,
   EngineCapabilities,
+  PdfImageEncoding,
+  PdfImagePageSize,
   QuickInspectFile,
   UploadedFileItem,
 } from '../../shared/types';
@@ -78,7 +80,18 @@ export interface BakeOffEntry {
   error?: string;
 }
 
-function makeDefaultOptions(targetFormat: string): ConversionOptions {
+function makeDefaultOptions(targetFormat: string, sourceFormat?: string): ConversionOptions {
+  if (sourceFormat === 'pdf' && targetFormat === 'pdf') {
+    return {
+      pdfOperation: 'compress',
+      pdfCompressPreset: 'balanced',
+      pdfCompressDpi: 144,
+      pdfCompressQuality: 72,
+      pdfCompressGrayscale: false,
+      pdfSplitMode: 'extract',
+      pdfPageRange: '',
+    };
+  }
   if (['webp', 'jpg', 'avif'].includes(targetFormat)) {
     return { quality: 84, stripMetadata: false, fit: 'inside' };
   }
@@ -118,6 +131,7 @@ export function useConverter() {
   const [syncSameCategory, setSyncSameCategory] = useState(false);
   const [history, setHistory] = useState<HistoryRecord[]>(() => loadPersistedHistory());
   const [uploading, setUploading] = useState(false);
+  const [pdfToolboxBusy, setPdfToolboxBusy] = useState<'merge' | 'images-to-pdf' | null>(null);
   const [preferredTargetOverride, setPreferredTargetOverride] = useState<string | null>(null);
   const [outputMode, setOutputMode] = useState<OutputMode>(initialPrefs.outputMode);
   const [customOutputDir, setCustomOutputDir] = useState<string>(initialPrefs.customOutputDir);
@@ -188,7 +202,7 @@ export function useConverter() {
       return {
         ...raw,
         targetFormat: target,
-        options: makeDefaultOptions(target),
+        options: makeDefaultOptions(target, raw.sourceFormat),
         status: 'idle',
         progress: 0,
         paramsDirty: false,
@@ -415,7 +429,7 @@ export function useConverter() {
           return {
             ...it,
             targetFormat,
-            options: { ...makeDefaultOptions(targetFormat) },
+            options: { ...makeDefaultOptions(targetFormat, it.sourceFormat) },
             paramsDirty: it.status === 'done' && changed ? true : it.paramsDirty,
             status: it.status === 'error' ? 'idle' : it.status,
             error: undefined,
@@ -464,7 +478,7 @@ export function useConverter() {
           return {
             ...it,
             targetFormat: recipe.targetFormat,
-            options: { ...makeDefaultOptions(recipe.targetFormat), ...recipe.options },
+            options: { ...makeDefaultOptions(recipe.targetFormat, it.sourceFormat), ...recipe.options },
             paramsDirty: it.status === 'done' ? true : false,
             status: it.status === 'error' ? 'idle' : it.status,
             error: undefined,
@@ -482,6 +496,20 @@ export function useConverter() {
       const next = prev.filter((i) => i.id !== itemId);
       setSelectedId((cur) => (cur === itemId ? next[0]?.id ?? null : cur));
       return next;
+    });
+  }, []);
+
+  const moveItem = useCallback((itemId: string, direction: 'up' | 'down') => {
+    soundEngine.playClick(540);
+    setItems((prev) => {
+      const idx = prev.findIndex((i) => i.id === itemId);
+      if (idx === -1) return prev;
+      const nextIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, moved);
+      return copy;
     });
   }, []);
 
@@ -602,18 +630,47 @@ export function useConverter() {
       sse.onerror = () => sse.close();
 
       try {
-        const res = await fetch('/api/convert', {
+        const isPdfToolbox = item.sourceFormat === 'pdf' && item.targetFormat === 'pdf';
+        const isPdfSplit = isPdfToolbox && item.options.pdfOperation === 'split';
+        const endpoint = isPdfToolbox
+          ? isPdfSplit
+            ? '/api/pdf/split'
+            : '/api/pdf/compress'
+          : '/api/convert';
+        const payload = isPdfToolbox
+          ? isPdfSplit
+            ? {
+                uploadId: item.id,
+                pageRange: item.options.pdfPageRange,
+                splitMode: item.options.pdfSplitMode || 'extract',
+                jobId,
+                outputMode,
+                customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
+              }
+            : {
+                uploadId: item.id,
+                preset: item.options.pdfCompressPreset || 'balanced',
+                dpi: item.options.pdfCompressDpi,
+                quality: item.options.pdfCompressQuality,
+                grayscale: item.options.pdfCompressGrayscale,
+                jobId,
+                outputMode,
+                customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
+              }
+          : {
+              uploadId: item.id,
+              targetFormat: item.targetFormat,
+              options: item.options,
+              jobId,
+              outputMode,
+              customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
+            };
+
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
-          body: JSON.stringify({
-            uploadId: item.id,
-            targetFormat: item.targetFormat,
-            options: item.options,
-            jobId,
-            outputMode,
-            customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
-          }),
+          body: JSON.stringify(payload),
         });
         const data = await res.json();
         sse.close();
@@ -926,6 +983,125 @@ export function useConverter() {
     [items, showToast]
   );
 
+  const mergePdfItems = useCallback(
+    async (itemIds: string[], outputName?: string): Promise<HistoryRecord | null> => {
+      const targetItems = itemIds
+        .map((id) => items.find((i) => i.id === id))
+        .filter((i): i is UploadedFileItem => Boolean(i && i.sourceFormat === 'pdf'));
+      if (targetItems.length < 2) {
+        showToast('请至少选择 2 份 PDF 文件进行合并', 'error');
+        return null;
+      }
+
+      setPdfToolboxBusy('merge');
+      soundEngine.playClick(560);
+      try {
+        const res = await fetch('/api/pdf/merge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uploadIds: targetItems.map((i) => i.id),
+            outputName,
+            outputMode,
+            customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'PDF 合并失败');
+        const result: ConversionResult = data.result;
+
+        const record: HistoryRecord = {
+          id: result.jobId,
+          uploadId: targetItems[0].id,
+          originalName: `${targetItems.length} 份 PDF 合并 (${targetItems[0].originalName})`,
+          sourceFormat: 'pdf',
+          sourceCategory: 'document',
+          sourcePreviewUrl: targetItems[0].previewUrl,
+          sourceMetadata: {
+            pages: targetItems.reduce((sum, it) => sum + (it.metadata?.pages || 0), 0) || result.metadata?.pages,
+            format: 'PDF',
+          },
+          result,
+          completedAt: Date.now(),
+        };
+        setHistory((prev) => [record, ...prev].slice(0, 100));
+        soundEngine.playComplete();
+        const pagesNote = result.metadata?.pages ? `，共 ${result.metadata.pages} 页` : '';
+        showToast(`已合并 ${targetItems.length} 份 PDF${pagesNote}`, 'success');
+        return record;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'PDF 合并失败', 'error');
+        return null;
+      } finally {
+        setPdfToolboxBusy(null);
+      }
+    },
+    [customOutputDir, items, outputMode, showToast]
+  );
+
+  const combineImagesToPdf = useCallback(
+    async (
+      itemIds: string[],
+      opts?: {
+        pageSize?: PdfImagePageSize;
+        quality?: number;
+        imageEncoding?: PdfImageEncoding;
+        outputName?: string;
+      }
+    ): Promise<HistoryRecord | null> => {
+      const targetItems = itemIds
+        .map((id) => items.find((i) => i.id === id))
+        .filter((i): i is UploadedFileItem => Boolean(i && i.category === 'image'));
+      if (targetItems.length < 1) {
+        showToast('请至少选择 1 张图片以生成多页 PDF', 'error');
+        return null;
+      }
+
+      setPdfToolboxBusy('images-to-pdf');
+      soundEngine.playClick(560);
+      try {
+        const res = await fetch('/api/pdf/images-to-pdf', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            uploadIds: targetItems.map((i) => i.id),
+            pageSize: opts?.pageSize || 'original',
+            quality: opts?.quality ?? 88,
+            imageEncoding: opts?.imageEncoding || 'auto',
+            outputName: opts?.outputName,
+            outputMode,
+            customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || '多图合 PDF 失败');
+        const result: ConversionResult = data.result;
+
+        const record: HistoryRecord = {
+          id: result.jobId,
+          uploadId: targetItems[0].id,
+          originalName: `${targetItems.length} 张图片合成 PDF (${targetItems[0].originalName})`,
+          sourceFormat: targetItems[0].sourceFormat,
+          sourceCategory: 'image',
+          sourcePreviewUrl: targetItems[0].previewUrl,
+          sourceMetadata: targetItems[0].metadata,
+          result,
+          completedAt: Date.now(),
+        };
+        setHistory((prev) => [record, ...prev].slice(0, 100));
+        soundEngine.playComplete();
+        showToast(`已将 ${targetItems.length} 张图片合成为 ${result.metadata?.pages || targetItems.length} 页 PDF`, 'success');
+        return record;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '多图合 PDF 失败', 'error');
+        return null;
+      } finally {
+        setPdfToolboxBusy(null);
+      }
+    },
+    [customOutputDir, items, outputMode, showToast]
+  );
+
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedId) ?? items[0] ?? null,
     [items, selectedId]
@@ -942,6 +1118,7 @@ export function useConverter() {
     setSyncSameCategory,
     history,
     uploading,
+    pdfToolboxBusy,
     toast,
     showToast,
     dismissToast,
@@ -964,6 +1141,7 @@ export function useConverter() {
     updateItemOptions,
     applyRecipe,
     removeItem,
+    moveItem,
     clearQueue,
     clearHistory,
     refreshCapabilities,
@@ -978,5 +1156,7 @@ export function useConverter() {
     saveOrDownloadResult,
     revealOutput,
     downloadBatchZip,
+    mergePdfItems,
+    combineImagesToPdf,
   };
 }

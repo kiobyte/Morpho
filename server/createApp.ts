@@ -6,7 +6,15 @@ import os from 'node:os';
 import path from 'node:path';
 import type http from 'node:http';
 import { nanoid } from 'nanoid';
-import type { ConversionOptions, EngineCapabilities } from '../shared/types.js';
+import type {
+  ConversionOptions,
+  ConversionResult,
+  EngineCapabilities,
+  PdfCompressPreset,
+  PdfImageEncoding,
+  PdfImagePageSize,
+  PdfSplitMode,
+} from '../shared/types.js';
 import {
   CONVERSION_MAP,
   FORMAT_BY_ID,
@@ -63,16 +71,21 @@ async function copyOutputToDestination(
   destDir: string,
   outputName: string
 ): Promise<string> {
-  await fs.mkdir(destDir, { recursive: true });
-  const ext = outputName.toLowerCase().endsWith('.tar.gz')
+  const resolvedRoot = path.resolve(destDir);
+  await fs.mkdir(resolvedRoot, { recursive: true });
+  const safeName = path.basename(outputName.replace(/\0/g, '').trim()) || 'morpho-output';
+  const ext = safeName.toLowerCase().endsWith('.tar.gz')
     ? '.tar.gz'
-    : path.extname(outputName);
-  const stem = outputName.slice(0, outputName.length - ext.length);
+    : path.extname(safeName);
+  const stem = safeName.slice(0, safeName.length - ext.length) || 'morpho-output';
 
-  let candidate = path.join(destDir, outputName);
+  let candidate = path.resolve(resolvedRoot, safeName);
   let counter = 1;
   while (existsSync(candidate)) {
-    candidate = path.join(destDir, `${stem} (${counter++})${ext}`);
+    candidate = path.resolve(resolvedRoot, `${stem} (${counter++})${ext}`);
+  }
+  if (!candidate.startsWith(resolvedRoot + path.sep)) {
+    throw new Error('非法的目标写入路径');
   }
   await fs.copyFile(srcOutputPath, candidate);
   return candidate;
@@ -481,6 +494,51 @@ export async function startMorphoServer(options: {
     req.on('close', () => manager.events.off(jobId, listener));
   });
 
+  async function persistOutputToDisk(
+    result: ConversionResult,
+    primaryUploadId: string,
+    outputMode?: 'source' | 'custom' | 'default',
+    customOutputDir?: string
+  ): Promise<void> {
+    const storedOut = manager.outputs.get(result.jobId);
+    if (!storedOut) return;
+
+    const srcNative = nativeSourcePaths.get(primaryUploadId);
+    let destDir = defaultOutputDir;
+    if (outputMode === 'custom' && customOutputDir) {
+      destDir = customOutputDir;
+    } else if (outputMode === 'source' && srcNative) {
+      destDir = path.dirname(srcNative);
+    }
+    try {
+      const savedPath = await copyOutputToDestination(
+        storedOut.outputPath,
+        destDir,
+        result.outputName
+      );
+      savedDiskPaths.set(result.jobId, savedPath);
+      result.savedPath = savedPath;
+    } catch {
+      // If saving to source dir fails (e.g. read-only), fall back to defaultOutputDir
+      const savedPath = await copyOutputToDestination(
+        storedOut.outputPath,
+        defaultOutputDir,
+        result.outputName
+      ).catch(() => storedOut.outputPath);
+      savedDiskPaths.set(result.jobId, savedPath);
+      result.savedPath = savedPath;
+    }
+  }
+
+  function handleJobError(res: express.Response, err: unknown, fallbackMessage: string): void {
+    if (err instanceof ConversionCancelledError) {
+      res.status(499).json({ error: err.message, cancelled: true });
+      return;
+    }
+    const status = err instanceof ConversionValidationError ? err.statusCode : 500;
+    res.status(status).json({ error: err instanceof Error ? err.message : fallbackMessage });
+  }
+
   // 8. Convert + Automatic Native Desktop Disk Save!
   app.post('/api/convert', async (req, res) => {
     try {
@@ -506,45 +564,10 @@ export async function startMorphoServer(options: {
       }
 
       const result = await manager.runConversion(uploadId, targetFormat, convOpts || {}, jobId);
-      const storedOut = manager.outputs.get(result.jobId);
-
-      // Persist directly to native desktop output folder when requested
-      if (storedOut) {
-        const srcNative = nativeSourcePaths.get(uploadId);
-        let destDir = defaultOutputDir;
-        if (outputMode === 'custom' && customOutputDir) {
-          destDir = customOutputDir;
-        } else if (outputMode === 'source' && srcNative) {
-          destDir = path.dirname(srcNative);
-        }
-        try {
-          const savedPath = await copyOutputToDestination(
-            storedOut.outputPath,
-            destDir,
-            result.outputName
-          );
-          savedDiskPaths.set(result.jobId, savedPath);
-          result.savedPath = savedPath;
-        } catch {
-          // If saving to source dir fails (e.g. read-only), fall back to defaultOutputDir
-          const savedPath = await copyOutputToDestination(
-            storedOut.outputPath,
-            defaultOutputDir,
-            result.outputName
-          ).catch(() => storedOut.outputPath);
-          savedDiskPaths.set(result.jobId, savedPath);
-          result.savedPath = savedPath;
-        }
-      }
-
+      await persistOutputToDisk(result, uploadId, outputMode, customOutputDir);
       res.json({ result });
     } catch (err) {
-      if (err instanceof ConversionCancelledError) {
-        res.status(499).json({ error: err.message, cancelled: true });
-        return;
-      }
-      const status = err instanceof ConversionValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '转换失败' });
+      handleJobError(res, err, '转换失败');
     }
   });
 
@@ -553,6 +576,159 @@ export async function startMorphoServer(options: {
     const { jobId } = req.params;
     const cancelled = manager.cancelJob(jobId);
     res.json({ cancelled, jobId });
+  });
+
+  // 8c. PDF Toolbox — Merge multiple PDFs in order
+  app.post('/api/pdf/merge', async (req, res) => {
+    try {
+      const { uploadIds, outputName, jobId, outputMode, customOutputDir } = req.body as {
+        uploadIds?: string[];
+        outputName?: string;
+        jobId?: string;
+        outputMode?: 'source' | 'custom' | 'default';
+        customOutputDir?: string;
+      };
+      if (!Array.isArray(uploadIds) || uploadIds.length < 2) {
+        res.status(400).json({ error: '合并 PDF 至少需要提供 2 个 PDF 文件的 uploadIds' });
+        return;
+      }
+      if (jobId !== undefined && !/^[a-zA-Z0-9_-]{4,64}$/.test(jobId)) {
+        res.status(400).json({ error: '非法 jobId 参数' });
+        return;
+      }
+      if (customOutputDir && customOutputDir.includes('\0')) {
+        res.status(400).json({ error: '非法输出目录路径' });
+        return;
+      }
+
+      const result = await manager.runPdfMerge(uploadIds, { outputName }, jobId);
+      await persistOutputToDisk(result, uploadIds[0], outputMode, customOutputDir);
+      res.json({ result });
+    } catch (err) {
+      handleJobError(res, err, 'PDF 合并失败');
+    }
+  });
+
+  // 8d. PDF Toolbox — Combine multiple images into a single multi-page PDF
+  app.post('/api/pdf/images-to-pdf', async (req, res) => {
+    try {
+      const {
+        uploadIds,
+        pageSize,
+        margin,
+        quality,
+        imageEncoding,
+        outputName,
+        jobId,
+        outputMode,
+        customOutputDir,
+      } = req.body as {
+        uploadIds?: string[];
+        pageSize?: PdfImagePageSize;
+        margin?: number;
+        quality?: number;
+        imageEncoding?: PdfImageEncoding;
+        outputName?: string;
+        jobId?: string;
+        outputMode?: 'source' | 'custom' | 'default';
+        customOutputDir?: string;
+      };
+      if (!Array.isArray(uploadIds) || uploadIds.length < 1) {
+        res.status(400).json({ error: '请至少提供 1 张图片的 uploadIds' });
+        return;
+      }
+      if (jobId !== undefined && !/^[a-zA-Z0-9_-]{4,64}$/.test(jobId)) {
+        res.status(400).json({ error: '非法 jobId 参数' });
+        return;
+      }
+      if (customOutputDir && customOutputDir.includes('\0')) {
+        res.status(400).json({ error: '非法输出目录路径' });
+        return;
+      }
+
+      const result = await manager.runPdfImagesToPdf(
+        uploadIds,
+        { pageSize, margin, quality, imageEncoding, outputName },
+        jobId
+      );
+      await persistOutputToDisk(result, uploadIds[0], outputMode, customOutputDir);
+      res.json({ result });
+    } catch (err) {
+      handleJobError(res, err, '多图合 PDF 失败');
+    }
+  });
+
+  // 8e. PDF Toolbox — Split / extract pages by range expression (PDF or ZIP)
+  app.post('/api/pdf/split', async (req, res) => {
+    try {
+      const { uploadId, pageRange, splitMode, outputName, jobId, outputMode, customOutputDir } = req.body as {
+        uploadId?: string;
+        pageRange?: string;
+        splitMode?: PdfSplitMode;
+        outputName?: string;
+        jobId?: string;
+        outputMode?: 'source' | 'custom' | 'default';
+        customOutputDir?: string;
+      };
+      if (!uploadId) {
+        res.status(400).json({ error: '缺少 uploadId 参数' });
+        return;
+      }
+      if (jobId !== undefined && !/^[a-zA-Z0-9_-]{4,64}$/.test(jobId)) {
+        res.status(400).json({ error: '非法 jobId 参数' });
+        return;
+      }
+      if (customOutputDir && customOutputDir.includes('\0')) {
+        res.status(400).json({ error: '非法输出目录路径' });
+        return;
+      }
+
+      const result = await manager.runPdfSplit(uploadId, { pageRange, splitMode, outputName }, jobId);
+      await persistOutputToDisk(result, uploadId, outputMode, customOutputDir);
+      res.json({ result });
+    } catch (err) {
+      handleJobError(res, err, 'PDF 拆分失败');
+    }
+  });
+
+  // 8f. PDF Toolbox — Compress PDF via MuPDF resampling + MozJPEG / structural deflate
+  app.post('/api/pdf/compress', async (req, res) => {
+    try {
+      const { uploadId, preset, dpi, quality, grayscale, outputName, jobId, outputMode, customOutputDir } =
+        req.body as {
+          uploadId?: string;
+          preset?: PdfCompressPreset;
+          dpi?: number;
+          quality?: number;
+          grayscale?: boolean;
+          outputName?: string;
+          jobId?: string;
+          outputMode?: 'source' | 'custom' | 'default';
+          customOutputDir?: string;
+        };
+      if (!uploadId) {
+        res.status(400).json({ error: '缺少 uploadId 参数' });
+        return;
+      }
+      if (jobId !== undefined && !/^[a-zA-Z0-9_-]{4,64}$/.test(jobId)) {
+        res.status(400).json({ error: '非法 jobId 参数' });
+        return;
+      }
+      if (customOutputDir && customOutputDir.includes('\0')) {
+        res.status(400).json({ error: '非法输出目录路径' });
+        return;
+      }
+
+      const result = await manager.runPdfCompress(
+        uploadId,
+        { preset, dpi, quality, grayscale, outputName },
+        jobId
+      );
+      await persistOutputToDisk(result, uploadId, outputMode, customOutputDir);
+      res.json({ result });
+    } catch (err) {
+      handleJobError(res, err, 'PDF 压缩失败');
+    }
   });
 
   // 9. Resolve native output path for Electron IPC

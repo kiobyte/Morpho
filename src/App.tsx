@@ -298,6 +298,7 @@ export function App() {
               totalFormats={conv.capabilities?.totalFormats ?? 68}
               isGlobalDragging={isGlobalDragging}
               uploading={conv.uploading}
+              pdfToolboxBusy={conv.pdfToolboxBusy}
               preferredTarget={conv.preferredTargetOverride}
               outputMode={conv.outputMode}
               customOutputDir={conv.customOutputDir}
@@ -308,6 +309,7 @@ export function App() {
               onSelectTarget={(itemId, tgt) => conv.setTargetFormatForItem(itemId, tgt, false)}
               onUpdateOptions={(itemId, patch) => conv.updateItemOptions(itemId, patch)}
               onRemove={conv.removeItem}
+              onMoveItem={conv.moveItem}
               onClearAll={conv.clearQueue}
               onConvertSingle={conv.convertSingleItem}
               onCancelSingle={conv.cancelItem}
@@ -319,6 +321,14 @@ export function App() {
               onSaveOutput={(it) => it.result && conv.saveOrDownloadResult(it.result)}
               onOpenOutputDir={conv.openOutputDirectory}
               onDownloadZip={() => conv.downloadBatchZip()}
+              onMergePdfs={async (ids) => {
+                const rec = await conv.mergePdfItems(ids);
+                if (rec) openInspectorForHistory(rec);
+              }}
+              onCombineImagesToPdf={async (ids, opts) => {
+                const rec = await conv.combineImagesToPdf(ids, opts);
+                if (rec) openInspectorForHistory(rec);
+              }}
               onChangeOutputMode={conv.setOutputMode}
               onPickOutputFolder={conv.pickOutputFolder}
               onClearPreferredTarget={() => conv.setPreferredTargetOverride(null)}

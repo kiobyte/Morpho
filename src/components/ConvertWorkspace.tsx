@@ -3,24 +3,32 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   Archive,
   ArrowClockwise,
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
+  ArrowsIn,
   CaretDown,
   Check,
   CheckCircle,
+  CheckSquare,
   Code,
   DownloadSimple,
   Eye,
   FileAudio,
   FileDoc,
   FileImage,
+  FilePdf,
   FileVideo,
+  Files,
   FolderOpen,
   Package,
   Play,
   Plus,
+  Scissors,
   ShieldCheck,
   SlidersHorizontal,
   Sparkle,
+  Square,
   StopCircle,
   Trash,
   UploadSimple,
@@ -32,6 +40,8 @@ import type {
   FormatCategory,
   FormatDefinition,
   HardwareEncoderInfo,
+  PdfImageEncoding,
+  PdfImagePageSize,
   UploadedFileItem,
 } from '../../shared/types';
 import type { OutputMode } from '../hooks/useConverter';
@@ -49,6 +59,7 @@ interface ConvertWorkspaceProps {
   totalFormats: number;
   isGlobalDragging: boolean;
   uploading: boolean;
+  pdfToolboxBusy?: 'merge' | 'images-to-pdf' | null;
   preferredTarget: string | null;
   outputMode: OutputMode;
   customOutputDir: string;
@@ -59,6 +70,7 @@ interface ConvertWorkspaceProps {
   onSelectTarget: (itemId: string, targetFormat: string) => void;
   onUpdateOptions: (itemId: string, patch: Partial<ConversionOptions>) => void;
   onRemove: (id: string) => void;
+  onMoveItem?: (id: string, direction: 'up' | 'down') => void;
   onClearAll: () => void;
   onConvertSingle: (item: UploadedFileItem) => void;
   onCancelSingle: (itemId: string) => void;
@@ -70,6 +82,11 @@ interface ConvertWorkspaceProps {
   onSaveOutput: (item: UploadedFileItem) => void;
   onOpenOutputDir: () => void;
   onDownloadZip: () => void;
+  onMergePdfs?: (itemIds: string[]) => void;
+  onCombineImagesToPdf?: (
+    itemIds: string[],
+    opts: { pageSize: PdfImagePageSize; quality: number; imageEncoding: PdfImageEncoding }
+  ) => void;
   onChangeOutputMode: (mode: OutputMode) => void;
   onPickOutputFolder: () => void;
   onClearPreferredTarget: () => void;
@@ -186,6 +203,7 @@ export function ConvertWorkspace({
   totalFormats,
   isGlobalDragging,
   uploading,
+  pdfToolboxBusy = null,
   preferredTarget,
   outputMode,
   customOutputDir,
@@ -196,6 +214,7 @@ export function ConvertWorkspace({
   onSelectTarget,
   onUpdateOptions,
   onRemove,
+  onMoveItem,
   onClearAll,
   onConvertSingle,
   onCancelSingle,
@@ -207,6 +226,8 @@ export function ConvertWorkspace({
   onSaveOutput,
   onOpenOutputDir,
   onDownloadZip,
+  onMergePdfs,
+  onCombineImagesToPdf,
   onChangeOutputMode,
   onPickOutputFolder,
   onClearPreferredTarget,
@@ -218,6 +239,10 @@ export function ConvertWorkspace({
   const fallbackInputRef = useRef<HTMLInputElement>(null);
   const [localDrag, setLocalDrag] = useState(false);
   const [saveMenuOpen, setSaveMenuOpen] = useState(false);
+  const [imgPdfMenuOpen, setImgPdfMenuOpen] = useState(false);
+  const [imgPdfPageSize, setImgPdfPageSize] = useState<PdfImagePageSize>('A4');
+  const [imgPdfPreset, setImgPdfPreset] = useState<'high' | 'compact' | 'lossless'>('high');
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [advancedOpenId, setAdvancedOpenId] = useState<string | null>(null);
   const [expandedCardId, setExpandedCardId] = useState<string | null>(null);
 
@@ -232,6 +257,39 @@ export function ConvertWorkspace({
   const pendingCount = items.filter((i) => i.status === 'idle' || i.status === 'error' || i.paramsDirty).length;
   const convertingCount = items.filter((i) => i.status === 'converting' || i.status === 'queued').length;
   const doneCount = items.filter((i) => i.status === 'done' && !i.paramsDirty).length;
+
+  const pdfItems = items.filter((i) => i.sourceFormat === 'pdf');
+  const imageItems = items.filter((i) => i.category === 'image');
+  const hasBatchPdfMerge = pdfItems.length >= 2;
+  const hasBatchImagePdf = imageItems.length >= 2;
+  const checkedPdfItems = pdfItems.filter((i) => checkedIds.has(i.id));
+  const checkedImageItems = imageItems.filter((i) => checkedIds.has(i.id));
+  const mergeCandidatePdfs = checkedPdfItems.length > 0 ? checkedPdfItems : pdfItems;
+  const combineCandidateImages = checkedImageItems.length > 0 ? checkedImageItems : imageItems;
+
+  const toggleChecked = (id: string) => {
+    soundEngine.playClick(560);
+    setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // Prune stale checked IDs when queue items change
+  useEffect(() => {
+    const valid = new Set(items.map((i) => i.id));
+    setCheckedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (valid.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [items]);
 
   // Keep newly selected / newly added pending file expanded; auto-collapse pickers when entire batch finishes!
   useEffect(() => {
@@ -257,6 +315,9 @@ export function ConvertWorkspace({
         : defaultOutputDir.split(/[\\/]/).pop() || 'Morpho Output';
 
   const getSelfFormatLabel = (fmt: FormatDefinition): string => {
+    if (fmt.id === 'pdf') {
+      return lang === 'zh' ? '压缩 / 拆分' : 'Compress / Split';
+    }
     if (['wav', 'flac', 'aiff'].includes(fmt.id)) {
       return lang === 'zh' ? '重采样 / 调谐' : 'Resample / Tune';
     }
@@ -608,7 +669,7 @@ export function ConvertWorkspace({
           {/* Spacious File Cards */}
           <div className="space-y-3.5">
             <AnimatePresence initial={false}>
-              {items.map((item) => {
+              {items.map((item, idx) => {
                 const isExpanded = item.id === expandedCardId;
                 const validTargetIds = conversionMap[item.sourceFormat] || [];
                 const targetGroups = groupValidTargets(
@@ -631,6 +692,20 @@ export function ConvertWorkspace({
                 const isAdvancedOpen = advancedOpenId === item.id;
                 const srcDef = formatById[item.sourceFormat];
                 const tgtDef = formatById[item.targetFormat];
+                const isSelectableForPdfToolbox =
+                  (hasBatchPdfMerge && item.sourceFormat === 'pdf') ||
+                  (hasBatchImagePdf && item.category === 'image');
+                const isChecked = checkedIds.has(item.id);
+                const targetPillLabel =
+                  item.sourceFormat === 'pdf' && item.targetFormat === 'pdf'
+                    ? item.options.pdfOperation === 'split'
+                      ? lang === 'zh'
+                        ? 'PDF 拆分'
+                        : 'PDF Split'
+                      : lang === 'zh'
+                        ? 'PDF 压缩'
+                        : 'PDF Compress'
+                    : tgtDef?.label || item.targetFormat.toUpperCase();
 
                 const toggleExpand = () => {
                   soundEngine.playClick(520);
@@ -646,7 +721,11 @@ export function ConvertWorkspace({
                     exit={{ opacity: 0, height: 0, marginTop: 0, marginBottom: 0 }}
                     transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
                     className={`desk-card overflow-hidden rounded-2xl transition-colors duration-200 ${
-                      isExpanded ? 'border-[var(--border-strong)]' : ''
+                      isChecked
+                        ? 'border-[var(--accent-border)]'
+                        : isExpanded
+                          ? 'border-[var(--border-strong)]'
+                          : ''
                     }`}
                   >
                     {/* File Card Header Row (wraps gracefully on narrow/980px viewports so filename never collapses) */}
@@ -654,8 +733,52 @@ export function ConvertWorkspace({
                       onClick={toggleExpand}
                       className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 px-5 py-4 cursor-pointer hover:bg-[var(--bg-panel)]/65 transition-colors"
                     >
-                      {/* Left: Icon / Thumb + Filename + Clean Single-Line Metadata */}
-                      <div className="flex min-w-[240px] flex-1 items-center gap-4">
+                      {/* Left: Optional Batch Checkbox/Order + Icon / Thumb + Filename + Clean Single-Line Metadata */}
+                      <div className="flex min-w-[240px] flex-1 items-center gap-3.5">
+                        {isSelectableForPdfToolbox && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="flex shrink-0 items-center gap-1"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => toggleChecked(item.id)}
+                              aria-label={lang === 'zh' ? '勾选用于 PDF 合并' : 'Select for PDF toolbox'}
+                              title={lang === 'zh' ? '勾选此文件用于批量 PDF 合并 / 多图合 PDF' : 'Select for batch PDF merge'}
+                              className="flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-3)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)] cursor-pointer"
+                            >
+                              {isChecked ? (
+                                <CheckSquare size={18} weight="fill" className="text-[var(--accent)]" />
+                              ) : (
+                                <Square size={18} />
+                              )}
+                            </button>
+                            {onMoveItem && items.length >= 2 && (
+                              <div className="flex flex-col">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => onMoveItem(item.id, 'up')}
+                                  aria-label={lang === 'zh' ? '上移顺序' : 'Move up'}
+                                  title={lang === 'zh' ? '上移合并顺序' : 'Move up in merge order'}
+                                  className="flex h-4 w-5 items-center justify-center rounded text-[var(--ink-3)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)] disabled:opacity-25 cursor-pointer"
+                                >
+                                  <ArrowUp size={11} />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === items.length - 1}
+                                  onClick={() => onMoveItem(item.id, 'down')}
+                                  aria-label={lang === 'zh' ? '下移顺序' : 'Move down'}
+                                  title={lang === 'zh' ? '下移合并顺序' : 'Move down in merge order'}
+                                  className="flex h-4 w-5 items-center justify-center rounded text-[var(--ink-3)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)] disabled:opacity-25 cursor-pointer"
+                                >
+                                  <ArrowDown size={11} />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        )}
                         <div className="relative h-12 w-12 shrink-0">
                           <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-2)]">
                             {isPreviewableImage && item.previewUrl ? (
@@ -770,7 +893,7 @@ export function ConvertWorkspace({
                         >
                           <span className="text-[12px] opacity-75">{lang === 'zh' ? '转为' : 'To'}</span>
                           <span className="font-mono-tech font-semibold">
-                            {tgtDef?.label || item.targetFormat.toUpperCase()}
+                            {targetPillLabel}
                           </span>
                           <CaretDown
                             size={13}
@@ -907,27 +1030,68 @@ export function ConvertWorkspace({
                                   </span>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    soundEngine.playClick(540);
-                                    setAdvancedOpenId(isAdvancedOpen ? null : item.id);
-                                  }}
-                                  className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
-                                    isAdvancedOpen
-                                      ? 'bg-[var(--bg-active)] text-[var(--accent)]'
-                                      : 'text-[var(--ink-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]'
-                                  }`}
-                                >
-                                  <SlidersHorizontal size={14} />
-                                  <span>{lang === 'zh' ? '高级参数' : 'Options'}</span>
-                                  <CaretDown
-                                    size={12}
-                                    className={`transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                                      isAdvancedOpen ? 'rotate-180' : ''
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {item.sourceFormat === 'pdf' && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          soundEngine.playClick(580);
+                                          onSelectTarget(item.id, 'pdf');
+                                          onUpdateOptions(item.id, { pdfOperation: 'compress' });
+                                          setAdvancedOpenId(item.id);
+                                        }}
+                                        className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                                          item.targetFormat === 'pdf' && (item.options.pdfOperation ?? 'compress') === 'compress'
+                                            ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                            : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--ink-2)] hover:border-[var(--border-strong)] hover:text-[var(--ink)]'
+                                        }`}
+                                      >
+                                        <ArrowsIn size={13} />
+                                        <span>{lang === 'zh' ? '压缩 PDF' : 'Compress PDF'}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          soundEngine.playClick(580);
+                                          onSelectTarget(item.id, 'pdf');
+                                          onUpdateOptions(item.id, { pdfOperation: 'split' });
+                                          setAdvancedOpenId(item.id);
+                                        }}
+                                        className={`flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-[12px] font-medium transition-colors cursor-pointer ${
+                                          item.targetFormat === 'pdf' && item.options.pdfOperation === 'split'
+                                            ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                            : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--ink-2)] hover:border-[var(--border-strong)] hover:text-[var(--ink)]'
+                                        }`}
+                                      >
+                                        <Scissors size={13} />
+                                        <span>{lang === 'zh' ? '按页拆分' : 'Split Pages'}</span>
+                                      </button>
+                                    </>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      soundEngine.playClick(540);
+                                      setAdvancedOpenId(isAdvancedOpen ? null : item.id);
+                                    }}
+                                    className={`flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
+                                      isAdvancedOpen
+                                        ? 'bg-[var(--bg-active)] text-[var(--accent)]'
+                                        : 'text-[var(--ink-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]'
                                     }`}
-                                  />
-                                </button>
+                                  >
+                                    <SlidersHorizontal size={14} />
+                                    <span>{lang === 'zh' ? '高级参数' : 'Options'}</span>
+                                    <CaretDown
+                                      size={12}
+                                      className={`transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                                        isAdvancedOpen ? 'rotate-180' : ''
+                                      }`}
+                                    />
+                                  </button>
+                                </div>
                               </div>
 
                               {/* Balanced Full-Width 6-Column Target Matrix (Zero orphan rows or dead right gutter!) */}
@@ -951,7 +1115,12 @@ export function ConvertWorkspace({
                                           <button
                                             key={fmt.id}
                                             type="button"
-                                            onClick={() => onSelectTarget(item.id, fmt.id)}
+                                            onClick={() => {
+                                              onSelectTarget(item.id, fmt.id);
+                                              if (item.sourceFormat === 'pdf' && fmt.id === 'pdf') {
+                                                setAdvancedOpenId(item.id);
+                                              }
+                                            }}
                                             title={lang === 'zh' ? fmt.descriptionZh : fmt.descriptionEn}
                                             className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors duration-150 cursor-pointer ${
                                               selected
@@ -1020,7 +1189,7 @@ export function ConvertWorkspace({
         </div>
       </div>
 
-      {/* Pinned Frosted Bottom Conversion Bar (One Unmistakable Primary Action) */}
+      {/* Pinned Frosted Bottom Conversion Bar (Primary Action + Contextual PDF Toolbox Shortcuts) */}
       <div className="shrink-0 border-t border-[var(--border)] bg-[var(--bg-canvas)]/95 px-8 py-4 backdrop-blur-md">
         <div className="mx-auto flex max-w-[940px] flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 text-[13.5px]">
@@ -1046,7 +1215,197 @@ export function ConvertWorkspace({
             )}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Contextual Batch PDF Merge Entry (appears when 2+ PDFs are in the queue) */}
+            {hasBatchPdfMerge && onMergePdfs && (
+              <button
+                type="button"
+                disabled={mergeCandidatePdfs.length < 2 || pdfToolboxBusy !== null || convertingCount > 0}
+                onClick={() => onMergePdfs(mergeCandidatePdfs.map((i) => i.id))}
+                title={
+                  mergeCandidatePdfs.length < 2
+                    ? lang === 'zh'
+                      ? '请至少勾选 2 份 PDF（或取消全部勾选以合并全部 PDF）'
+                      : 'Check at least 2 PDFs (or uncheck all to merge all PDFs)'
+                    : lang === 'zh'
+                      ? `按队列顺序将 ${mergeCandidatePdfs.length} 份 PDF 合并为单份 PDF`
+                      : `Merge ${mergeCandidatePdfs.length} PDFs in queue order`
+                }
+                className="desk-btn flex h-10.5 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-medium cursor-pointer"
+              >
+                <Files size={16} className="text-[var(--accent)]" />
+                <span>
+                  {pdfToolboxBusy === 'merge'
+                    ? lang === 'zh'
+                      ? '正在合并 PDF...'
+                      : 'Merging PDF...'
+                    : checkedPdfItems.length > 0
+                      ? lang === 'zh'
+                        ? `合并已选 PDF (${mergeCandidatePdfs.length})`
+                        : `Merge Selected PDF (${mergeCandidatePdfs.length})`
+                      : lang === 'zh'
+                        ? `合并 PDF (${mergeCandidatePdfs.length})`
+                        : `Merge PDF (${mergeCandidatePdfs.length})`}
+                </span>
+              </button>
+            )}
+
+            {/* Contextual Multi-Image to Single PDF Entry (appears when 2+ images are in the queue) */}
+            {hasBatchImagePdf && onCombineImagesToPdf && (
+              <div className="relative">
+                <button
+                  type="button"
+                  disabled={combineCandidateImages.length < 2 || pdfToolboxBusy !== null || convertingCount > 0}
+                  onClick={() => {
+                    soundEngine.playClick(540);
+                    setImgPdfMenuOpen((v) => !v);
+                  }}
+                  title={
+                    combineCandidateImages.length < 2
+                      ? lang === 'zh'
+                        ? '请至少勾选 2 张图片（或取消勾选以合并全部图片）'
+                        : 'Check at least 2 images (or uncheck all to combine all)'
+                      : lang === 'zh'
+                        ? `将 ${combineCandidateImages.length} 张图片按队列顺序合成为单份多页 PDF`
+                        : `Combine ${combineCandidateImages.length} images into a single multi-page PDF`
+                  }
+                  className="desk-btn flex h-10.5 items-center gap-1.5 rounded-full px-4 text-[13.5px] font-medium cursor-pointer"
+                >
+                  <FilePdf size={16} className="text-[var(--accent)]" />
+                  <span>
+                    {pdfToolboxBusy === 'images-to-pdf'
+                      ? lang === 'zh'
+                        ? '正在合成 PDF...'
+                        : 'Building PDF...'
+                      : checkedImageItems.length > 0
+                        ? lang === 'zh'
+                          ? `已选图合 PDF (${combineCandidateImages.length})`
+                          : `Selected to PDF (${combineCandidateImages.length})`
+                        : lang === 'zh'
+                          ? `多图合 PDF (${combineCandidateImages.length})`
+                          : `Images to PDF (${combineCandidateImages.length})`}
+                  </span>
+                  <CaretDown
+                    size={12}
+                    className={`text-[var(--ink-3)] transition-transform ${imgPdfMenuOpen ? 'rotate-180' : ''}`}
+                  />
+                </button>
+
+                {imgPdfMenuOpen && (
+                  <>
+                    <div className="fixed inset-0 z-20" onClick={() => setImgPdfMenuOpen(false)} />
+                    <div className="desk-toast absolute right-0 bottom-13 z-30 w-76 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3.5 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[12.5px] font-semibold text-[var(--ink)]">
+                          {lang === 'zh' ? '多图合成单份多页 PDF' : 'Combine Images to PDF'}
+                        </span>
+                        <span className="font-mono-tech text-[11px] text-[var(--ink-3)]">
+                          {combineCandidateImages.length} {lang === 'zh' ? '页' : 'pages'}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="block text-[11px] font-medium text-[var(--ink-2)]">
+                          {lang === 'zh' ? '纸张页面尺寸' : 'Page Size'}
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'A4', zh: 'A4 居中', en: 'A4 Fit' },
+                              { id: 'Letter', zh: 'Letter', en: 'Letter' },
+                              { id: 'original', zh: '适应原图', en: 'Original' },
+                            ] as Array<{ id: PdfImagePageSize; zh: string; en: string }>
+                          ).map((sz) => (
+                            <button
+                              key={sz.id}
+                              type="button"
+                              onClick={() => {
+                                soundEngine.playClick(580);
+                                setImgPdfPageSize(sz.id);
+                              }}
+                              className={`rounded-lg border px-2 py-1.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                                imgPdfPageSize === sz.id
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                  : 'border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-2)] hover:text-[var(--ink)]'
+                              }`}
+                            >
+                              {lang === 'zh' ? sz.zh : sz.en}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="block text-[11px] font-medium text-[var(--ink-2)]">
+                          {lang === 'zh' ? '图像嵌入画质' : 'Image Encoding'}
+                        </span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {(
+                            [
+                              { id: 'high', zh: '高清 JPG', en: 'HD JPG' },
+                              { id: 'compact', zh: '轻量 JPG', en: 'Compact' },
+                              { id: 'lossless', zh: '无损 PNG', en: 'Lossless' },
+                            ] as const
+                          ).map((q) => (
+                            <button
+                              key={q.id}
+                              type="button"
+                              onClick={() => {
+                                soundEngine.playClick(580);
+                                setImgPdfPreset(q.id);
+                              }}
+                              className={`rounded-lg border px-2 py-1.5 text-[11.5px] font-medium transition-colors cursor-pointer ${
+                                imgPdfPreset === q.id
+                                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                                  : 'border-[var(--border)] bg-[var(--bg-surface)] text-[var(--ink-2)] hover:text-[var(--ink)]'
+                              }`}
+                            >
+                              {lang === 'zh' ? q.zh : q.en}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <p className="text-[11px] text-[var(--ink-3)]">
+                        {lang === 'zh'
+                          ? '将按当前列表从上到下的顺序逐页嵌入，可用卡片左侧 ↑↓ 调整顺序。'
+                          : 'Pages follow current queue order. Use ↑/↓ buttons on cards to reorder.'}
+                      </p>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImgPdfMenuOpen(false);
+                          const encodingOpts: {
+                            pageSize: PdfImagePageSize;
+                            quality: number;
+                            imageEncoding: PdfImageEncoding;
+                          } =
+                            imgPdfPreset === 'lossless'
+                              ? { pageSize: imgPdfPageSize, quality: 100, imageEncoding: 'png' }
+                              : imgPdfPreset === 'compact'
+                                ? { pageSize: imgPdfPageSize, quality: 72, imageEncoding: 'jpeg' }
+                                : { pageSize: imgPdfPageSize, quality: 88, imageEncoding: 'jpeg' };
+                          onCombineImagesToPdf(
+                            combineCandidateImages.map((i) => i.id),
+                            encodingOpts
+                          );
+                        }}
+                        className="desk-btn-accent flex h-9.5 w-full items-center justify-center gap-2 rounded-xl text-[13px] font-semibold cursor-pointer"
+                      >
+                        <FilePdf size={15} weight="bold" />
+                        <span>
+                          {lang === 'zh'
+                            ? `立即生成 ${combineCandidateImages.length} 页 PDF`
+                            : `Create ${combineCandidateImages.length}-Page PDF`}
+                        </span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
             {pendingCount > 0 || convertingCount > 0 ? (
               <button
                 type="button"

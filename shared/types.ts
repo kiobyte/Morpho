@@ -67,14 +67,26 @@ export interface ConversionOptions {
   sqlTableName?: string;
   tsInterfaceName?: string;
 
-  // Document options
+  // Document & PDF Toolbox options
   pdfTheme?: 'swiss' | 'classic' | 'mono';
   pageSize?: 'A4' | 'Letter';
   pdfPageMode?: 'stitch' | 'first';
+  pdfOperation?: 'compress' | 'split';
+  pdfPageRange?: string;
+  pdfSplitMode?: 'extract' | 'burst' | 'ranges';
+  pdfCompressPreset?: 'screen' | 'ebook' | 'balanced' | 'print' | 'custom';
+  pdfCompressDpi?: number;
+  pdfCompressQuality?: number;
+  pdfCompressGrayscale?: boolean;
 
   // Archive options
   compressionLevel?: number; // 1-9
 }
+
+export type PdfImagePageSize = 'original' | 'A4' | 'Letter';
+export type PdfImageEncoding = 'auto' | 'jpeg' | 'png';
+export type PdfSplitMode = 'extract' | 'burst' | 'ranges';
+export type PdfCompressPreset = 'screen' | 'ebook' | 'balanced' | 'print' | 'custom';
 
 export interface FormatDetectionInfo {
   method: 'signature' | 'container' | 'media-probe' | 'content' | 'extension';

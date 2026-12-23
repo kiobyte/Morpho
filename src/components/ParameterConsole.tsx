@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Check, LockSimple, LockSimpleOpen } from '@phosphor-icons/react';
-import type { ConversionOptions, HardwareEncoderInfo, UploadedFileItem } from '../../shared/types';
+import type { ConversionOptions, HardwareEncoderInfo, PdfCompressPreset, PdfSplitMode, UploadedFileItem } from '../../shared/types';
+import { parsePdfPageRange } from '../../shared/pdfRange';
 import type { Lang } from '../i18n/strings';
 import { RotaryDial } from './RotaryDial';
 import { soundEngine } from '../utils/soundEngine';
@@ -91,6 +92,7 @@ export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions 
   const isPdfToImageTarget =
     (item.sourceFormat === 'pdf' || item.sourceFormat === 'html') &&
     ['png', 'jpg', 'webp', 'avif', 'tiff', 'bmp'].includes(target);
+  const isPdfToolboxTarget = item.sourceFormat === 'pdf' && target === 'pdf';
   const isVideoFrameTarget =
     item.category === 'video' && ['png', 'jpg', 'bmp', 'tiff', 'avif', 'ico'].includes(target);
   const isVideoTarget =
@@ -98,8 +100,16 @@ export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions 
     item.category === 'video';
   const isAudioTarget = ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'aiff', 'ac3', 'wma', 'mp2', 'amr'].includes(target);
   const isDataTarget = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'sql', 'ts', 'css'].includes(target);
-  const isPdfOrHtmlTarget = ['pdf', 'html'].includes(target) && item.category !== 'image';
+  const isPdfOrHtmlTarget =
+    (target === 'html' || (target === 'pdf' && item.sourceFormat !== 'pdf')) && item.category !== 'image';
   const isArchiveTarget = ['zip', 'targz', 'gz'].includes(target);
+
+  const pdfTotalPages = item.metadata?.pages;
+  const pdfRangePreview = useMemo(() => {
+    if (!isPdfToolboxTarget || (opts.pdfOperation ?? 'compress') !== 'split') return null;
+    if (!pdfTotalPages || pdfTotalPages < 1) return null;
+    return parsePdfPageRange(opts.pdfPageRange, pdfTotalPages);
+  }, [isPdfToolboxTarget, opts.pdfOperation, opts.pdfPageRange, pdfTotalPages]);
 
   const supportsRemux = isVideoTarget && ['mp4', 'mkv', 'mov', 'm4v', 'mpegts', 'flv'].includes(target);
   const supportsVideoCodec = isVideoTarget && ['mp4', 'mkv', 'mov', 'm4v', 'webm'].includes(target);
@@ -816,6 +826,182 @@ export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions 
         </div>
       )}
 
+      {/* SINGLE-PDF TOOLBOX: COMPRESS & PAGE-RANGE SPLIT */}
+      {isPdfToolboxTarget && (
+        <div className="space-y-3.5">
+          <div className="space-y-1.5">
+            <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+              {lang === 'zh' ? 'PDF 工具模式' : 'PDF Toolbox Mode'}
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              <SegChip
+                label={lang === 'zh' ? 'PDF 体积压缩' : 'Compress PDF'}
+                active={(opts.pdfOperation ?? 'compress') === 'compress'}
+                onClick={() => onUpdateOptions({ pdfOperation: 'compress' })}
+              />
+              <SegChip
+                label={lang === 'zh' ? '按页范围拆分' : 'Split / Extract'}
+                active={opts.pdfOperation === 'split'}
+                onClick={() => onUpdateOptions({ pdfOperation: 'split' })}
+              />
+            </div>
+          </div>
+
+          {(opts.pdfOperation ?? 'compress') === 'compress' ? (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                  {lang === 'zh' ? '压缩档位预设' : 'Compression Preset'}
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'screen', zh: '极限瘦身 (96 DPI)', en: 'Compact (96 DPI)', dpi: 96, quality: 55 },
+                      { id: 'balanced', zh: '均衡阅读 (144 DPI)', en: 'Balanced (144 DPI)', dpi: 144, quality: 72 },
+                      { id: 'print', zh: '高清保真 (200 DPI)', en: 'Print (200 DPI)', dpi: 200, quality: 85 },
+                    ] as Array<{ id: PdfCompressPreset; zh: string; en: string; dpi: number; quality: number }>
+                  ).map((p) => (
+                    <SegChip
+                      key={p.id}
+                      label={lang === 'zh' ? p.zh : p.en}
+                      active={(opts.pdfCompressPreset ?? 'balanced') === p.id}
+                      onClick={() =>
+                        onUpdateOptions({
+                          pdfCompressPreset: p.id,
+                          pdfCompressDpi: p.dpi,
+                          pdfCompressQuality: p.quality,
+                        })
+                      }
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <RotaryDial
+                label={lang === 'zh' ? '重采样分辨率 (DPI)' : 'Resample DPI'}
+                value={opts.pdfCompressDpi ?? 144}
+                min={72}
+                max={240}
+                unit=" DPI"
+                detents={[72, 96, 144, 200]}
+                onChange={(v) =>
+                  onUpdateOptions({
+                    pdfCompressPreset: 'custom',
+                    pdfCompressDpi: v,
+                  })
+                }
+              />
+
+              <RotaryDial
+                label={lang === 'zh' ? 'JPEG 图像压缩画质' : 'JPEG Image Quality'}
+                value={opts.pdfCompressQuality ?? 72}
+                min={25}
+                max={95}
+                unit="%"
+                detents={[45, 65, 72, 85]}
+                onChange={(v) =>
+                  onUpdateOptions({
+                    pdfCompressPreset: 'custom',
+                    pdfCompressQuality: v,
+                  })
+                }
+              />
+
+              <ToggleChip
+                label={
+                  lang === 'zh'
+                    ? '转为黑白灰度（扫描文档/合同可进一步减小体积）'
+                    : 'Convert to Grayscale (smaller scanned documents)'
+                }
+                active={Boolean(opts.pdfCompressGrayscale)}
+                onClick={() => onUpdateOptions({ pdfCompressGrayscale: !opts.pdfCompressGrayscale })}
+              />
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11.5px] font-medium text-[var(--ink-2)]">
+                    {lang === 'zh' ? '页码范围（1 起步，留空表示全部页）' : 'Page Range (1-based, blank = all)'}
+                  </span>
+                  {pdfTotalPages && (
+                    <span className="font-mono-tech text-[10.5px] text-[var(--ink-3)]">
+                      {lang === 'zh' ? `共 ${pdfTotalPages} 页` : `${pdfTotalPages} pages`}
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={opts.pdfPageRange ?? ''}
+                  onChange={(e) => onUpdateOptions({ pdfPageRange: e.target.value })}
+                  placeholder={lang === 'zh' ? '例如: 1-3, 5, 8-10 或 odd / even' : 'e.g. 1-3, 5, 8-10 or odd / even'}
+                  className="desk-input font-mono-tech h-8 w-full rounded-md px-2.5 text-[12px]"
+                />
+                {pdfRangePreview && (
+                  pdfRangePreview.ok ? (
+                    <p className="text-[11px] text-[var(--success)]">
+                      {lang === 'zh'
+                        ? `将处理 ${pdfRangePreview.value.pages.length} 页：第 ${pdfRangePreview.value.pages.slice(0, 12).join(', ')}${pdfRangePreview.value.pages.length > 12 ? ' ...' : ''} 页`
+                        : `Selected ${pdfRangePreview.value.pages.length} page(s): ${pdfRangePreview.value.pages.slice(0, 12).join(', ')}${pdfRangePreview.value.pages.length > 12 ? ' ...' : ''}`}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-[var(--danger)]">{pdfRangePreview.error}</p>
+                  )
+                )}
+              </div>
+
+              {pdfTotalPages && pdfTotalPages >= 2 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    { label: lang === 'zh' ? '第 1 页' : 'Page 1', range: '1' },
+                    {
+                      label: lang === 'zh' ? '前半部分' : 'First Half',
+                      range: `1-${Math.ceil(pdfTotalPages / 2)}`,
+                    },
+                    {
+                      label: lang === 'zh' ? '后半部分' : 'Second Half',
+                      range: `${Math.ceil(pdfTotalPages / 2) + 1}-${pdfTotalPages}`,
+                    },
+                    { label: lang === 'zh' ? '奇数页' : 'Odd', range: 'odd' },
+                    { label: lang === 'zh' ? '偶数页' : 'Even', range: 'even' },
+                    { label: lang === 'zh' ? '全部页面' : 'All', range: '' },
+                  ].map((q) => (
+                    <SegChip
+                      key={q.label}
+                      label={q.label}
+                      active={(opts.pdfPageRange ?? '').trim() === q.range}
+                      onClick={() => onUpdateOptions({ pdfPageRange: q.range })}
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                  {lang === 'zh' ? '拆分导出方式' : 'Split Output Mode'}
+                </span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'extract', zh: '提取为单份 PDF', en: 'Single PDF' },
+                      { id: 'burst', zh: '逐页独立 PDF (ZIP)', en: 'Per-Page ZIP' },
+                      { id: 'ranges', zh: '按分段独立 (ZIP)', en: 'Per-Range ZIP' },
+                    ] as Array<{ id: PdfSplitMode; zh: string; en: string }>
+                  ).map((m) => (
+                    <SegChip
+                      key={m.id}
+                      label={lang === 'zh' ? m.zh : m.en}
+                      active={(opts.pdfSplitMode ?? 'extract') === m.id}
+                      onClick={() => onUpdateOptions({ pdfSplitMode: m.id })}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* DOCUMENT THEME & PAGE SIZE */}
       {isPdfOrHtmlTarget && (
         <div className="space-y-3">
@@ -872,7 +1058,7 @@ export function ParameterConsole({ item, hwEncoders = [], lang, onUpdateOptions 
         />
       )}
 
-      {!isImageTarget && !isPdfToImageTarget && !isVideoFrameTarget && !isVideoTarget && !isAudioTarget && !isDataTarget && !isPdfOrHtmlTarget && !isArchiveTarget && (
+      {!isImageTarget && !isPdfToImageTarget && !isPdfToolboxTarget && !isVideoFrameTarget && !isVideoTarget && !isAudioTarget && !isDataTarget && !isPdfOrHtmlTarget && !isArchiveTarget && (
         <p className="text-[11.5px] text-[var(--ink-3)]">
           {lang === 'zh' ? '已启用最佳无损默认参数，无需额外配置。' : 'Optimal defaults active.'}
         </p>
