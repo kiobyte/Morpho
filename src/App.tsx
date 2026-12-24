@@ -167,6 +167,14 @@ export function App() {
       setIsGlobalDragging(false);
       if (e.dataTransfer?.files?.length) {
         e.preventDefault();
+        if (activeSectionRef.current === 'pipeline') {
+          window.dispatchEvent(
+            new CustomEvent('morpho:pipeline-drop-files', {
+              detail: Array.from(e.dataTransfer.files),
+            })
+          );
+          return;
+        }
         setActiveSection('convert');
         convRef.current.uploadFiles(e.dataTransfer.files);
       }

@@ -130,9 +130,12 @@ export function PipelineStudioView({
     void loadPipelines();
   }, [loadPipelines]);
 
-  // Auto-sync files from Convert queue if pipeline inputs are currently empty
+  const hasAutoSyncedRef = useRef(false);
+
+  // Auto-sync files from Convert queue at most once on initial mount (so Clear button actually clears!)
   useEffect(() => {
-    if (inputs.length === 0 && queueItems.length > 0) {
+    if (!hasAutoSyncedRef.current && inputs.length === 0 && queueItems.length > 0) {
+      hasAutoSyncedRef.current = true;
       setInputs(
         queueItems.map((it) => ({
           id: it.id,
@@ -213,24 +216,39 @@ export function PipelineStudioView({
     });
   };
 
-  const handleUploadFiles = async (fileList: FileList | File[]) => {
-    const arr = Array.from(fileList);
-    if (arr.length === 0) return;
-    setUploading(true);
-    try {
-      const form = new FormData();
-      for (const f of arr) form.append('files', f);
-      const res = await fetch('/api/upload', { method: 'POST', body: form });
-      const data = (await res.json()) as { files?: PipelineInputFile[]; error?: string };
-      if (!res.ok || !data.files) throw new Error(data.error || '上传失败');
-      setInputs((prev) => [...prev, ...data.files!]);
-      soundEngine.playClick(620);
-    } catch (err) {
-      onToast?.(err instanceof Error ? err.message : '载入文件失败', 'error');
-    } finally {
-      setUploading(false);
-    }
-  };
+  const handleUploadFiles = useCallback(
+    async (fileList: FileList | File[]) => {
+      const arr = Array.from(fileList);
+      if (arr.length === 0) return;
+      setUploading(true);
+      try {
+        const form = new FormData();
+        for (const f of arr) form.append('files', f);
+        const res = await fetch('/api/upload', { method: 'POST', body: form });
+        const data = (await res.json()) as { files?: PipelineInputFile[]; error?: string };
+        if (!res.ok || !data.files) throw new Error(data.error || '上传失败');
+        setInputs((prev) => [...prev, ...data.files!]);
+        soundEngine.playClick(620);
+      } catch (err) {
+        onToast?.(err instanceof Error ? err.message : '载入文件失败', 'error');
+      } finally {
+        setUploading(false);
+      }
+    },
+    [onToast]
+  );
+
+  // Accept files dropped anywhere on the window while Pipeline Studio is active
+  useEffect(() => {
+    const onPipelineDrop = (e: Event) => {
+      const files = (e as CustomEvent<File[]>).detail;
+      if (Array.isArray(files) && files.length > 0) {
+        void handleUploadFiles(files);
+      }
+    };
+    window.addEventListener('morpho:pipeline-drop-files', onPipelineDrop);
+    return () => window.removeEventListener('morpho:pipeline-drop-files', onPipelineDrop);
+  }, [handleUploadFiles]);
 
   const handleLoadDemoImages = async () => {
     setUploading(true);
