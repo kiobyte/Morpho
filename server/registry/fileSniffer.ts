@@ -394,7 +394,26 @@ export async function sniffFileFormat(
     return finalize('tar', 'signature', 'TAR 归档头 (offset 257 ustar)', 'POSIX TAR header', originalName);
   }
 
-  // ZIP / OOXML Container: PK\x03\x04 -> Inspect inner entries for DOCX vs XLSX vs ZIP!
+  // Legacy OLE2 Compound Document (.doc): D0 CF 11 E0 A1 B1 1A E1
+  if (
+    head.length >= 8 &&
+    head[0] === 0xd0 &&
+    head[1] === 0xcf &&
+    head[2] === 0x11 &&
+    head[3] === 0xe0 &&
+    head[4] === 0xa1 &&
+    head[5] === 0xb1 &&
+    head[6] === 0x1a &&
+    head[7] === 0xe1
+  ) {
+    const rawExt = getRawExtension(originalName);
+    if (rawExt === 'xls') {
+      return finalize('xlsx', 'signature', 'Excel 97-2003 表格容器 (OLE2)', 'Legacy Excel OLE2 container', originalName);
+    }
+    return finalize('doc', 'signature', 'Word 97-2003 文档容器 (OLE2 DOC)', 'Legacy Word OLE2 container', originalName);
+  }
+
+  // ZIP / OOXML / ODF Container: PK\x03\x04 -> Inspect inner entries for DOCX / XLSX / PPTX / ODT vs ZIP!
   if (
     head.length >= 4 &&
     head[0] === 0x50 &&
@@ -415,6 +434,18 @@ export async function sniffFileFormat(
         if (names.some((n) => n === 'xl/workbook.xml')) {
           return finalize('xlsx', 'container', 'Excel XLSX 表格容器 (xl/workbook.xml)', 'OOXML Excel container', originalName);
         }
+        if (names.some((n) => n === 'ppt/presentation.xml')) {
+          return finalize('pptx', 'container', 'PowerPoint PPTX 演示容器 (ppt/presentation.xml)', 'OOXML PowerPoint container', originalName);
+        }
+        if (names.includes('mimetype') && names.includes('content.xml')) {
+          const mimeEntry = await zip.files['mimetype'].async('string').catch(() => '');
+          if (mimeEntry.includes('opendocument.text')) {
+            return finalize('odt', 'container', 'OpenDocument ODT 文档容器', 'ODF OpenDocument Text container', originalName);
+          }
+          if (mimeEntry.includes('opendocument.spreadsheet')) {
+            return finalize('xlsx', 'container', 'OpenDocument ODS 表格容器', 'ODF OpenDocument Spreadsheet', originalName);
+          }
+        }
       }
     } catch {
       // Fall through to generic ZIP
@@ -425,6 +456,9 @@ export async function sniffFileFormat(
   // ==================== STAGE 2: UTF-8 TEXT & STRUCTURAL AST ====================
   if (isLikelyTextBuffer(head)) {
     const textSample = head.toString('utf-8').replace(/^\uFEFF/, '');
+    if (/^\{\\rtf\d*/i.test(textSample.trimStart())) {
+      return finalize('rtf', 'signature', 'RTF 富文本文档头 ({\\rtf)', 'RTF document header', originalName);
+    }
     const extGuess = detectFormatFromFilename(originalName, mimeType);
     const contentGuess = detectFormatFromTextContent(textSample);
 

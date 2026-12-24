@@ -239,6 +239,9 @@ export interface EngineCapabilities {
   ocrAvailable?: boolean;
   ocrEngine?: 'windows-ocr' | 'tesseract' | 'none';
   ocrLanguages?: string[];
+  libreOfficeAvailable?: boolean;
+  libreOfficeVersion?: string;
+  libreOfficePath?: string;
   hwEncoders?: HardwareEncoderInfo[];
   chromePdfAvailable: boolean;
   totalFormats: number;
@@ -306,4 +309,113 @@ export interface QuickOverlayPayload {
   holdMode: QuickHoldMode;
   anchorLocal: { x: number; y: number };
   windowSize: { width: number; height: number };
+}
+
+// ==================== v2.0 Watch Folder Automation ====================
+
+export type WatchFilterMode = 'all' | 'category' | 'extensions';
+
+export interface WatchRule {
+  id: string;
+  name: string;
+  watchDir: string;
+  outputDir?: string; // Omit => subfolder "_morpho_out" or next to source (never triggers loop)
+  enabled: boolean;
+  includeSubdirs: boolean;
+  filterMode: WatchFilterMode;
+  categories?: FormatCategory[];
+  extensions?: string[];
+  presetId?: string;
+  targetFormat: string;
+  options: Partial<ConversionOptions>;
+  namingTemplate?: string;
+  processedCount: number;
+  lastTriggeredAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface WatchActivityEvent {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  sourcePath: string;
+  fileName: string;
+  outputName?: string;
+  savedPath?: string;
+  status: 'detected' | 'converting' | 'done' | 'error' | 'skipped';
+  error?: string;
+  durationMs?: number;
+  sizeDeltaPercent?: number;
+  timestamp: number;
+}
+
+// ==================== v2.0 Visual Multi-Step Pipeline ====================
+
+export type PipelineStepType =
+  | 'image-transform'
+  | 'image-convert'
+  | 'images-to-pdf'
+  | 'pdf-merge'
+  | 'pdf-split'
+  | 'pdf-compress'
+  | 'ocr-extract'
+  | 'media-transcode'
+  | 'data-convert'
+  | 'archive-pack';
+
+export interface PipelineStep {
+  id: string;
+  type: PipelineStepType;
+  label?: string;
+  enabled?: boolean;
+  targetFormat?: string;
+  options?: Partial<ConversionOptions>;
+  // Toolbox-specific params
+  pdfPageSize?: PdfImagePageSize;
+  pdfImageEncoding?: PdfImageEncoding;
+  pdfImageQuality?: number;
+  archiveFormat?: 'zip' | 'targz' | '7z';
+  archiveName?: string;
+}
+
+export interface PipelineDefinition {
+  id: string;
+  name: string;
+  description?: string;
+  steps: PipelineStep[];
+  namingTemplate?: string;
+  builtin?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PipelineStepEvent {
+  runId: string;
+  stepIndex: number;
+  totalSteps: number;
+  stepId: string;
+  stepType: PipelineStepType;
+  stepLabel: string;
+  status: 'running' | 'done' | 'error';
+  inputCount: number;
+  outputCount?: number;
+  durationMs?: number;
+  message: string;
+  error?: string;
+}
+
+export interface PipelineRunResult {
+  runId: string;
+  pipelineName: string;
+  totalDurationMs: number;
+  stepSummaries: Array<{
+    stepId: string;
+    stepType: PipelineStepType;
+    stepLabel: string;
+    inputCount: number;
+    outputCount: number;
+    durationMs: number;
+  }>;
+  outputs: ConversionResult[];
 }

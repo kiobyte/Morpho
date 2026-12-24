@@ -723,6 +723,54 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     recommended: true,
   },
   {
+    id: 'pptx',
+    label: 'PPTX',
+    ext: 'pptx',
+    category: 'document',
+    mimeTypes: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
+    descriptionZh: 'PowerPoint 演示文稿，通过本机 LibreOffice 导出高保真 PDF 与长图',
+    descriptionEn: 'PowerPoint deck via local LibreOffice bridge',
+    canInput: true,
+    canOutput: false,
+    engine: 'LibreOffice Bridge',
+  },
+  {
+    id: 'doc',
+    label: 'DOC',
+    ext: 'doc',
+    category: 'document',
+    mimeTypes: ['application/msword'],
+    descriptionZh: '经典 Word 97-2003 文档，通过本机 LibreOffice 转为 PDF / DOCX / Markdown',
+    descriptionEn: 'Legacy Microsoft Word document via LibreOffice bridge',
+    canInput: true,
+    canOutput: false,
+    engine: 'LibreOffice Bridge',
+  },
+  {
+    id: 'odt',
+    label: 'ODT',
+    ext: 'odt',
+    category: 'document',
+    mimeTypes: ['application/vnd.oasis.opendocument.text'],
+    descriptionZh: 'OpenDocument 开放标准文档，支持转为 PDF / DOCX / Markdown',
+    descriptionEn: 'OpenDocument Text file via LibreOffice bridge',
+    canInput: true,
+    canOutput: false,
+    engine: 'LibreOffice Bridge',
+  },
+  {
+    id: 'rtf',
+    label: 'RTF',
+    ext: 'rtf',
+    category: 'document',
+    mimeTypes: ['application/rtf', 'text/rtf'],
+    descriptionZh: '富文本交换文档，内置纯本地原生解析器（无 LibreOffice 也可直接转换）',
+    descriptionEn: 'Rich Text Format with native zero-dependency parser',
+    canInput: true,
+    canOutput: false,
+    engine: 'Morpho Native RTF / LibreOffice',
+  },
+  {
     id: 'txt',
     label: 'TXT',
     ext: 'txt',
@@ -987,6 +1035,10 @@ export function buildConversionMap(): Record<string, string[]> {
   // 5. Documents -> Strictly Document + Rendered Page Images (PDF/HTML) + Structured Text JSON (+ PDF self-route for Compress/Split)
   map['pdf'] = ['docx', 'md', 'html', 'txt', 'json', 'png', 'jpg', 'webp', 'avif', 'tiff', 'bmp', 'pdf'];
   map['docx'] = ['pdf', 'md', 'html', 'txt', 'json'];
+  map['pptx'] = ['pdf', 'png', 'jpg', 'webp', 'txt', 'md'];
+  map['doc'] = ['pdf', 'docx', 'md', 'html', 'txt'];
+  map['odt'] = ['pdf', 'docx', 'md', 'html', 'txt'];
+  map['rtf'] = ['txt', 'md', 'html', 'pdf', 'docx'];
   map['md'] = ['pdf', 'docx', 'html', 'txt', 'json'];
   map['html'] = ['pdf', 'docx', 'md', 'txt', 'png', 'jpg', 'webp'];
   map['txt'] = ['pdf', 'docx', 'md', 'html', 'json'];
@@ -1363,6 +1415,10 @@ export function getDefaultTargetForSource(sourceFormat: string): string {
     md: 'pdf',
     html: 'pdf',
     docx: 'pdf',
+    pptx: 'pdf',
+    doc: 'pdf',
+    odt: 'pdf',
+    rtf: 'pdf',
     pdf: 'docx',
     txt: 'pdf',
     srt: 'vtt',
@@ -1372,6 +1428,8 @@ export function getDefaultTargetForSource(sourceFormat: string): string {
     tar: 'zip',
     targz: 'zip',
     gz: 'zip',
+    '7z': 'zip',
+    rar: 'zip',
     base64: 'txt',
     hex: 'txt',
     css: 'css',
@@ -1417,6 +1475,10 @@ export function getCommonTargetsForSources(
   const SPECIFIC_PRIORITY: Record<string, string[]> = {
     pdf: ['docx', 'png', 'jpg', 'md', 'html', 'txt', 'webp', 'json'],
     docx: ['pdf', 'md', 'html', 'txt', 'json'],
+    pptx: ['pdf', 'png', 'jpg', 'webp', 'md', 'txt'],
+    doc: ['pdf', 'docx', 'md', 'html', 'txt'],
+    odt: ['pdf', 'docx', 'md', 'html', 'txt'],
+    rtf: ['pdf', 'docx', 'md', 'html', 'txt'],
     md: ['pdf', 'docx', 'html', 'txt', 'json'],
     html: ['pdf', 'docx', 'md', 'png', 'jpg', 'txt', 'webp'],
     txt: ['pdf', 'docx', 'md', 'html', 'json'],

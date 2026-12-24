@@ -48,10 +48,18 @@ import {
   resetSevenZipCache,
 } from './engines/sevenZipLocator.js';
 import { detectOcrCapabilities } from './engines/ocrEngine.js';
+import { detectLibreOffice } from './engines/officeLocator.js';
 import { findHeadlessBrowser } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
 import { buildBatchZip } from './engines/archiveEngine.js';
 import { PresetStore, PresetValidationError, type CreatePresetInput } from './engines/presetStore.js';
+import {
+  WatchFolderManager,
+  WatchRuleValidationError,
+  type CreateWatchRuleInput,
+} from './engines/watchFolderEngine.js';
+import { PipelineEngine, PipelineValidationError } from './engines/pipelineEngine.js';
+import type { PipelineStep, PipelineStepEvent, WatchActivityEvent } from '../shared/types.js';
 
 export interface MorphoServerHandle {
   app: express.Express;
@@ -61,6 +69,8 @@ export interface MorphoServerHandle {
   authToken?: string;
   manager: ConversionManager;
   presetStore: PresetStore;
+  watchManager: WatchFolderManager;
+  pipelineEngine: PipelineEngine;
   defaultOutputDir: string;
   close: () => Promise<void>;
 }
@@ -197,6 +207,9 @@ export async function startMorphoServer(options: {
   const presetStore = new PresetStore(resolvedUserDataDir);
   const manager = new ConversionManager(projectRoot);
   await manager.init();
+  const watchManager = new WatchFolderManager(resolvedUserDataDir, manager, presetStore);
+  await watchManager.init();
+  const pipelineEngine = new PipelineEngine(resolvedUserDataDir, manager);
 
   // Track original native source paths for desktop files so we can save right next to them!
   const nativeSourcePaths = new Map<string, string>();
@@ -237,12 +250,13 @@ export async function startMorphoServer(options: {
     };
   }
 
-  // 1. Capabilities (FFmpeg + GPU, 7-Zip, Native/Offline OCR, Headless PDF)
+  // 1. Capabilities (FFmpeg + GPU, 7-Zip, Native/Offline OCR, LibreOffice Bridge, Headless PDF)
   app.get('/api/capabilities', async (_req, res) => {
-    const [ff, sz, ocr] = await Promise.all([
+    const [ff, sz, ocr, lo] = await Promise.all([
       detectFfmpeg(),
       detectSevenZip(),
       detectOcrCapabilities(),
+      detectLibreOffice(),
     ]);
     const hwEncoders = ff.available ? await detectHardwareEncoders() : [];
     const chromePdf = Boolean(findHeadlessBrowser());
@@ -260,6 +274,9 @@ export async function startMorphoServer(options: {
       ocrAvailable: ocr.available,
       ocrEngine: ocr.engine,
       ocrLanguages: ocr.languages,
+      libreOfficeAvailable: lo.available,
+      libreOfficeVersion: lo.version,
+      libreOfficePath: lo.command,
       hwEncoders,
       chromePdfAvailable: chromePdf,
       totalFormats: FORMAT_REGISTRY.length,
@@ -969,6 +986,221 @@ export async function startMorphoServer(options: {
     }
   });
 
+  // 13. Watch Folder Automation REST + SSE API
+  app.get('/api/watch/rules', async (_req, res) => {
+    try {
+      const data = await watchManager.list();
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取监控规则失败' });
+    }
+  });
+
+  app.post('/api/watch/rules', async (req, res) => {
+    try {
+      const rule = await watchManager.create(req.body as CreateWatchRuleInput);
+      res.status(201).json({ rule });
+    } catch (err) {
+      const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '创建监控规则失败' });
+    }
+  });
+
+  app.put('/api/watch/rules/:id', async (req, res) => {
+    try {
+      const rule = await watchManager.update(req.params.id, req.body as Partial<CreateWatchRuleInput>);
+      res.json({ rule });
+    } catch (err) {
+      const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '更新监控规则失败' });
+    }
+  });
+
+  app.delete('/api/watch/rules/:id', async (req, res) => {
+    try {
+      const deleted = await watchManager.delete(req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: '监控规则不存在' });
+        return;
+      }
+      res.json({ deleted: true, id: req.params.id });
+    } catch (err) {
+      const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '删除监控规则失败' });
+    }
+  });
+
+  app.post('/api/watch/rules/:id/scan', async (req, res) => {
+    try {
+      const events = await watchManager.scanRuleNow(req.params.id);
+      res.json({ events });
+    } catch (err) {
+      const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '手动扫描监控目录失败' });
+    }
+  });
+
+  app.get('/api/watch/events', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const listener = (ev: WatchActivityEvent) => {
+      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    };
+    watchManager.events.on('activity', listener);
+
+    const heartbeat = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 20_000);
+    heartbeat.unref?.();
+
+    req.on('close', () => {
+      clearInterval(heartbeat);
+      watchManager.events.off('activity', listener);
+    });
+  });
+
+  // 14. Visual Multi-Step Pipeline REST + SSE API
+  app.get('/api/pipelines', async (_req, res) => {
+    try {
+      const data = await pipelineEngine.list();
+      res.json(data);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : '读取流水线失败' });
+    }
+  });
+
+  app.post('/api/pipelines', async (req, res) => {
+    try {
+      const body = req.body as {
+        name?: string;
+        description?: string;
+        steps?: PipelineStep[];
+        namingTemplate?: string;
+      };
+      const pipeline = await pipelineEngine.create({
+        name: body.name || '',
+        description: body.description,
+        steps: body.steps || [],
+        namingTemplate: body.namingTemplate,
+      });
+      res.status(201).json({ pipeline });
+    } catch (err) {
+      const status = err instanceof PipelineValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '保存流水线失败' });
+    }
+  });
+
+  app.put('/api/pipelines/:id', async (req, res) => {
+    try {
+      const body = req.body as Partial<{
+        name: string;
+        description?: string;
+        steps: PipelineStep[];
+        namingTemplate?: string;
+      }>;
+      const pipeline = await pipelineEngine.update(req.params.id, body);
+      res.json({ pipeline });
+    } catch (err) {
+      const status = err instanceof PipelineValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '更新流水线失败' });
+    }
+  });
+
+  app.delete('/api/pipelines/:id', async (req, res) => {
+    try {
+      const deleted = await pipelineEngine.delete(req.params.id);
+      if (!deleted) {
+        res.status(404).json({ error: '流水线不存在' });
+        return;
+      }
+      res.json({ deleted: true, id: req.params.id });
+    } catch (err) {
+      const status = err instanceof PipelineValidationError ? err.statusCode : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '删除流水线失败' });
+    }
+  });
+
+  app.get('/api/pipelines/progress/:runId', (req, res) => {
+    const { runId } = req.params;
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders?.();
+
+    const listener = (ev: PipelineStepEvent) => {
+      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      if (ev.status === 'error' || (ev.status === 'done' && ev.stepIndex >= ev.totalSteps - 1)) {
+        pipelineEngine.events.off(runId, listener);
+        res.end();
+      }
+    };
+    pipelineEngine.events.on(runId, listener);
+    req.on('close', () => pipelineEngine.events.off(runId, listener));
+  });
+
+  app.post('/api/pipelines/run', async (req, res) => {
+    try {
+      const {
+        uploadIds,
+        steps,
+        pipelineName,
+        namingTemplate,
+        runId,
+        outputMode,
+        customOutputDir,
+      } = req.body as {
+        uploadIds?: string[];
+        steps?: PipelineStep[];
+        pipelineName?: string;
+        namingTemplate?: string;
+        runId?: string;
+        outputMode?: 'source' | 'custom' | 'default';
+        customOutputDir?: string;
+      };
+      if (!Array.isArray(uploadIds) || uploadIds.length === 0) {
+        res.status(400).json({ error: '请至少选择 1 个输入文件' });
+        return;
+      }
+      if (!Array.isArray(steps) || steps.length === 0) {
+        res.status(400).json({ error: '请至少配置 1 个流水线步骤' });
+        return;
+      }
+      if (runId !== undefined && !/^[a-zA-Z0-9_-]{4,64}$/.test(runId)) {
+        res.status(400).json({ error: '非法 runId 参数' });
+        return;
+      }
+      if (customOutputDir && customOutputDir.includes('\0')) {
+        res.status(400).json({ error: '非法输出目录路径' });
+        return;
+      }
+
+      const run = await pipelineEngine.runPipeline({
+        uploadIds,
+        steps,
+        pipelineName,
+        namingTemplate,
+        runId,
+      });
+
+      for (const out of run.outputs) {
+        await persistOutputToDisk(out, uploadIds[0], outputMode, customOutputDir);
+      }
+
+      res.json({ run });
+    } catch (err) {
+      const status =
+        err instanceof PipelineValidationError
+          ? err.statusCode
+          : err instanceof ConversionValidationError
+            ? err.statusCode
+            : 500;
+      res.status(status).json({ error: err instanceof Error ? err.message : '流水线执行失败' });
+    }
+  });
+
   // Serve built SPA bundle inside Electron / standalone mode
   const distDir = path.join(projectRoot, 'dist');
   if (serveDist && existsSync(distDir)) {
@@ -991,9 +1223,12 @@ export async function startMorphoServer(options: {
         authToken,
         manager,
         presetStore,
+        watchManager,
+        pipelineEngine,
         defaultOutputDir,
         close: () =>
           new Promise<void>((resClose) => {
+            watchManager.dispose();
             server.close(() => resClose());
           }),
       });

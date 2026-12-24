@@ -31,6 +31,11 @@ import {
   recognizeImageFile,
   writeOcrOutputDocument,
 } from './ocrEngine.js';
+import {
+  convertOfficeViaLibreOffice,
+  detectLibreOffice,
+  stripRtfToPlainText,
+} from './officeLocator.js';
 
 export interface DocConvertResult {
   outputPath: string;
@@ -885,6 +890,72 @@ export async function convertDocument(
     }
   }
 
+  // Office Suite Bridge (PPTX / DOC / ODT) via headless LibreOffice
+  if (sourceFormat === 'pptx' || sourceFormat === 'doc' || sourceFormat === 'odt') {
+    onProgress?.(35, `正在调用本机 LibreOffice 引擎解析 ${sourceFormat.toUpperCase()}...`);
+    if (targetFormat === 'pdf') {
+      const engine = await convertOfficeViaLibreOffice(inputPath, 'pdf', outputPath, tempDir, signal);
+      onProgress?.(100, `${sourceFormat.toUpperCase()} -> PDF 转换完成`);
+      return {
+        outputPath,
+        engineUsed: engine,
+        metadata: { format: 'PDF' },
+        commandSummary: `soffice --convert-to pdf (${sourceFormat})`,
+      };
+    }
+    if (targetFormat === 'docx' && sourceFormat !== 'pptx') {
+      const engine = await convertOfficeViaLibreOffice(inputPath, 'docx', outputPath, tempDir, signal);
+      onProgress?.(100, `${sourceFormat.toUpperCase()} -> DOCX 转换完成`);
+      return {
+        outputPath,
+        engineUsed: engine,
+        metadata: { format: 'DOCX' },
+        commandSummary: `soffice --convert-to docx (${sourceFormat})`,
+      };
+    }
+    // Chain through intermediate PDF for raster image or text/markdown/html exports
+    const tmpPdf = path.join(tempDir, `office-${Date.now()}-${nanoid(6)}.pdf`);
+    try {
+      const engine = await convertOfficeViaLibreOffice(inputPath, 'pdf', tmpPdf, tempDir, signal);
+      if (['png', 'jpg', 'webp'].includes(targetFormat)) {
+        const raster = await renderPdfToRasterImage(tmpPdf, targetFormat, outputPath, options, tempDir, onProgress);
+        return {
+          ...raster,
+          engineUsed: `${engine} + ${raster.engineUsed}`,
+        };
+      }
+      const extracted = await extractPdfText(tmpPdf);
+      const textOut = extracted.text.trim();
+      if (targetFormat === 'html') {
+        const body = textOut
+          .split(/\r?\n\r?\n+/)
+          .map((p) => `<p>${escapeHtml(p).replace(/\r?\n/g, '<br/>')}</p>`)
+          .join('\n');
+        const fullHtml = wrapStyledHtml(body, path.basename(inputPath), options.pdfTheme);
+        await fs.writeFile(outputPath, fullHtml, 'utf-8');
+        onProgress?.(100, `${sourceFormat.toUpperCase()} -> HTML 完成`);
+        return {
+          outputPath,
+          engineUsed: `${engine} + MuPDF`,
+          metadata: { pages: extracted.pages, chars: textOut.length, format: 'HTML' },
+          textPreview: fullHtml.slice(0, 10000),
+          commandSummary: `soffice -> pdf -> html`,
+        };
+      }
+      await fs.writeFile(outputPath, textOut, 'utf-8');
+      onProgress?.(100, `${sourceFormat.toUpperCase()} 文本提取完成`);
+      return {
+        outputPath,
+        engineUsed: `${engine} + MuPDF`,
+        metadata: { pages: extracted.pages, chars: textOut.length, format: targetFormat.toUpperCase() },
+        textPreview: textOut.slice(0, 10000),
+        commandSummary: `soffice -> pdf -> ${targetFormat}`,
+      };
+    } finally {
+      await fs.unlink(tmpPdf).catch(() => {});
+    }
+  }
+
   // Extract normalized intermediate representations: html, md, txt
   let htmlBody = '';
   let mdText = '';
@@ -907,6 +978,28 @@ export async function convertDocument(
     htmlBody = res.value;
     mdText = turndown.turndown(htmlBody);
     plainText = htmlToText(htmlBody, { wordwrap: false });
+  } else if (sourceFormat === 'rtf') {
+    // Prefer LibreOffice for PDF/DOCX if installed, otherwise use Morpho's built-in pure-TS RTF parser!
+    if (targetFormat === 'pdf' || targetFormat === 'docx') {
+      const lo = await detectLibreOffice();
+      if (lo.available) {
+        const engine = await convertOfficeViaLibreOffice(inputPath, targetFormat, outputPath, tempDir, signal);
+        onProgress?.(100, `RTF -> ${targetFormat.toUpperCase()} 完成`);
+        return {
+          outputPath,
+          engineUsed: engine,
+          metadata: { format: targetFormat.toUpperCase() },
+          commandSummary: `soffice --convert-to ${targetFormat} (rtf)`,
+        };
+      }
+    }
+    const rawRtf = await fs.readFile(inputPath, 'utf-8');
+    plainText = stripRtfToPlainText(rawRtf);
+    mdText = plainText;
+    htmlBody = plainText
+      .split(/\r?\n\r?\n+/)
+      .map((p) => `<p>${escapeHtml(p).replace(/\r?\n/g, '<br/>')}</p>`)
+      .join('\n');
   } else if (sourceFormat === 'pdf') {
     const isTextDocTarget = ['txt', 'md', 'docx'].includes(targetFormat);
     if (isTextDocTarget && options.ocrMode === 'force') {
