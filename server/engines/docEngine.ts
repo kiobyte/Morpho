@@ -37,8 +37,9 @@ import { PdfiumDocument, withPdfDocument } from './pdfiumEngine.js';
 import {
   convertOfficeViaLibreOffice,
   detectLibreOffice,
-  stripRtfToPlainText,
 } from './officeLocator.js';
+import { rtfToPlainText } from './rtfText.js';
+import { readTextFile, withBom } from './textDecoding.js';
 
 export interface DocConvertResult {
   outputPath: string;
@@ -245,7 +246,8 @@ export async function renderHtmlToPdf(
   if (browserPath) {
     const tmpHtml = path.join(tempDir, `print-${Date.now()}-${nanoid(6)}.html`);
     const safeHtml = sanitizeHtmlForHeadlessPdf(htmlContent, options.pageSize);
-    await fs.writeFile(tmpHtml, safeHtml, 'utf-8');
+    // The BOM outranks a <meta charset> left over from a document in another encoding
+    await fs.writeFile(tmpHtml, withBom(safeHtml), 'utf-8');
     try {
       await new Promise<void>((resolve, reject) => {
         const fileUrl = pathToFileURL(tmpHtml).toString();
@@ -898,7 +900,7 @@ export async function convertDocument(
 
   // Subtitle family (SRT / VTT / ASS)
   if (sourceFormat === 'srt' || sourceFormat === 'vtt' || sourceFormat === 'ass') {
-    const raw = await fs.readFile(inputPath, 'utf-8');
+    const raw = await readTextFile(inputPath);
     const cues = parseSubtitles(raw, sourceFormat);
     let outText = '';
     if (targetFormat === 'srt' || targetFormat === 'vtt' || targetFormat === 'ass') {
@@ -922,7 +924,7 @@ export async function convertDocument(
         .join('');
       outText = wrapStyledHtml(`<h1>Subtitle Transcript</h1><table><thead><tr><th>#</th><th>Timecode</th><th>Text</th></tr></thead><tbody>${rows}</tbody></table>`, 'Subtitles', options.pdfTheme);
     }
-    await fs.writeFile(outputPath, outText, 'utf-8');
+    await fs.writeFile(outputPath, targetFormat === 'csv' ? withBom(outText) : outText, 'utf-8');
     onProgress?.(100, `字幕转换完成 (${cues.length} 条时间轴)`);
     return {
       outputPath,
@@ -940,7 +942,7 @@ export async function convertDocument(
 
   // HTML -> Raster Image via Chromium PDF -> PDFium WASM
   if (sourceFormat === 'html' && ['png', 'jpg', 'webp'].includes(targetFormat)) {
-    const rawHtml = await fs.readFile(inputPath, 'utf-8');
+    const rawHtml = await readTextFile(inputPath);
     const tmpPdf = path.join(tempDir, `html-snap-${Date.now()}-${nanoid(6)}.pdf`);
     try {
       await renderHtmlToPdf(rawHtml, tmpPdf, options, tempDir);
@@ -1024,11 +1026,11 @@ export async function convertDocument(
   const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' });
 
   if (sourceFormat === 'md') {
-    mdText = await fs.readFile(inputPath, 'utf-8');
+    mdText = await readTextFile(inputPath);
     htmlBody = await marked.parse(mdText);
     plainText = htmlToText(htmlBody, { wordwrap: false });
   } else if (sourceFormat === 'html') {
-    const rawHtml = await fs.readFile(inputPath, 'utf-8');
+    const rawHtml = await readTextFile(inputPath);
     const bodyMatch = rawHtml.match(/<body[^>]*>([\s\S]*)<\/body>/i);
     htmlBody = bodyMatch ? bodyMatch[1] : rawHtml;
     mdText = turndown.turndown(htmlBody);
@@ -1053,13 +1055,10 @@ export async function convertDocument(
         };
       }
     }
-    const rawRtf = await fs.readFile(inputPath, 'utf-8');
-    plainText = stripRtfToPlainText(rawRtf);
-    mdText = plainText;
-    htmlBody = plainText
-      .split(/\r?\n\r?\n+/)
-      .map((p) => `<p>${escapeHtml(p).replace(/\r?\n/g, '<br/>')}</p>`)
-      .join('\n');
+    plainText = rtfToPlainText(await fs.readFile(inputPath, 'latin1'));
+    const paragraphs = plainText.split(/\n+/);
+    mdText = paragraphs.join('\n\n');
+    htmlBody = paragraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('\n');
   } else if (sourceFormat === 'pdf') {
     const isTextDocTarget = ['txt', 'md', 'docx'].includes(targetFormat);
     if (isTextDocTarget && options.ocrMode === 'force') {
@@ -1089,7 +1088,7 @@ export async function convertDocument(
       .join('\n');
   } else {
     // txt
-    plainText = await fs.readFile(inputPath, 'utf-8');
+    plainText = await readTextFile(inputPath);
     mdText = plainText;
     htmlBody = `<pre style="white-space:pre-wrap;background:transparent;color:inherit;padding:0;font-family:inherit;">${escapeHtml(plainText)}</pre>`;
   }

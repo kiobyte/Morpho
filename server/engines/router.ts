@@ -26,6 +26,7 @@ import {
   inspectZipEntries,
   packSingleFileToArchive,
 } from './archiveEngine.js';
+import { readTextFile } from './textDecoding.js';
 import { ocrImageToDocument } from './ocrEngine.js';
 import { withPdfDocument } from './pdfiumEngine.js';
 import { convertEncodingOrUtility } from './encodeEngine.js';
@@ -127,7 +128,7 @@ export class ConversionManager {
       const metadata = await probeImageMetadata(filePath, formatId);
       let textSnippet: string | undefined;
       if (formatId === 'svg') {
-        textSnippet = (await fs.readFile(filePath, 'utf-8')).slice(0, 4000);
+        textSnippet = (await readTextFile(filePath)).slice(0, 4000);
       }
       return { metadata, textSnippet };
     }
@@ -161,7 +162,7 @@ export class ConversionManager {
     }
     if (['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'ndjson', 'ini', 'env', 'md', 'html', 'txt', 'srt', 'vtt', 'ass', 'css', 'base64', 'hex'].includes(formatId)) {
       try {
-        const raw = await fs.readFile(filePath, 'utf-8');
+        const raw = await readTextFile(filePath);
         return {
           metadata: { lines: raw.split(/\r?\n/).length, chars: raw.length, format: formatId.toUpperCase() },
           textSnippet: raw.slice(0, 6000),

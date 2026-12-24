@@ -648,7 +648,10 @@ export function InspectorDrawer({
                 sourceLabel={`${item.sourceFormat.toUpperCase()} (${formatBytes(result.sourceSize)})`}
                 outputLabel={`${result.outputFormat.toUpperCase()} (${formatBytes(result.outputSize)})`}
                 outputFormat={result.outputFormat}
-                supportsQuality={['jpg', 'webp', 'avif', 'png'].includes(result.outputFormat)}
+                supportsQuality={
+                  ['jpg', 'webp', 'avif'].includes(result.outputFormat) ||
+                  (result.outputFormat === 'png' && Boolean(item.options.pngPalette || item.options.targetSizeKB))
+                }
                 quality={item.options.quality ?? 84}
                 reencoding={reencoding}
                 canLiveTune={Boolean(onLiveReconvert)}

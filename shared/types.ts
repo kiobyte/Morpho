@@ -27,6 +27,7 @@ export interface FormatDefinition {
 export interface ConversionOptions {
   // Image options
   quality?: number; // 1-100
+  pngPalette?: boolean; // Reduce PNG to at most 256 colours (smaller, lossy); default is lossless true colour
   targetSizeKB?: number; // Binary-search quality to fit <= target KB (e.g. 500, 200)
   width?: number;
   height?: number;

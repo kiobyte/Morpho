@@ -193,31 +193,3 @@ export async function convertOfficeViaLibreOffice(
     await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
   }
 }
-
-/**
- * Pure TypeScript lightweight RTF-to-plain-text extractor so RTF files convert cleanly
- * even on machines without LibreOffice installed.
- */
-export function stripRtfToPlainText(rawRtf: string): string {
-  // Remove header groups like fonttbl, colortbl, stylesheet, info
-  let s = rawRtf.replace(/\{\\\*?[^{}]*(?:fonttbl|colortbl|stylesheet|info|pict)[^{}]*(?:\{[^{}]*\}[^{}]*)*\}/gi, '');
-  // Convert Unicode escapes \uNNNN?
-  s = s.replace(/\\u(-?\d+)\??/g, (_m, codeStr: string) => {
-    let code = Number(codeStr);
-    if (code < 0) code += 65536;
-    return Number.isFinite(code) ? String.fromCharCode(code) : '';
-  });
-  // Convert hex escapes \'hh
-  s = s.replace(/\\'([0-9a-fA-F]{2})/g, (_m, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-  // Line & paragraph breaks
-  s = s.replace(/\\(?:par|line)\b\s?/g, '\n');
-  s = s.replace(/\\tab\b\s?/g, '\t');
-  // Remove remaining control words & braces
-  s = s.replace(/\\[a-z]+-?\d*\s?/gi, '');
-  s = s.replace(/\\[{}\\]/g, (m) => m[1]);
-  s = s.replace(/[{}]/g, '');
-  return s
-    .replace(/\r\n/g, '\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-}

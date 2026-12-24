@@ -12,6 +12,7 @@ import type {
   WatermarkPosition,
 } from '../../shared/types.js';
 import { runFfmpeg } from './mediaEngine.js';
+import { readTextFile } from './textDecoding.js';
 
 // Prevent libvips from holding OS file locks on Windows after reading/converting user images
 if (process.platform === 'win32') {
@@ -196,6 +197,16 @@ function buildWatermarkSvg(
   );
 }
 
+const LOSSLESS_PNG = 100;
+
+/** PNG is lossless true colour unless a quality below 100 asks for a palette of at most 256 colours. */
+function encodePng(pipe: sharp.Sharp, quality: number): sharp.Sharp {
+  // sharp switches to a palette as soon as `quality` or `effort` is present, so they are only passed on purpose
+  return quality >= LOSSLESS_PNG
+    ? pipe.png({ compressionLevel: 9, palette: false })
+    : pipe.png({ compressionLevel: 9, palette: true, quality });
+}
+
 async function encodeRasterBufferAtQuality(
   baseBuf: Buffer,
   targetFormat: string,
@@ -215,7 +226,7 @@ async function encodeRasterBufferAtQuality(
   if (targetFormat === 'avif') {
     return pipe.avif({ quality: Math.min(95, quality), effort: 3 }).toBuffer();
   }
-  return pipe.png({ compressionLevel: 6, effort: 4, palette: quality < 98, quality }).toBuffer();
+  return encodePng(pipe, quality).toBuffer();
 }
 
 async function compressImageToTargetSize(
@@ -238,6 +249,15 @@ async function compressImageToTargetSize(
   const maxQ = Math.min(96, Math.max(10, options.quality ?? 92));
   const minQ = 5;
   let iterations = 0;
+
+  if (targetFormat === 'png') {
+    // Reducing PNG colours is lossy, so true colour wins whenever it already fits
+    iterations++;
+    const lossless = await encodeRasterBufferAtQuality(baseBuf, 'png', LOSSLESS_PNG, options);
+    if (lossless.length <= targetBytes) {
+      return { buffer: lossless, quality: 100, width: baseW, height: baseH, iterations, downscaled: false };
+    }
+  }
 
   // Quick check at starting high quality: if already within target size, zero quality lost
   iterations++;
@@ -419,7 +439,7 @@ export async function convertImage(
   // Special case: SVG -> SVG optimization via SVGO
   if (sourceFormat === 'svg' && targetFormat === 'svg') {
     onProgress?.(30, 'SVGO 正在解析并精简矢量路径');
-    const rawSvg = await fs.readFile(inputPath, 'utf-8');
+    const rawSvg = await readTextFile(inputPath);
     const result = optimizeSvg(rawSvg, {
       multipass: true,
       plugins: ['preset-default'],
@@ -714,7 +734,7 @@ export async function convertImage(
         .flatten({ background: options.background || '#ffffff' })
         .jpeg({ quality, mozjpeg: true });
     } else if (targetFormat === 'png') {
-      pipeline = pipeline.png({ compressionLevel: 9, palette: quality < 90, quality });
+      pipeline = encodePng(pipeline, options.pngPalette ? Math.min(quality, LOSSLESS_PNG - 1) : LOSSLESS_PNG);
     } else if (targetFormat === 'webp') {
       pipeline = pipeline.webp({ quality, effort: 5, lossless: quality === 100 });
     } else if (targetFormat === 'avif') {

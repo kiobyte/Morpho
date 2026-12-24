@@ -9,6 +9,12 @@ import * as tar from 'tar';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { resolveSevenZipCommand } from './sevenZipLocator.js';
+import { decodeText } from './textDecoding.js';
+
+/** Chinese Windows writes GBK entry names without setting the UTF-8 flag. */
+const ZIP_READ_OPTIONS: JSZip.JSZipLoadOptions = {
+  decodeFileName: (bytes) => decodeText(Buffer.from(bytes as Uint8Array)),
+};
 
 const gzip = promisify(zlib.gzip);
 const gunzip = promisify(zlib.gunzip);
@@ -166,7 +172,7 @@ async function listEntriesRecursive(baseDir: string, currentDir = baseDir): Prom
 
 export async function inspectZipEntries(zipPath: string): Promise<ArchiveEntryInfo[]> {
   const buf = await fs.readFile(zipPath);
-  const zip = await JSZip.loadAsync(buf);
+  const zip = await JSZip.loadAsync(buf, ZIP_READ_OPTIONS);
   const entries: ArchiveEntryInfo[] = [];
   for (const [name, obj] of Object.entries(zip.files)) {
     const internal = obj as unknown as { _data?: { uncompressedSize?: number; compressedSize?: number } };
@@ -281,7 +287,7 @@ export async function convertArchive(
 
     if (sourceFormat === 'zip') {
       const buf = await fs.readFile(inputPath);
-      const zip = await JSZip.loadAsync(buf);
+      const zip = await JSZip.loadAsync(buf, ZIP_READ_OPTIONS);
       for (const [entryName, obj] of Object.entries(zip.files)) {
         // Defend against both relative (../) and Windows/POSIX absolute (C:\..., /etc/...) Zip Slip paths
         const cleanedEntry = entryName.replace(/^[a-zA-Z]:/, '').replace(/^[/\\]+/, '');
@@ -309,7 +315,7 @@ export async function convertArchive(
       const gzBuf = await fs.readFile(inputPath);
       const rawBuf = await gunzip(gzBuf);
       if (targetFormat === 'txt') {
-        const text = rawBuf.toString('utf-8');
+        const text = decodeText(rawBuf);
         await fs.writeFile(outputPath, text, 'utf-8');
         onProgress?.(100, 'Gzip 解压为文本完成');
         return {

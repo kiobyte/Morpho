@@ -6,6 +6,7 @@ import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
 import { renderHtmlToPdf } from './docEngine.js';
+import { readTextFile, withBom } from './textDecoding.js';
 
 export interface DataConvertResult {
   outputPath: string;
@@ -239,7 +240,93 @@ function generateMarkdownTable(rows: Array<Record<string, unknown>>): string {
   return [header, sep, ...body].join('\n') + '\n';
 }
 
-export async function parseStructuredData(inputPath: string, sourceFormat: string): Promise<unknown> {
+type TableRow = Record<string, unknown>;
+
+/** A number only when it prints back exactly as written: 00123, 1.10, +86… and 18-digit IDs stay text. */
+function toLosslessNumber(text: string): number | null {
+  const n = Number(text);
+  return Number.isFinite(n) && String(n) === text ? n : null;
+}
+
+/** Reads a table without interpreting any cell. */
+function parseDelimited(raw: string, sourceFormat: string): TableRow[] {
+  return Papa.parse<TableRow>(raw.replace(/^[\r\n]+|[\r\n]+$/g, ''), {
+    header: true,
+    skipEmptyLines: true,
+    delimiter: sourceFormat === 'tsv' ? '\t' : undefined,
+  }).data;
+}
+
+function columnNames(rows: TableRow[]): string[] {
+  return Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+}
+
+/** Types whole columns, so that one column never mixes numbers with text; empty cells become null. */
+function inferColumnTypes(rows: TableRow[]): TableRow[] {
+  const converters = new Map<string, (text: string) => unknown>();
+  for (const col of columnNames(rows)) {
+    const texts = rows.map((r) => r[col]).filter((v): v is string => typeof v === 'string' && v !== '');
+    if (texts.length === 0) continue;
+    if (texts.every((t) => toLosslessNumber(t) !== null)) converters.set(col, Number);
+    else if (texts.every((t) => /^(true|false)$/i.test(t))) converters.set(col, (t) => t.toLowerCase() === 'true');
+  }
+  return rows.map((row) =>
+    Object.fromEntries(
+      Object.entries(row).map(([col, v]) => {
+        if (v === '') return [col, null];
+        const convert = converters.get(col);
+        return [col, convert && typeof v === 'string' ? convert(v) : v];
+      })
+    )
+  );
+}
+
+/** Excel keeps 15 significant digits, and shows long integers in scientific notation unless told otherwise. */
+const MAX_EXCEL_DIGITS = 15;
+
+/**
+ * Makes numeric columns of a text table real Excel numbers while still showing exactly what the source said:
+ * 19.90 becomes 19.9 with the format 0.00. Columns with codes such as 00123 or long IDs stay text.
+ */
+function applyExcelNumbers(ws: XLSX.WorkSheet, rows: TableRow[]): void {
+  columnNames(rows).forEach((col, c) => {
+    const texts = rows.map((r) => r[col]).filter((v) => v !== '' && v !== undefined && v !== null);
+    const isNumeric =
+      texts.length > 0 &&
+      texts.every(
+        (t) =>
+          typeof t === 'string' &&
+          /^-?(0|[1-9]\d*)(\.\d+)?$/.test(t) &&
+          t !== '-0' &&
+          t.replace(/\D/g, '').length <= MAX_EXCEL_DIGITS
+      );
+    if (!isNumeric) return;
+    rows.forEach((row, r) => {
+      const text = row[col];
+      const cell = ws[XLSX.utils.encode_cell({ r: r + 1, c })] as XLSX.CellObject | undefined;
+      if (!cell || typeof text !== 'string' || text === '') return;
+      const decimals = text.split('.')[1]?.length ?? 0;
+      cell.t = 'n';
+      cell.v = Number(text);
+      if (decimals > 0) cell.z = `0.${'0'.repeat(decimals)}`;
+      else if (Math.abs(cell.v) >= 1e11) cell.z = '0';
+    });
+  });
+}
+
+/** Applies the lossless number rule to the text nodes of a parsed XML tree; attributes stay text. */
+function typeXmlValues(node: unknown, key = ''): unknown {
+  if (Array.isArray(node)) return node.map((n) => typeXmlValues(n, key));
+  if (node && typeof node === 'object') {
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, typeXmlValues(v, k)]));
+  }
+  if (typeof node !== 'string' || key.startsWith('@_')) return node;
+  if (node === 'true' || node === 'false') return node === 'true';
+  return toLosslessNumber(node) ?? node;
+}
+
+/** @param inferTypes turn numeric and true/false columns of CSV/TSV into typed values where nothing is lost */
+export async function parseStructuredData(inputPath: string, sourceFormat: string, inferTypes = true): Promise<unknown> {
   if (sourceFormat === 'xlsx') {
     const buf = await fs.readFile(inputPath);
     const wb = XLSX.read(buf, { type: 'buffer' });
@@ -249,7 +336,7 @@ export async function parseStructuredData(inputPath: string, sourceFormat: strin
     return XLSX.utils.sheet_to_json(sheet, { defval: '' });
   }
 
-  const raw = await fs.readFile(inputPath, 'utf-8');
+  const raw = await readTextFile(inputPath);
 
   switch (sourceFormat) {
     case 'json':
@@ -259,18 +346,13 @@ export async function parseStructuredData(inputPath: string, sourceFormat: strin
     case 'toml':
       return TOML.parse(raw);
     case 'xml': {
-      const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_' });
-      return parser.parse(raw);
+      const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseTagValue: false });
+      return typeXmlValues(parser.parse(raw));
     }
     case 'csv':
     case 'tsv': {
-      const res = Papa.parse<Record<string, unknown>>(raw.trim(), {
-        header: true,
-        dynamicTyping: true,
-        skipEmptyLines: true,
-        delimiter: sourceFormat === 'tsv' ? '\t' : undefined,
-      });
-      return res.data;
+      const table = parseDelimited(raw, sourceFormat);
+      return inferTypes ? inferColumnTypes(table) : table;
     }
     case 'ndjson':
       return raw
@@ -297,7 +379,9 @@ export async function convertData(
   onProgress?: (pct: number, msg: string) => void
 ): Promise<DataConvertResult> {
   onProgress?.(20, `解析 ${sourceFormat.toUpperCase()} 结构化语法树`);
-  let data = await parseStructuredData(inputPath, sourceFormat);
+  // Table targets show the cells as they were written; only formats with real types get typed values
+  const inferTypes = !['csv', 'tsv', 'xlsx', 'html', 'md', 'pdf'].includes(targetFormat);
+  let data = await parseStructuredData(inputPath, sourceFormat, inferTypes);
 
   if (options.sortKeys) {
     data = sortObjectDeep(data);
@@ -312,6 +396,7 @@ export async function convertData(
   if (targetFormat === 'xlsx') {
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ data: JSON.stringify(data) }]);
+    if (sourceFormat === 'csv' || sourceFormat === 'tsv') applyExcelNumbers(ws, rows);
     XLSX.utils.book_append_sheet(wb, ws, 'MorphoData');
     const outBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
     await fs.writeFile(outputPath, outBuf);
@@ -415,7 +500,8 @@ export async function convertData(
       outputText = JSON.stringify(data, null, indent);
   }
 
-  await fs.writeFile(outputPath, outputText, 'utf-8');
+  const needsBom = targetFormat === 'csv' || targetFormat === 'tsv';
+  await fs.writeFile(outputPath, needsBom ? withBom(outputText) : outputText, 'utf-8');
   const lineCount = outputText.split(/\r?\n/).length;
   onProgress?.(100, `转换完成 (${lineCount} 行)`);
 

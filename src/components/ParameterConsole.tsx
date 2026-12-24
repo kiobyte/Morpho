@@ -494,7 +494,16 @@ export function ParameterConsole({
       {/* IMAGE PARAMETERS */}
       {isImageTarget && (
         <div className="space-y-3.5">
-          {['jpg', 'webp', 'avif', 'png', 'tiff'].includes(target) && (
+          {target === 'png' && (
+            <ToggleChip
+              label={lang === 'zh' ? '减少颜色以缩小体积（最多 256 色，有损）' : 'Reduce Colors to Shrink (256 max, lossy)'}
+              active={Boolean(opts.pngPalette)}
+              onClick={() => onUpdateOptions({ pngPalette: !opts.pngPalette })}
+            />
+          )}
+
+          {(['jpg', 'webp', 'avif', 'tiff'].includes(target) ||
+            (target === 'png' && (opts.pngPalette || opts.targetSizeKB))) && (
             <RotaryDial
               label={
                 opts.targetSizeKB && ['jpg', 'webp', 'avif', 'png'].includes(target)

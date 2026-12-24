@@ -52,13 +52,16 @@ Morpho/
 │       ├── officeLocator.ts         # LibreOffice 无头桥接（独立 Profile 隔离）+ 原生纯 TS RTF 解析器
 │       ├── presetStore.ts           # 原子写盘用户自定义预设持久化存储（userData/presets.json）
 │       ├── ffmpegLocator.ts         # FFmpeg 三级路径解析与 Windows 静态包按需流式下载解压
-│       ├── sevenZipLocator.ts       # 7-Zip 三级路径解析与 Windows 官方 7za 按需下载安装
+│       ├── sevenZipLocator.ts       # 7-Zip 路径解析与 Windows 官方完整版 7-Zip 按需下载安装（固定版本 + SHA-256 校验，支持 RAR）
 │       ├── ocrEngine.ts             # Windows.Media.Ocr 原生离线 OCR（含 win-ocr.ps1）与 Tesseract 回退引擎
 │       ├── win-ocr.ps1              # Windows 10/11 WinRT 零体积离线 OCR PowerShell 桥接脚本
 │       ├── mediaEngine.ts           # FFmpeg 音视频引擎、GPU 硬件探测、无损 Remux、AbortSignal 支持
 │       ├── imageEngine.ts           # Sharp / SVGO / ICO / ASCII / pdf-lib / 目标体积二分压缩 / 裁剪 / SVG 水印
-│       ├── docEngine.ts             # Chromium PDF / MuPDF WASM / 扫描 PDF OCR / Office Bridge / Native RTF / Mammoth / docx
-│       ├── pdfToolboxEngine.ts      # PDF 实用工具箱引擎（多 PDF 合并、多图合 PDF、按页拆分、MuPDF+MozJPEG 压缩）
+│       ├── docEngine.ts             # Chromium PDF / PDFium WASM / 扫描 PDF OCR / Office Bridge / Native RTF / Mammoth / docx
+│       ├── pdfiumEngine.ts / pdfiumFonts.ts  # PDFium WASM 封装（渲染、取文本、解密）与系统字体桥
+│       ├── textDecoding.ts          # 读取文本统一入口：BOM / UTF-8 / GB18030 / UTF-16 自动识别
+│       ├── rtfText.ts               # RTF 纯文本提取（代码页、Unicode、目的地组）
+│       ├── pdfToolboxEngine.ts      # PDF 实用工具箱引擎（多 PDF 合并、多图合 PDF、按页拆分、PDFium+MozJPEG 压缩）
 │       ├── dataEngine.ts            # JSON/YAML/TOML/XML/CSV/XLSX/INI/ENV/SQL/TS 转换引擎
 │       ├── archiveEngine.ts         # ZIP/TAR/TAR.GZ/GZ/7Z/RAR 归档解包（防 Zip-Slip & Symlink 逃逸）与批量打包
 │       ├── encodeEngine.ts          # Base64/DataURI/Hex/Hash 与词法感知 CSS 压缩美化

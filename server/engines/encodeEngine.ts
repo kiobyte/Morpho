@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
+import { decodeText } from './textDecoding.js';
 
 export interface EncodeConvertResult {
   outputPath: string;
@@ -218,7 +219,7 @@ export async function convertEncodingOrUtility(
   if (targetFormat === 'base64') {
     let encoded: string;
     if (sourceFormat === 'hex') {
-      const cleanHex = rawBuf.toString('utf-8').replace(/[^0-9a-fA-F]/g, '');
+      const cleanHex = decodeText(rawBuf).replace(/[^0-9a-fA-F]/g, '');
       encoded = Buffer.from(cleanHex, 'hex').toString('base64');
     } else {
       encoded = rawBuf.toString('base64');
@@ -251,7 +252,7 @@ export async function convertEncodingOrUtility(
   if (targetFormat === 'hex') {
     let hexStr: string;
     if (sourceFormat === 'base64') {
-      const cleanB64 = rawBuf.toString('utf-8').replace(/\s+/g, '');
+      const cleanB64 = decodeText(rawBuf).replace(/\s+/g, '');
       hexStr = Buffer.from(cleanB64, 'base64').toString('hex');
     } else {
       hexStr = rawBuf.toString('hex');
@@ -269,8 +270,8 @@ export async function convertEncodingOrUtility(
   }
 
   if (sourceFormat === 'base64' && (targetFormat === 'txt' || targetFormat === 'json')) {
-    const cleanB64 = rawBuf.toString('utf-8').replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-    const decoded = Buffer.from(cleanB64, 'base64').toString('utf-8');
+    const cleanB64 = decodeText(rawBuf).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
+    const decoded = decodeText(Buffer.from(cleanB64, 'base64'));
     const finalOut = targetFormat === 'json' ? JSON.stringify(JSON.parse(decoded), null, 2) : decoded;
     await fs.writeFile(outputPath, finalOut, 'utf-8');
     onProgress?.(100, 'Base64 解码完成');
@@ -284,8 +285,8 @@ export async function convertEncodingOrUtility(
   }
 
   if (sourceFormat === 'hex' && targetFormat === 'txt') {
-    const cleanHex = rawBuf.toString('utf-8').replace(/[^0-9a-fA-F]/g, '');
-    const decoded = Buffer.from(cleanHex, 'hex').toString('utf-8');
+    const cleanHex = decodeText(rawBuf).replace(/[^0-9a-fA-F]/g, '');
+    const decoded = decodeText(Buffer.from(cleanHex, 'hex'));
     await fs.writeFile(outputPath, decoded, 'utf-8');
     onProgress?.(100, 'Hex 解码完成');
     return {
@@ -298,7 +299,7 @@ export async function convertEncodingOrUtility(
   }
 
   if (sourceFormat === 'css') {
-    const rawCss = rawBuf.toString('utf-8');
+    const rawCss = decodeText(rawBuf);
     const out = options.pretty === false ? minifyCss(rawCss) : beautifyCss(rawCss, options.indent ?? 2);
     await fs.writeFile(outputPath, out, 'utf-8');
     onProgress?.(100, options.pretty === false ? 'CSS 压缩完成' : 'CSS 格式化完成');

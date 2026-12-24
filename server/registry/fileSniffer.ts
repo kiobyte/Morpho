@@ -9,6 +9,7 @@ import {
   detectFormatFromTextContent,
 } from './formats.js';
 import { probeMediaMetadata } from '../engines/mediaEngine.js';
+import { decodeText } from '../engines/textDecoding.js';
 
 export interface SniffResult {
   formatId: string;
@@ -454,8 +455,9 @@ export async function sniffFileFormat(
   }
 
   // ==================== STAGE 2: UTF-8 TEXT & STRUCTURAL AST ====================
-  if (isLikelyTextBuffer(head)) {
-    const textSample = head.toString('utf-8').replace(/^\uFEFF/, '');
+  const hasUtf16Bom = head.length >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff));
+  if (hasUtf16Bom ? isLikelyTextBuffer(Buffer.from(decodeText(head), 'utf-8')) : isLikelyTextBuffer(head)) {
+    const textSample = decodeText(head);
     if (/^\{\\rtf\d*/i.test(textSample.trimStart())) {
       return finalize('rtf', 'signature', 'RTF 富文本文档头 ({\\rtf)', 'RTF document header', originalName);
     }
