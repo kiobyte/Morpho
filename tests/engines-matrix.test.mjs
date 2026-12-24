@@ -10,7 +10,7 @@ import * as XLSX from 'xlsx';
 import yaml from 'js-yaml';
 import * as TOML from 'smol-toml';
 import mammoth from 'mammoth';
-import * as mupdf from 'mupdf';
+import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
 
 import { ConversionManager } from '../dist-server/server/engines/router.js';
 import { generateSampleFile } from '../dist-server/server/engines/sampleFactory.js';
@@ -170,10 +170,10 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     // BUG-009 regression: A4 vs Letter dimensions must differ
     const rA4 = await manager.runConversion(mdRec.id, 'pdf', { pageSize: 'A4', pdfTheme: 'swiss' });
     const rLet = await manager.runConversion(mdRec.id, 'pdf', { pageSize: 'Letter', pdfTheme: 'classic' });
-    const bA4 = mupdf.Document.openDocument(await fs.readFile(manager.outputs.get(rA4.jobId).outputPath), 'application/pdf').loadPage(0).getBounds();
-    const bLet = mupdf.Document.openDocument(await fs.readFile(manager.outputs.get(rLet.jobId).outputPath), 'application/pdf').loadPage(0).getBounds();
-    const hA4 = Math.round(bA4[3] - bA4[1]);
-    const hLet = Math.round(bLet[3] - bLet[1]);
+    const pageHeight = async (r) =>
+      Math.round(await withPdfDocument(await fs.readFile(manager.outputs.get(r.jobId).outputPath), (d) => d.getPageSize(0).height));
+    const hA4 = await pageHeight(rA4);
+    const hLet = await pageHeight(rLet);
     assert.ok(Math.abs(hA4 - 842) <= 5, `Expected A4 height ~842pt, got ${hA4}pt`);
     assert.ok(Math.abs(hLet - 792) <= 5, `Expected Letter height ~792pt, got ${hLet}pt`);
 

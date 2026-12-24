@@ -27,6 +27,7 @@ import {
   packSingleFileToArchive,
 } from './archiveEngine.js';
 import { ocrImageToDocument } from './ocrEngine.js';
+import { withPdfDocument } from './pdfiumEngine.js';
 import { convertEncodingOrUtility } from './encodeEngine.js';
 import {
   compressPdf,
@@ -136,11 +137,8 @@ export class ConversionManager {
     }
     if (formatId === 'pdf') {
       try {
-        const mupdf = await import('mupdf');
-        const bytes = await fs.readFile(filePath);
-        const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
-        const pages = Math.max(1, doc.countPages());
-        return { metadata: { pages, format: 'PDF' } };
+        const pages = await withPdfDocument(await fs.readFile(filePath), (doc) => doc.pageCount);
+        return { metadata: { pages: Math.max(1, pages), format: 'PDF' } };
       } catch {
         return { metadata: { format: 'PDF' } };
       }
@@ -275,7 +273,7 @@ export class ConversionManager {
     const started = Date.now();
     const safeDiskName = `${jobId}.${targetDef.ext}`;
     const resolvedOutputsRoot = path.resolve(this.outputsDir);
-    const outputPath = path.resolve(resolvedOutputsRoot, safeDiskName);
+    let outputPath = path.resolve(resolvedOutputsRoot, safeDiskName);
     if (!outputPath.startsWith(resolvedOutputsRoot + path.sep)) {
       throw new ConversionValidationError('非法的输出路径', 400);
     }
@@ -301,6 +299,7 @@ export class ConversionManager {
       let textPreview: string | undefined;
       let archiveEntries: ArchiveEntryInfo[] | undefined;
       let commandSummary: string | undefined;
+      let actualDef = targetDef;
 
       // Route 1: Universal Hash / Base64 / DataURI / Hex / CSS
       if (
@@ -429,12 +428,20 @@ export class ConversionManager {
           options,
           this.tempRoot,
           emitProgress,
-          controller.signal
+          controller.signal,
+          upload.originalName
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;
         textPreview = res.textPreview;
+        archiveEntries = res.archiveEntries;
         commandSummary = res.commandSummary;
+        if (res.outputFormat && res.outputFormat !== targetFormat) {
+          actualDef = FORMAT_BY_ID[res.outputFormat];
+          const renamed = path.join(resolvedOutputsRoot, `${jobId}.${actualDef.ext}`);
+          await fs.rename(outputPath, renamed);
+          outputPath = renamed;
+        }
       }
 
       if (controller.signal.aborted) {
@@ -450,20 +457,20 @@ export class ConversionManager {
 
       const outputName = formatOutputFilename(options.namingTemplate, {
         originalName: upload.originalName,
-        targetExt: targetDef.ext,
-        targetFormat,
+        targetExt: actualDef.ext,
+        targetFormat: actualDef.id,
         sourceFormat: upload.sourceFormat,
         width: metadata?.width ?? upload.metadata?.width,
         height: metadata?.height ?? upload.metadata?.height,
         seq: options.batchSeq,
       });
 
-      const mimeType = targetDef.mimeTypes[0] || 'application/octet-stream';
+      const mimeType = actualDef.mimeTypes[0] || 'application/octet-stream';
       const result: ConversionResult = {
         jobId,
         outputName,
-        outputFormat: targetFormat,
-        outputCategory: targetDef.category,
+        outputFormat: actualDef.id,
+        outputCategory: actualDef.category,
         outputSize: outStat.size,
         sourceSize: upload.size,
         sizeDeltaPercent,
@@ -483,7 +490,7 @@ export class ConversionManager {
         uploadId,
         outputPath,
         outputName,
-        outputFormat: targetFormat,
+        outputFormat: actualDef.id,
         mimeType,
         result,
         createdAt: Date.now(),

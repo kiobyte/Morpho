@@ -163,6 +163,7 @@ export function ParameterConsole({
   const isPdfToImageTarget =
     (item.sourceFormat === 'pdf' || item.sourceFormat === 'html') &&
     ['png', 'jpg', 'webp', 'avif', 'tiff', 'bmp'].includes(target);
+  const pdfPageMode = opts.pdfPageMode ?? ((item.metadata?.pages ?? 1) > 8 ? 'pages' : 'stitch');
   const isPdfToolboxTarget = item.sourceFormat === 'pdf' && target === 'pdf';
   const isVideoFrameTarget =
     item.category === 'video' && ['png', 'jpg', 'bmp', 'tiff', 'avif', 'ico'].includes(target);
@@ -923,18 +924,30 @@ export function ParameterConsole({
             <span className="block text-[12px] font-medium text-[var(--ink-2)]">
               {lang === 'zh' ? '多页导出方式' : 'Multi-Page Export'}
             </span>
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-3 gap-2">
               <SegChip
-                label={lang === 'zh' ? '多页纵向拼接长图' : 'Stitch Pages Vertically'}
-                active={(opts.pdfPageMode ?? 'stitch') === 'stitch'}
+                label={lang === 'zh' ? '每页一张 (ZIP)' : 'One per Page (ZIP)'}
+                active={pdfPageMode === 'pages'}
+                onClick={() => onUpdateOptions({ pdfPageMode: 'pages' })}
+              />
+              <SegChip
+                label={lang === 'zh' ? '拼接长图' : 'Stitched Image'}
+                active={pdfPageMode === 'stitch'}
                 onClick={() => onUpdateOptions({ pdfPageMode: 'stitch' })}
               />
               <SegChip
-                label={lang === 'zh' ? '仅导出第 1 页' : 'First Page Only'}
-                active={opts.pdfPageMode === 'first'}
+                label={lang === 'zh' ? '仅第 1 页' : 'First Page Only'}
+                active={pdfPageMode === 'first'}
                 onClick={() => onUpdateOptions({ pdfPageMode: 'first' })}
               />
             </div>
+            {!opts.pdfPageMode && (
+              <p className="text-[11px] text-[var(--ink-3)]">
+                {lang === 'zh'
+                  ? '默认：8 页以内拼成长图，超过 8 页每页一张并打包为 ZIP。'
+                  : 'Default: up to 8 pages are stitched; longer documents export one image per page in a ZIP.'}
+              </p>
+            )}
           </div>
         </div>
       )}

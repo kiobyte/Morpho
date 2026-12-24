@@ -937,7 +937,7 @@ export function SettingsView({
                         : '',
                 isFfmpeg: true,
               },
-              { name: 'MuPDF WASM', desc: lang === 'zh' ? 'PDF 高清栅格化、合并拆分与压缩' : 'PDF rendering, split & compression', ok: true, badge: '' },
+              { name: 'PDFium WASM', desc: lang === 'zh' ? 'PDF 高清栅格化、合并拆分与压缩' : 'PDF rendering, split & compression', ok: true, badge: '' },
               { name: 'Chromium Print / AST', desc: lang === 'zh' ? '中文字体 PDF 排版、Word 与表格解析' : 'CJK PDF print, DOCX & data AST', ok: Boolean(capabilities?.chromePdfAvailable), badge: '' },
               {
                 name: '7-Zip (7z / RAR)',

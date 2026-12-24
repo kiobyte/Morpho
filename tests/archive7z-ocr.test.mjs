@@ -283,7 +283,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR (Task 1.2-D)', () => {
     const docxText = (await mammoth.extractRawText({ path: docxPath })).value.toUpperCase();
     assert.ok(docxText.includes('MORPHO'), `Expected OCR DOCX to contain MORPHO, got: ${docxText}`);
 
-    // 4) Scanned image-only PDF -> TXT (auto-detects zero text layer & invokes MuPDF + Offline OCR)
+    // 4) Scanned image-only PDF -> TXT (auto-detects zero text layer & invokes PDFium + Offline OCR)
     const scannedPdfBuf = await createScannedPdfFromPng(pngBuf);
     const pdfItem = await registerFixture('scanned-doc.pdf', scannedPdfBuf);
     const pdfOcrResp = await fetch(`${baseUrl}/api/convert`, {
@@ -299,7 +299,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR (Task 1.2-D)', () => {
     });
     assert.equal(pdfOcrResp.status, 200);
     const pdfOcrRes = (await pdfOcrResp.json()).result;
-    assert.ok(pdfOcrRes.engineUsed.includes('MuPDF'), `Expected MuPDF + OCR engine, got ${pdfOcrRes.engineUsed}`);
+    assert.ok(pdfOcrRes.engineUsed.includes('PDFium'), `Expected PDFium + OCR engine, got ${pdfOcrRes.engineUsed}`);
     const pdfTxt = (await fs.readFile(pdfOcrRes.savedPath, 'utf-8')).toUpperCase();
     assert.ok(pdfTxt.includes('MORPHO'), `Expected scanned PDF OCR text to contain MORPHO, got: ${pdfTxt}`);
     assert.ok(pdfTxt.includes('2026'), `Expected scanned PDF OCR text to contain 2026, got: ${pdfTxt}`);

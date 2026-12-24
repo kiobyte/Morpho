@@ -7,7 +7,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import sharp from 'sharp';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
-import * as mupdf from 'mupdf';
+import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
 
 import { startMorphoServer } from '../dist-server/server/createApp.js';
 import { parsePdfPageRange } from '../dist-server/shared/pdfRange.js';
@@ -52,67 +52,23 @@ async function createHeavyScannedPdf(pageCount = 2) {
   return Buffer.from(await doc.save({ useObjectStreams: false }));
 }
 
-function readPdfPagesText(pdfBytes) {
-  const doc = mupdf.Document.openDocument(pdfBytes, 'application/pdf');
-  try {
-    const count = doc.countPages();
-    const texts = [];
-    for (let i = 0; i < count; i++) {
-      const page = doc.loadPage(i);
-      try {
-        texts.push(page.toStructuredText('preserve-whitespace').asText().trim());
-      } finally {
-        page.destroy();
-      }
-    }
-    return texts;
-  } finally {
-    doc.destroy();
-  }
-}
+const mapPages = (pdfBytes, fn) =>
+  withPdfDocument(pdfBytes, (doc) => Array.from({ length: doc.pageCount }, (_, i) => fn(doc, i)));
 
-function readPdfPageBounds(pdfBytes) {
-  const doc = mupdf.Document.openDocument(pdfBytes, 'application/pdf');
-  try {
-    const count = doc.countPages();
-    const dims = [];
-    for (let i = 0; i < count; i++) {
-      const page = doc.loadPage(i);
-      try {
-        const b = page.getBounds();
-        dims.push({ width: Math.round(b[2] - b[0]), height: Math.round(b[3] - b[1]) });
-      } finally {
-        page.destroy();
-      }
-    }
-    return dims;
-  } finally {
-    doc.destroy();
-  }
-}
+const readPdfPagesText = (pdfBytes) => mapPages(pdfBytes, (doc, i) => doc.getPageText(i).trim());
 
-function samplePdfPageCenterRgb(pdfBytes, pageIndex) {
-  const doc = mupdf.Document.openDocument(pdfBytes, 'application/pdf');
-  try {
-    const page = doc.loadPage(pageIndex);
-    try {
-      const pm = page.toPixmap(mupdf.Matrix.scale(0.5, 0.5), mupdf.ColorSpace.DeviceRGB, false, true);
-      try {
-        const pixels = pm.getPixels();
-        const cx = Math.floor(pm.getWidth() / 2);
-        const cy = Math.floor(pm.getHeight() / 2);
-        const off = (cy * pm.getWidth() + cx) * 3;
-        return [pixels[off], pixels[off + 1], pixels[off + 2]];
-      } finally {
-        pm.destroy();
-      }
-    } finally {
-      page.destroy();
-    }
-  } finally {
-    doc.destroy();
-  }
-}
+const readPdfPageBounds = (pdfBytes) =>
+  mapPages(pdfBytes, (doc, i) => {
+    const { width, height } = doc.getPageSize(i);
+    return { width: Math.round(width), height: Math.round(height) };
+  });
+
+const samplePdfPageCenterRgb = (pdfBytes, pageIndex) =>
+  withPdfDocument(pdfBytes, (doc) => {
+    const { data, width, height } = doc.renderPage(pageIndex, 0.5);
+    const off = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 3;
+    return [data[off], data[off + 1], data[off + 2]];
+  });
 
 describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () => {
   let workBase = '';
@@ -224,7 +180,7 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     assert.equal(res1.metadata.pages, 6);
     assert.ok(existsSync(res1.savedPath));
 
-    const texts1 = readPdfPagesText(await fs.readFile(res1.savedPath));
+    const texts1 = await readPdfPagesText(await fs.readFile(res1.savedPath));
     assert.deepEqual(texts1, ['DOC_A_P1', 'DOC_A_P2', 'DOC_B_P1', 'DOC_C_P1', 'DOC_C_P2', 'DOC_C_P3']);
 
     // Order C -> A (5 pages) — verifies strict ordering
@@ -240,7 +196,7 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     assert.equal(rMerge2.status, 200);
     const { result: res2 } = await rMerge2.json();
     assert.equal(res2.metadata.pages, 5);
-    const texts2 = readPdfPagesText(await fs.readFile(res2.savedPath));
+    const texts2 = await readPdfPagesText(await fs.readFile(res2.savedPath));
     assert.deepEqual(texts2, ['DOC_C_P1', 'DOC_C_P2', 'DOC_C_P3', 'DOC_A_P1', 'DOC_A_P2']);
 
     // Preview, download & chain endpoints work seamlessly on merged output
@@ -295,16 +251,16 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     const { result: resA4 } = await rA4.json();
     assert.equal(resA4.metadata.pages, 4);
     const a4Bytes = await fs.readFile(resA4.savedPath);
-    const a4Dims = readPdfPageBounds(a4Bytes);
+    const a4Dims = await readPdfPageBounds(a4Bytes);
     assert.equal(a4Dims.length, 4);
     for (const d of a4Dims) {
       assert.ok(Math.abs(d.width - 595) <= 2 && Math.abs(d.height - 842) <= 2, `Unexpected A4 dim: ${JSON.stringify(d)}`);
     }
 
     // Verify exact visual page order via center pixel RGB
-    const [r0, g0, b0] = samplePdfPageCenterRgb(a4Bytes, 0);
-    const [r1, g1, b1] = samplePdfPageCenterRgb(a4Bytes, 1);
-    const [r2, g2, b2] = samplePdfPageCenterRgb(a4Bytes, 2);
+    const [r0, g0, b0] = await samplePdfPageCenterRgb(a4Bytes, 0);
+    const [r1, g1, b1] = await samplePdfPageCenterRgb(a4Bytes, 1);
+    const [r2, g2, b2] = await samplePdfPageCenterRgb(a4Bytes, 2);
     assert.ok(r0 > 180 && g0 < 80 && b0 < 80, `Page 1 should be red, got rgb(${r0},${g0},${b0})`);
     assert.ok(g1 > 160 && r1 < 80 && b1 < 80, `Page 2 should be green, got rgb(${r1},${g1},${b1})`);
     assert.ok(b2 > 180 && r2 < 80 && g2 < 120, `Page 3 should be blue, got rgb(${r2},${g2},${b2})`);
@@ -323,7 +279,7 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     });
     assert.equal(rOrig.status, 200);
     const { result: resOrig } = await rOrig.json();
-    const origDims = readPdfPageBounds(await fs.readFile(resOrig.savedPath));
+    const origDims = await readPdfPageBounds(await fs.readFile(resOrig.savedPath));
     assert.deepEqual(origDims, [
       { width: 320, height: 200 },
       { width: 200, height: 360 },
@@ -353,7 +309,7 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     const { result: extRes } = await rExtract.json();
     assert.equal(extRes.outputFormat, 'pdf');
     assert.equal(extRes.metadata.pages, 4);
-    assert.deepEqual(readPdfPagesText(await fs.readFile(extRes.savedPath)), ['PAGE_1', 'PAGE_2', 'PAGE_4', 'PAGE_6']);
+    assert.deepEqual(await readPdfPagesText(await fs.readFile(extRes.savedPath)), ['PAGE_1', 'PAGE_2', 'PAGE_4', 'PAGE_6']);
 
     // 2. Burst selected pages into individual PDFs packed in ZIP
     const rBurst = await fetch(`${baseUrl}/api/pdf/split`, {
@@ -375,9 +331,9 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     const burstZip = await JSZip.loadAsync(await fs.readFile(burstRes.savedPath));
     const burstNames = Object.keys(burstZip.files).sort();
     assert.equal(burstNames.length, 3);
-    assert.deepEqual(readPdfPagesText(await burstZip.file(burstNames[0]).async('nodebuffer')), ['PAGE_2']);
-    assert.deepEqual(readPdfPagesText(await burstZip.file(burstNames[1]).async('nodebuffer')), ['PAGE_5']);
-    assert.deepEqual(readPdfPagesText(await burstZip.file(burstNames[2]).async('nodebuffer')), ['PAGE_6']);
+    assert.deepEqual(await readPdfPagesText(await burstZip.file(burstNames[0]).async('nodebuffer')), ['PAGE_2']);
+    assert.deepEqual(await readPdfPagesText(await burstZip.file(burstNames[1]).async('nodebuffer')), ['PAGE_5']);
+    assert.deepEqual(await readPdfPagesText(await burstZip.file(burstNames[2]).async('nodebuffer')), ['PAGE_6']);
 
     // 3. Ranges mode: each comma-separated range becomes its own PDF in ZIP
     const rRanges = await fetch(`${baseUrl}/api/pdf/split`, {
@@ -398,9 +354,9 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
 
     const rangesZip = await JSZip.loadAsync(await fs.readFile(rangesRes.savedPath));
     const rangeNames = Object.keys(rangesZip.files).sort();
-    assert.deepEqual(readPdfPagesText(await rangesZip.file(rangeNames[0]).async('nodebuffer')), ['PAGE_1', 'PAGE_2']);
+    assert.deepEqual(await readPdfPagesText(await rangesZip.file(rangeNames[0]).async('nodebuffer')), ['PAGE_1', 'PAGE_2']);
     assert.deepEqual(
-      readPdfPagesText(await rangesZip.file(rangeNames[1]).async('nodebuffer')),
+      await readPdfPagesText(await rangesZip.file(rangeNames[1]).async('nodebuffer')),
       ['PAGE_4', 'PAGE_5', 'PAGE_6']
     );
 
@@ -418,7 +374,7 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     });
     assert.equal(rConvSplit.status, 200);
     const { result: convSplitRes } = await rConvSplit.json();
-    assert.deepEqual(readPdfPagesText(await fs.readFile(convSplitRes.savedPath)), ['PAGE_3', 'PAGE_5']);
+    assert.deepEqual(await readPdfPagesText(await fs.readFile(convSplitRes.savedPath)), ['PAGE_3', 'PAGE_5']);
   });
 
   it('compresses large scanned PDFs significantly while preserving page count & dimensions, and avoids bloating text PDFs', async () => {
@@ -448,7 +404,7 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     );
     assert.ok(compRes.sizeDeltaPercent < -50);
 
-    const compDims = readPdfPageBounds(await fs.readFile(compRes.savedPath));
+    const compDims = await readPdfPageBounds(await fs.readFile(compRes.savedPath));
     assert.equal(compDims.length, 2);
     assert.ok(Math.abs(compDims[0].width - 595) <= 2 && Math.abs(compDims[0].height - 842) <= 2);
 

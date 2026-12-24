@@ -23,14 +23,17 @@ import {
 import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import { convert as htmlToText } from 'html-to-text';
+import JSZip from 'jszip';
 import sharp from 'sharp';
-import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
+import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
+import { FORMAT_BY_ID } from '../registry/formats.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import {
   detectOcrCapabilities,
   recognizeImageFile,
   writeOcrOutputDocument,
 } from './ocrEngine.js';
+import { PdfiumDocument, withPdfDocument } from './pdfiumEngine.js';
 import {
   convertOfficeViaLibreOffice,
   detectLibreOffice,
@@ -43,6 +46,9 @@ export interface DocConvertResult {
   metadata?: FileMetadata;
   textPreview?: string;
   commandSummary?: string;
+  /** Set when the artifact is not in the requested target format (e.g. one image per PDF page inside a ZIP). */
+  outputFormat?: string;
+  archiveEntries?: ArchiveEntryInfo[];
 }
 
 const CHROME_CANDIDATES = [
@@ -651,9 +657,60 @@ function formatSubtitles(cues: SubtitleCue[], target: 'srt' | 'vtt' | 'ass'): st
   );
 }
 
+/** Documents up to this many pages are stitched into one long image unless the user picks another mode. */
+const AUTO_STITCH_MAX_PAGES = 8;
+const PDF_RASTER_SCALE = 2.0; // 144 DPI
+const STITCH_GAP = 24;
+
+/** Longest edge each encoder can represent, and the total pixel count sharp agrees to process. */
+const MAX_IMAGE_EDGE: Record<string, number> = { jpg: 65_535, webp: 16_383, avif: 16_384 };
+const MAX_STITCH_PIXELS = 268_000_000;
+
+function stitchedSize(sizes: Array<{ width: number; height: number }>): { width: number; height: number } {
+  return {
+    width: Math.max(...sizes.map((s) => s.width)),
+    height: sizes.reduce((sum, s) => sum + s.height, 0) + STITCH_GAP * (sizes.length - 1),
+  };
+}
+
+function fitsInOneImage(size: { width: number; height: number }, targetFormat: string): boolean {
+  const edge = MAX_IMAGE_EDGE[targetFormat] ?? Number.MAX_SAFE_INTEGER;
+  return size.width <= edge && size.height <= edge && size.width * size.height <= MAX_STITCH_PIXELS;
+}
+
+async function encodeRasterPage(
+  png: Buffer,
+  targetFormat: string,
+  outputPath: string,
+  quality: number,
+  tempDir: string
+): Promise<void> {
+  if (targetFormat === 'bmp') {
+    const tmpPng = path.join(tempDir, `pdf-img-${Date.now()}-${nanoid(6)}.png`);
+    await fs.writeFile(tmpPng, png);
+    try {
+      await runFfmpeg(['-y', '-i', tmpPng, outputPath]);
+    } finally {
+      await fs.unlink(tmpPng).catch(() => {});
+    }
+    return;
+  }
+  let pipe = sharp(png);
+  if (targetFormat === 'jpg') pipe = pipe.flatten({ background: '#ffffff' }).jpeg({ quality, mozjpeg: true });
+  else if (targetFormat === 'webp') pipe = pipe.webp({ quality, effort: 5 });
+  else if (targetFormat === 'avif') pipe = pipe.avif({ quality: Math.min(92, quality), effort: 4 });
+  else if (targetFormat === 'tiff') pipe = pipe.tiff({ quality, compression: 'lzw' });
+  else pipe = pipe.png({ compressionLevel: 7 });
+  await pipe.toFile(outputPath);
+}
+
 /**
- * Render PDF pages directly to high-DPI raster image using MuPDF WASM + Sharp.
- * Supports single-page direct export and clean vertical stitching for multi-page documents.
+ * Render PDF pages to raster images using PDFium WASM + Sharp.
+ *  - 'first': page 1 only
+ *  - 'stitch': every page in one long image (rejected when it exceeds what the image format can hold)
+ *  - 'pages': one image per page inside a ZIP archive
+ * Without an explicit mode, short documents are stitched and longer ones are exported page by page,
+ * so no page is ever dropped silently.
  */
 async function renderPdfToRasterImage(
   pdfPath: string,
@@ -661,110 +718,122 @@ async function renderPdfToRasterImage(
   outputPath: string,
   options: ConversionOptions,
   tempDir: string,
-  onProgress?: (pct: number, msg: string) => void
+  documentName: string,
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
 ): Promise<DocConvertResult> {
-  onProgress?.(25, 'MuPDF 正在栅格化渲染 PDF 页面');
-  const mupdf = await import('mupdf');
-  const bytes = await fs.readFile(pdfPath);
-  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
-  const totalPages = Math.max(1, doc.countPages());
-  const maxPages = options.pdfPageMode === 'first' ? 1 : Math.min(totalPages, 8);
-  const scale = 2.0; // ~144-192 DPI crisp rendering
-
-  const renderedPages: Array<{ buf: Buffer; width: number; height: number }> = [];
-  for (let i = 0; i < maxPages; i++) {
-    const page = doc.loadPage(i);
-    const pixmap = page.toPixmap(mupdf.Matrix.scale(scale, scale), mupdf.ColorSpace.DeviceRGB, false, true);
-    const pngBytes = Buffer.from(pixmap.asPNG());
-    const meta = await sharp(pngBytes).metadata();
-    renderedPages.push({
-      buf: pngBytes,
-      width: meta.width || 1190,
-      height: meta.height || 1684,
-    });
-    onProgress?.(25 + Math.round(((i + 1) / maxPages) * 45), `已渲染第 ${i + 1}/${maxPages} 页`);
-  }
-
-  let basePng: Buffer;
-  let finalW: number;
-  let finalH: number;
-
-  if (renderedPages.length === 1) {
-    basePng = renderedPages[0].buf;
-    finalW = renderedPages[0].width;
-    finalH = renderedPages[0].height;
-  } else {
-    const gap = 24;
-    finalW = Math.max(...renderedPages.map((p) => p.width));
-    finalH = renderedPages.reduce((sum, p) => sum + p.height, 0) + gap * (renderedPages.length - 1);
-    const composites: sharp.OverlayOptions[] = [];
-    let top = 0;
-    for (const p of renderedPages) {
-      composites.push({ input: p.buf, top, left: Math.floor((finalW - p.width) / 2) });
-      top += p.height + gap;
-    }
-    basePng = await sharp({
-      create: { width: finalW, height: finalH, channels: 4, background: { r: 242, g: 244, b: 248, alpha: 1 } },
-    })
-      .composite(composites)
-      .png()
-      .toBuffer();
-  }
-
-  onProgress?.(80, `正在编码为 ${targetFormat.toUpperCase()}`);
+  onProgress?.(20, 'PDFium 正在解析 PDF 页面');
   const quality = Math.min(100, Math.max(10, options.quality ?? 88));
+  const bytes = await fs.readFile(pdfPath);
 
-  if (targetFormat === 'bmp') {
-    const tmpPng = path.join(tempDir, `pdf-img-${Date.now()}-${nanoid(6)}.png`);
-    await fs.writeFile(tmpPng, basePng);
-    try {
-      await runFfmpeg(['-y', '-i', tmpPng, outputPath]);
-    } finally {
-      await fs.unlink(tmpPng).catch(() => {});
+  return withPdfDocument(bytes, async (doc) => {
+    const totalPages = doc.pageCount;
+    if (totalPages < 1) throw new Error('源 PDF 不包含任何有效页面');
+
+    const sizes = Array.from({ length: totalPages }, (_, i) => {
+      const { width, height } = doc.getPageSize(i);
+      return {
+        width: Math.max(1, Math.round(width * PDF_RASTER_SCALE)),
+        height: Math.max(1, Math.round(height * PDF_RASTER_SCALE)),
+      };
+    });
+    const stitched = stitchedSize(sizes);
+    const canStitch = fitsInOneImage(stitched, targetFormat);
+
+    let mode = options.pdfPageMode;
+    if (!mode) mode = totalPages <= AUTO_STITCH_MAX_PAGES && canStitch ? 'stitch' : 'pages';
+    if (totalPages === 1) mode = 'first';
+    if (mode === 'stitch' && !canStitch) {
+      throw new Error(
+        `共 ${totalPages} 页，拼接后的长图 (${stitched.width}×${stitched.height}) 超出 ${targetFormat.toUpperCase()} 的尺寸上限，请改用「每页一张」导出`
+      );
     }
-  } else {
-    let pipe = sharp(basePng);
-    if (targetFormat === 'jpg') pipe = pipe.flatten({ background: '#ffffff' }).jpeg({ quality, mozjpeg: true });
-    else if (targetFormat === 'webp') pipe = pipe.webp({ quality, effort: 5 });
-    else if (targetFormat === 'avif') pipe = pipe.avif({ quality: Math.min(92, quality), effort: 4 });
-    else if (targetFormat === 'tiff') pipe = pipe.tiff({ quality, compression: 'lzw' });
-    else pipe = pipe.png({ compressionLevel: 7 });
-    await pipe.toFile(outputPath);
-  }
 
-  onProgress?.(100, `PDF 页面图像渲染完成 (${maxPages}/${totalPages} 页)`);
-  return {
-    outputPath,
-    engineUsed: 'MuPDF WASM + Sharp',
-    metadata: { width: finalW, height: finalH, pages: totalPages, format: targetFormat.toUpperCase() },
-    commandSummary: `mupdf render scale=${scale}x pages=${maxPages}/${totalPages} -> ${targetFormat}`,
-  };
+    const reportPage = (i: number, count: number) =>
+      onProgress?.(22 + Math.round(((i + 1) / count) * 55), `已渲染第 ${i + 1}/${count} 页`);
+
+    if (mode === 'pages') {
+      const zip = new JSZip();
+      const stem = documentName.replace(/\.[^.]+$/, '') || 'document';
+      const ext = FORMAT_BY_ID[targetFormat]?.ext ?? targetFormat;
+      const padWidth = Math.max(2, String(totalPages).length);
+      const archiveEntries: ArchiveEntryInfo[] = [];
+      const pagePath = path.join(tempDir, `pdf-page-${Date.now()}-${nanoid(6)}.${ext}`);
+      try {
+        for (let i = 0; i < totalPages; i++) {
+          if (signal?.aborted) throw new ConversionCancelledError();
+          const { png } = await doc.renderPagePng(i, PDF_RASTER_SCALE);
+          await encodeRasterPage(png, targetFormat, pagePath, quality, tempDir);
+          const encoded = await fs.readFile(pagePath);
+          const name = `${stem}_page-${String(i + 1).padStart(padWidth, '0')}.${ext}`;
+          zip.file(name, encoded, { compression: targetFormat === 'bmp' ? 'DEFLATE' : 'STORE' });
+          archiveEntries.push({ name, size: encoded.length, isDir: false });
+          reportPage(i, totalPages);
+        }
+      } finally {
+        await fs.unlink(pagePath).catch(() => {});
+      }
+      onProgress?.(90, `正在打包 ${totalPages} 张页面图像`);
+      await fs.writeFile(outputPath, await zip.generateAsync({ type: 'nodebuffer' }));
+      onProgress?.(100, `PDF 已逐页导出为 ${totalPages} 张图像`);
+      return {
+        outputPath,
+        outputFormat: 'zip',
+        archiveEntries,
+        engineUsed: 'PDFium WASM + Sharp',
+        metadata: { pages: totalPages, entries: totalPages, format: 'ZIP' },
+        commandSummary: `pdfium render scale=${PDF_RASTER_SCALE}x pages=${totalPages}/${totalPages} -> ${targetFormat} (zip)`,
+      };
+    }
+
+    const pageCount = mode === 'first' ? 1 : totalPages;
+    const pages: Array<{ png: Buffer; width: number; height: number }> = [];
+    for (let i = 0; i < pageCount; i++) {
+      if (signal?.aborted) throw new ConversionCancelledError();
+      pages.push(await doc.renderPagePng(i, PDF_RASTER_SCALE));
+      reportPage(i, pageCount);
+    }
+
+    let basePng = pages[0].png;
+    let { width: finalW, height: finalH } = pages[0];
+    if (pages.length > 1) {
+      ({ width: finalW, height: finalH } = stitchedSize(pages));
+      let top = 0;
+      const composites = pages.map((p) => {
+        const layer = { input: p.png, top, left: Math.floor((finalW - p.width) / 2) };
+        top += p.height + STITCH_GAP;
+        return layer;
+      });
+      basePng = await sharp({
+        create: { width: finalW, height: finalH, channels: 3, background: { r: 242, g: 244, b: 248 } },
+      })
+        .composite(composites)
+        .png({ compressionLevel: 3 })
+        .toBuffer();
+    }
+
+    onProgress?.(82, `正在编码为 ${targetFormat.toUpperCase()}`);
+    await encodeRasterPage(basePng, targetFormat, outputPath, quality, tempDir);
+    onProgress?.(100, `PDF 页面图像渲染完成 (${pageCount}/${totalPages} 页)`);
+    return {
+      outputPath,
+      engineUsed: 'PDFium WASM + Sharp',
+      metadata: { width: finalW, height: finalH, pages: pageCount, format: targetFormat.toUpperCase() },
+      commandSummary: `pdfium render scale=${PDF_RASTER_SCALE}x pages=${pageCount}/${totalPages} -> ${targetFormat}`,
+    };
+  });
 }
 
 async function extractPdfText(inputPath: string): Promise<{ text: string; pages: number }> {
   const buffer = await fs.readFile(inputPath);
-
-  // Primary: MuPDF WASM handles modern PDF 1.7/2.0 object streams, CJK fonts, and complex xrefs cleanly
-  try {
-    const mupdf = await import('mupdf');
-    const doc = mupdf.Document.openDocument(buffer, 'application/pdf');
-    const pages = Math.max(1, doc.countPages());
+  return withPdfDocument(buffer, (doc) => {
     const chunks: string[] = [];
-    for (let i = 0; i < pages; i++) {
-      const page = doc.loadPage(i);
-      const st = page.toStructuredText('preserve-whitespace');
-      const txt = st.asText().trim();
+    for (let i = 0; i < doc.pageCount; i++) {
+      const txt = doc.getPageText(i).trim();
       if (txt) chunks.push(txt);
     }
-    return { text: chunks.join('\n\n'), pages };
-  } catch {
-    // Fallback to pdf-parse if MuPDF encounters an unusual stream
-    const { createRequire } = await import('node:module');
-    const req = createRequire(import.meta.url);
-    const pdfParseFn = req('pdf-parse/lib/pdf-parse.js') as (buf: Buffer) => Promise<{ text: string; numpages: number }>;
-    const parsed = await pdfParseFn(buffer);
-    return { text: parsed.text || '', pages: parsed.numpages || 1 };
-  }
+    return { text: chunks.join('\n\n'), pages: Math.max(1, doc.pageCount) };
+  });
 }
 
 async function ocrScannedPdfToDocument(
@@ -776,13 +845,10 @@ async function ocrScannedPdfToDocument(
   onProgress?: (pct: number, msg: string) => void,
   signal?: AbortSignal
 ): Promise<DocConvertResult> {
-  const mupdf = await import('mupdf');
-  const bytes = await fs.readFile(inputPath);
-  const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
-  const totalPages = Math.max(1, doc.countPages());
+  const doc = await PdfiumDocument.open(await fs.readFile(inputPath));
+  const totalPages = doc.pageCount;
   const maxPages = Math.min(totalPages, 30);
   const scale = 2.5; // ~180–220 DPI for crisp Chinese/English glyph clarity
-  const matrix = mupdf.Matrix.scale(scale, scale);
 
   const ocrPages: Array<{ pageNumber: number; text: string }> = [];
   let engineUsed = 'Offline OCR';
@@ -795,26 +861,19 @@ async function ocrScannedPdfToDocument(
         18 + Math.round(((i + 0.3) / maxPages) * 70),
         `离线 OCR 正在识别第 ${i + 1}/${maxPages} 页...`
       );
-      const page = doc.loadPage(i);
       const tmpPng = path.join(tempDir, `pdf-ocr-p${i + 1}-${Date.now()}-${nanoid(6)}.png`);
       try {
-        const pixmap = page.toPixmap(matrix, mupdf.ColorSpace.DeviceRGB, false, true);
-        try {
-          await fs.writeFile(tmpPng, Buffer.from(pixmap.asPNG()));
-        } finally {
-          pixmap.destroy();
-        }
+        await fs.writeFile(tmpPng, (await doc.renderPagePng(i, scale)).png);
         const rec = await recognizeImageFile(tmpPng, tempDir, options.ocrLanguage || 'auto', signal);
-        engineUsed = `MuPDF + ${rec.engineUsed}`;
+        engineUsed = `PDFium + ${rec.engineUsed}`;
         languageUsed = rec.languageUsed;
         ocrPages.push({ pageNumber: i + 1, text: rec.text });
       } finally {
-        page.destroy();
         await fs.unlink(tmpPng).catch(() => {});
       }
     }
   } finally {
-    doc.destroy();
+    doc.close();
   }
 
   onProgress?.(92, `正在导出 OCR ${targetFormat.toUpperCase()} 文档...`);
@@ -831,7 +890,8 @@ export async function convertDocument(
   options: ConversionOptions,
   tempDir: string,
   onProgress?: (pct: number, msg: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  documentName = path.basename(inputPath)
 ): Promise<DocConvertResult> {
   if (signal?.aborted) throw new ConversionCancelledError();
   onProgress?.(20, `读取并解析 ${sourceFormat.toUpperCase()} 文档结构`);
@@ -873,18 +933,18 @@ export async function convertDocument(
     };
   }
 
-  // PDF -> Raster Image directly via MuPDF WASM
+  // PDF -> Raster Image directly via PDFium WASM
   if (sourceFormat === 'pdf' && ['png', 'jpg', 'webp', 'avif', 'tiff', 'bmp'].includes(targetFormat)) {
-    return renderPdfToRasterImage(inputPath, targetFormat, outputPath, options, tempDir, onProgress);
+    return renderPdfToRasterImage(inputPath, targetFormat, outputPath, options, tempDir, documentName, onProgress, signal);
   }
 
-  // HTML -> Raster Image via Chromium PDF -> MuPDF WASM
+  // HTML -> Raster Image via Chromium PDF -> PDFium WASM
   if (sourceFormat === 'html' && ['png', 'jpg', 'webp'].includes(targetFormat)) {
     const rawHtml = await fs.readFile(inputPath, 'utf-8');
     const tmpPdf = path.join(tempDir, `html-snap-${Date.now()}-${nanoid(6)}.pdf`);
     try {
       await renderHtmlToPdf(rawHtml, tmpPdf, options, tempDir);
-      return await renderPdfToRasterImage(tmpPdf, targetFormat, outputPath, options, tempDir, onProgress);
+      return await renderPdfToRasterImage(tmpPdf, targetFormat, outputPath, options, tempDir, documentName, onProgress, signal);
     } finally {
       await fs.unlink(tmpPdf).catch(() => {});
     }
@@ -918,7 +978,7 @@ export async function convertDocument(
     try {
       const engine = await convertOfficeViaLibreOffice(inputPath, 'pdf', tmpPdf, tempDir, signal);
       if (['png', 'jpg', 'webp'].includes(targetFormat)) {
-        const raster = await renderPdfToRasterImage(tmpPdf, targetFormat, outputPath, options, tempDir, onProgress);
+        const raster = await renderPdfToRasterImage(tmpPdf, targetFormat, outputPath, options, tempDir, documentName, onProgress, signal);
         return {
           ...raster,
           engineUsed: `${engine} + ${raster.engineUsed}`,
@@ -936,7 +996,7 @@ export async function convertDocument(
         onProgress?.(100, `${sourceFormat.toUpperCase()} -> HTML 完成`);
         return {
           outputPath,
-          engineUsed: `${engine} + MuPDF`,
+          engineUsed: `${engine} + PDFium`,
           metadata: { pages: extracted.pages, chars: textOut.length, format: 'HTML' },
           textPreview: fullHtml.slice(0, 10000),
           commandSummary: `soffice -> pdf -> html`,
@@ -946,7 +1006,7 @@ export async function convertDocument(
       onProgress?.(100, `${sourceFormat.toUpperCase()} 文本提取完成`);
       return {
         outputPath,
-        engineUsed: `${engine} + MuPDF`,
+        engineUsed: `${engine} + PDFium`,
         metadata: { pages: extracted.pages, chars: textOut.length, format: targetFormat.toUpperCase() },
         textPreview: textOut.slice(0, 10000),
         commandSummary: `soffice -> pdf -> ${targetFormat}`,
@@ -1114,7 +1174,7 @@ export async function convertDocument(
   onProgress?.(100, '纯文本提取完成');
   return {
     outputPath,
-    engineUsed: sourceFormat === 'pdf' ? 'MuPDF WASM' : 'Morpho Text Engine',
+    engineUsed: sourceFormat === 'pdf' ? 'PDFium WASM' : 'Morpho Text Engine',
     metadata: { pages: pageCount, lines: plainText.split(/\r?\n/).length, chars: plainText.length, format: 'TXT' },
     textPreview: plainText.slice(0, 10000),
     commandSummary: `${sourceFormat} -> txt`,

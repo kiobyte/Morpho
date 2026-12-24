@@ -2,6 +2,7 @@
   "name": "morpho-converter-factory",
   "version": "2.0.1",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "main": "dist-electron/main.js",
   "bin": {
@@ -16,6 +17,7 @@
     "dist:installer": "pnpm run build && electron-builder --win --x64 --publish never",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "pnpm run typecheck && pnpm run build && node --test --test-concurrency=1 tests/*.test.mjs",
+    "notices": "node scripts/generate-third-party-notices.mjs",
     "test:quick": "node --test --test-concurrency=1 tests/registry-sniffer.test.mjs tests/api-concurrency-security.test.mjs"
   },
   "build": {
@@ -30,7 +32,7 @@
       "dist-server/server/engines/win-ocr.ps1",
       "node_modules/sharp/**/*",
       "node_modules/@img/**/*",
-      "node_modules/mupdf/**/*"
+      "node_modules/@embedpdf/pdfium/**/*"
     ],
     "npmRebuild": false,
     "compression": "normal",
@@ -43,6 +45,8 @@
       "dist-electron/**/*",
       "assets/**/*",
       "package.json",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.txt",
       "!dist-server/**/*.map",
       "!dist-electron/**/*.map",
       "!node_modules/@phosphor-icons/**/*",
@@ -97,6 +101,7 @@
     }
   },
   "dependencies": {
+    "@embedpdf/pdfium": "2.15.1",
     "@fontsource/jetbrains-mono": "^5.2.5",
     "@fontsource/plus-jakarta-sans": "^5.2.5",
     "@fontsource/space-grotesk": "^5.2.5",
@@ -113,11 +118,9 @@
     "marked": "^15.0.12",
     "motion": "^12.15.0",
     "multer": "^2.0.0",
-    "mupdf": "^1.28.6",
     "nanoid": "^5.1.5",
     "papaparse": "^5.5.3",
     "pdf-lib": "^1.17.1",
-    "pdf-parse": "^1.1.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "sharp": "^0.34.2",

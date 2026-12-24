@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { nanoid } from 'nanoid';
-import { PDFDocument } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFObject, PDFRawStream, PDFRef, PDFStream } from 'pdf-lib';
 import sharp from 'sharp';
 import JSZip from 'jszip';
 import type {
@@ -14,6 +15,7 @@ import type {
 } from '../../shared/types.js';
 import { parsePdfPageRange } from '../../shared/pdfRange.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
+import { PdfPasswordRequiredError, withPdfDocument } from './pdfiumEngine.js';
 
 export interface PdfToolboxResult {
   outputPath: string;
@@ -71,29 +73,62 @@ function assertNotCancelled(signal?: AbortSignal): void {
 }
 
 /**
- * Load a PDF into pdf-lib, falling back to MuPDF structural re-save when encountering
- * exotic xref/object-stream variants that pdf-lib struggles to parse directly.
+ * Load a PDF into pdf-lib for page-level editing. pdf-lib cannot decrypt, so encrypted files (and files whose
+ * structure it cannot parse) are first rewritten by PDFium. Files that need a password to open are rejected.
  */
-async function loadPdfDocumentSafe(bytes: Buffer | Uint8Array): Promise<PDFDocument> {
+async function loadPdfForEditing(bytes: Uint8Array): Promise<PDFDocument> {
   try {
-    return await PDFDocument.load(bytes, { ignoreEncryption: true });
-  } catch (primaryErr) {
-    const mupdf = await import('mupdf');
-    const doc = mupdf.Document.openDocument(bytes, 'application/pdf');
-    try {
-      const pdfDoc = doc.asPDF();
-      if (!pdfDoc) throw primaryErr;
-      const buf = pdfDoc.saveToBuffer('compress,garbage=2');
-      try {
-        const normalized = Buffer.from(buf.asUint8Array());
-        return await PDFDocument.load(normalized, { ignoreEncryption: true });
-      } finally {
-        buf.destroy();
-      }
-    } finally {
-      doc.destroy();
+    const doc = await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false });
+    if (!doc.isEncrypted && doc.getPageCount() > 0) return doc;
+  } catch {
+    // Unusual structure: let PDFium repair it below
+  }
+  const normalized = await withPdfDocument(bytes, (doc) => doc.saveDecrypted());
+  return PDFDocument.load(normalized, { updateMetadata: false });
+}
+
+/** Lossless shrink: drops unreachable objects, deflates raw streams and packs objects into object streams. */
+async function rebuildPdfLossless(bytes: Uint8Array): Promise<Buffer> {
+  const doc = await loadPdfForEditing(bytes);
+  const { context } = doc;
+  const reachable = new Set<PDFRef>();
+  const pending: PDFObject[] = [context.trailerInfo.Root, context.trailerInfo.Info].filter(
+    (o): o is PDFObject => o !== undefined
+  );
+  while (pending.length > 0) {
+    const obj = pending.pop()!;
+    if (obj instanceof PDFRef) {
+      if (reachable.has(obj)) continue;
+      reachable.add(obj);
+      const target = context.lookup(obj);
+      if (target) pending.push(target);
+    } else if (obj instanceof PDFArray) {
+      pending.push(...obj.asArray());
+    } else if (obj instanceof PDFDict) {
+      pending.push(...obj.values());
+    } else if (obj instanceof PDFStream) {
+      pending.push(obj.dict);
     }
   }
+
+  const filterKey = PDFName.of('Filter');
+  for (const [ref, obj] of context.enumerateIndirectObjects()) {
+    if (!reachable.has(ref)) {
+      context.delete(ref);
+    } else if (
+      obj instanceof PDFRawStream &&
+      !obj.dict.has(filterKey) &&
+      obj.dict.get(PDFName.of('Type')) !== PDFName.of('Metadata')
+    ) {
+      const deflated = deflateSync(obj.contents, { level: 9 });
+      if (deflated.length < obj.contents.length) {
+        obj.dict.set(filterKey, PDFName.of('FlateDecode'));
+        obj.dict.delete(PDFName.of('DecodeParms'));
+        context.assign(ref, PDFRawStream.of(obj.dict, deflated));
+      }
+    }
+  }
+  return Buffer.from(await doc.save({ useObjectStreams: true, updateFieldAppearances: false, addDefaultPage: false }));
 }
 
 /**
@@ -118,7 +153,9 @@ export async function mergePdfs(
     assertNotCancelled(signal);
     const item = inputs[i];
     const bytes = await fs.readFile(item.filePath);
-    const srcDoc = await loadPdfDocumentSafe(bytes);
+    const srcDoc = await loadPdfForEditing(bytes).catch((err) => {
+      throw err instanceof PdfPasswordRequiredError ? new PdfPasswordRequiredError(item.originalName) : err;
+    });
     const indices = srcDoc.getPageIndices();
     const copiedPages = await mergedDoc.copyPages(srcDoc, indices);
     for (const page of copiedPages) {
@@ -283,7 +320,7 @@ export async function splitPdf(
   onProgress?.(12, '正在解析 PDF 页面结构');
 
   const srcBytes = await fs.readFile(inputPath);
-  const srcDoc = await loadPdfDocumentSafe(srcBytes);
+  const srcDoc = await loadPdfForEditing(srcBytes);
   const totalPages = srcDoc.getPageCount();
   if (totalPages < 1) {
     throw new Error('源 PDF 不包含任何有效页面');
@@ -390,8 +427,8 @@ export async function splitPdf(
 }
 
 /**
- * 4. Compress a PDF using MuPDF WASM resampling + Sharp MozJPEG (with automatic
- * MuPDF lossless structural deflate comparison so tiny vector-only PDFs never bloat).
+ * 4. Compress a PDF by re-rendering pages with PDFium + Sharp MozJPEG, automatically falling back to a
+ * lossless structural rebuild when that is smaller, so tiny vector-only PDFs never bloat.
  */
 export async function compressPdf(
   inputPath: string,
@@ -411,105 +448,52 @@ export async function compressPdf(
   onProgress?.(10, `正在加载 PDF 进行压缩重采样 (${dpi} DPI · Q${quality})`);
 
   const srcBytes = await fs.readFile(inputPath);
-  const mupdf = await import('mupdf');
-  const doc = mupdf.Document.openDocument(srcBytes, 'application/pdf');
-
-  let totalPages = 0;
-  let losslessCandidate: Buffer | null = null;
   const rasterOutDoc = await PDFDocument.create();
+  let losslessCandidate: Buffer | null = null;
 
-  try {
-    totalPages = doc.countPages();
-    if (totalPages < 1) {
-      throw new Error('源 PDF 不包含任何有效页面');
-    }
+  const totalPages = await withPdfDocument(srcBytes, async (doc) => {
+    if (doc.pageCount < 1) throw new Error('源 PDF 不包含任何有效页面');
 
-    // Attempt MuPDF structural lossless deflate/garbage collection for size comparison (skipped if grayscale requested)
-    if (!grayscale) {
-      try {
-        const pdfDoc = doc.asPDF();
-        if (pdfDoc) {
-          const buf = pdfDoc.saveToBuffer('compress,compress-images,compress-fonts,garbage=4');
-          try {
-            losslessCandidate = Buffer.from(buf.asUint8Array());
-          } finally {
-            buf.destroy();
-          }
-        }
-      } catch {
-        losslessCandidate = null;
-      }
-    }
+    // Structural rebuild for size comparison (skipped when grayscale is explicitly requested)
+    if (!grayscale) losslessCandidate = await rebuildPdfLossless(srcBytes).catch(() => null);
 
     const baseScale = dpi / 72;
-    const colorSpace = grayscale ? mupdf.ColorSpace.DeviceGray : mupdf.ColorSpace.DeviceRGB;
-    const expectedChannels: 1 | 3 = grayscale ? 1 : 3;
-
-    for (let i = 0; i < totalPages; i++) {
+    for (let i = 0; i < doc.pageCount; i++) {
       assertNotCancelled(signal);
-      const page = doc.loadPage(i);
-      try {
-        const bounds = page.getBounds();
-        const pageW = Math.max(1, bounds[2] - bounds[0]) || 595.28;
-        const pageH = Math.max(1, bounds[3] - bounds[1]) || 841.89;
+      const { width: pageW, height: pageH } = doc.getPageSize(i);
 
-        // Guard against extreme poster dimensions causing WASM OOM
-        const maxSideAtScale = Math.max(pageW, pageH) * baseScale;
-        const effScale = maxSideAtScale > MAX_RASTER_DIM ? MAX_RASTER_DIM / Math.max(pageW, pageH) : baseScale;
+      // Guard against extreme poster dimensions causing WASM OOM
+      const scale = Math.min(baseScale, MAX_RASTER_DIM / Math.max(pageW, pageH, 1));
+      const { data, width, height, channels } = doc.renderPage(i, scale, { grayscale });
+      const jpg = await sharp(data, { raw: { width, height, channels } })
+        .toColourspace(grayscale ? 'b-w' : 'srgb')
+        .jpeg({ quality, mozjpeg: true })
+        .toBuffer();
 
-        const pixmap = page.toPixmap(mupdf.Matrix.scale(effScale, effScale), colorSpace, false, true);
-        let jpgBuf: Buffer;
-        try {
-          const pw = pixmap.getWidth();
-          const ph = pixmap.getHeight();
-          const stride = pixmap.getStride();
-          if (pw > 0 && ph > 0 && stride === pw * expectedChannels) {
-            const rawPixels = Buffer.from(pixmap.getPixels());
-            jpgBuf = await sharp(rawPixels, {
-              raw: { width: pw, height: ph, channels: expectedChannels },
-            })
-              .jpeg({ quality, mozjpeg: true })
-              .toBuffer();
-          } else {
-            // Safe fallback via PNG if stride has row padding
-            const pngBuf = Buffer.from(pixmap.asPNG());
-            let pipe = sharp(pngBuf);
-            if (grayscale) pipe = pipe.grayscale();
-            jpgBuf = await pipe.flatten({ background: '#ffffff' }).jpeg({ quality, mozjpeg: true }).toBuffer();
-          }
-        } finally {
-          pixmap.destroy();
-        }
-
-        const embedded = await rasterOutDoc.embedJpg(jpgBuf);
-        const outPage = rasterOutDoc.addPage([pageW, pageH]);
-        outPage.drawImage(embedded, { x: 0, y: 0, width: pageW, height: pageH });
-      } finally {
-        page.destroy();
-      }
-
+      const embedded = await rasterOutDoc.embedJpg(jpg);
+      rasterOutDoc.addPage([pageW, pageH]).drawImage(embedded, { x: 0, y: 0, width: pageW, height: pageH });
       onProgress?.(
-        15 + Math.round(((i + 1) / totalPages) * 75),
-        `正在重采样压缩第 ${i + 1}/${totalPages} 页 (${dpi} DPI)`
+        15 + Math.round(((i + 1) / doc.pageCount) * 75),
+        `正在重采样压缩第 ${i + 1}/${doc.pageCount} 页 (${dpi} DPI)`
       );
     }
-  } finally {
-    doc.destroy();
-  }
+    return doc.pageCount;
+  });
 
   assertNotCancelled(signal);
   onProgress?.(94, '正在封装压缩后的 PDF 文档');
   const rasterBytes = Buffer.from(await rasterOutDoc.save({ useObjectStreams: true }));
 
-  // Pick the smaller output between rasterized MozJPEG and lossless MuPDF structural deflate (unless grayscale was explicitly requested)
-  const useLossless = !grayscale && losslessCandidate !== null && losslessCandidate.length < rasterBytes.length;
-  const finalBytes = useLossless ? losslessCandidate! : rasterBytes;
+  // Keep whichever is smaller: re-rendered MozJPEG pages or the lossless structural rebuild
+  const lossless = losslessCandidate as Buffer | null;
+  const useLossless = lossless !== null && lossless.length < rasterBytes.length;
+  const finalBytes = useLossless ? lossless : rasterBytes;
 
   await fs.writeFile(outputPath, finalBytes);
 
   const strategyLabel = useLossless
-    ? 'MuPDF Structural Deflate'
-    : `MuPDF + MozJPEG (${dpi} DPI · Q${quality}${grayscale ? ' · Gray' : ''})`;
+    ? 'Lossless Structural Rebuild'
+    : `PDFium + MozJPEG (${dpi} DPI · Q${quality}${grayscale ? ' · Gray' : ''})`;
 
   onProgress?.(100, `PDF 压缩完成 (${totalPages} 页)`);
   return {
@@ -522,7 +506,7 @@ export async function compressPdf(
       format: 'PDF',
     },
     commandSummary: useLossless
-      ? `pdf-compress lossless garbage=4 pages=${totalPages}`
+      ? `pdf-compress lossless pages=${totalPages}`
       : `pdf-compress dpi=${dpi} q=${quality}${grayscale ? ' grayscale=1' : ''} pages=${totalPages}`,
   };
 }

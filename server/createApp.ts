@@ -29,6 +29,7 @@ import {
 } from './registry/formats.js';
 import { sniffFileFormat } from './registry/fileSniffer.js';
 import { ConversionManager, ConversionValidationError, type ProgressEvent } from './engines/router.js';
+import { PdfPasswordRequiredError } from './engines/pdfiumEngine.js';
 import {
   ConversionCancelledError,
   detectFfmpeg,
@@ -663,7 +664,8 @@ export async function startMorphoServer(options: {
       res.status(499).json({ error: err.message, cancelled: true });
       return;
     }
-    const status = err instanceof ConversionValidationError ? err.statusCode : 500;
+    const status =
+      err instanceof ConversionValidationError || err instanceof PdfPasswordRequiredError ? err.statusCode : 500;
     res.status(status).json({ error: err instanceof Error ? err.message : fallbackMessage });
   }
 
@@ -852,7 +854,7 @@ export async function startMorphoServer(options: {
     }
   });
 
-  // 8f. PDF Toolbox — Compress PDF via MuPDF resampling + MozJPEG / structural deflate
+  // 8f. PDF Toolbox — Compress PDF via PDFium resampling + MozJPEG / structural deflate
   app.post('/api/pdf/compress', async (req, res) => {
     try {
       const {
@@ -1194,7 +1196,7 @@ export async function startMorphoServer(options: {
       const status =
         err instanceof PipelineValidationError
           ? err.statusCode
-          : err instanceof ConversionValidationError
+          : err instanceof ConversionValidationError || err instanceof PdfPasswordRequiredError
             ? err.statusCode
             : 500;
       res.status(status).json({ error: err instanceof Error ? err.message : '流水线执行失败' });

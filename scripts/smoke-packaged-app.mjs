@@ -41,7 +41,7 @@ const expectedRuntimeDeps = [
   'cors',
   'multer',
   'sharp',
-  'mupdf',
+  '@embedpdf/pdfium',
   'pdf-lib',
   'docx',
   'xlsx',
@@ -127,7 +127,7 @@ try {
   assert.equal(webpResult.outputFormat, 'webp');
   assert.ok(webpResult.outputSize > 0, 'WebP output should be non-empty');
 
-  // 4. Real PDF + MuPDF check (PNG -> PDF -> PNG rasterize via mupdf WASM)
+  // 4. Real PDF + PDFium check (PNG -> PDF -> PNG rasterized via PDFium WASM)
   const pdfConvRes = await fetch(`${handle.url}/api/convert`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
@@ -142,6 +142,22 @@ try {
   const { result: pdfResult } = await pdfConvRes.json();
   assert.equal(pdfResult.outputFormat, 'pdf');
   assert.ok(pdfResult.outputSize > 0, 'PDF output should be non-empty');
+
+  const regPdfRes = await fetch(`${handle.url}/api/register-paths`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+    body: JSON.stringify({ paths: [pdfResult.savedPath] }),
+  });
+  assert.equal(regPdfRes.status, 200, 'Packaged PDF registration should succeed');
+  const pdfFile = (await regPdfRes.json()).files[0];
+  assert.equal(pdfFile.metadata?.pages, 1, 'PDFium should read the page count inside the package');
+  const rasterRes = await fetch(`${handle.url}/api/convert`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+    body: JSON.stringify({ uploadId: pdfFile.id, targetFormat: 'png', outputMode: 'custom', customOutputDir: outDir }),
+  });
+  assert.equal(rasterRes.status, 200, 'Packaged PDF -> PNG rasterization should succeed');
+  assert.equal((await rasterRes.json()).result.outputFormat, 'png');
 
   console.log(
     `[Morpho Smoke] PASS! formats=${caps.totalFormats}, sharp WebP=${webpResult.outputSize}B, pdf-lib PDF=${pdfResult.outputSize}B`

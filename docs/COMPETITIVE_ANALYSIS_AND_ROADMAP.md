@@ -54,7 +54,7 @@
   - [x] `ParameterConsole` 全面释放隐藏/新增高级参数 UI（裁剪/抽帧/变速/编码器/底色/ICO 尺寸/CSV 分隔符/PDF 纸张尺寸）
   - [x] 任务实时取消（Abort + Kill 子进程）与历史记录/偏好 `localStorage` 持久化
 - **✅ Phase 2（v1.2 · 已全部完成，Task 1.2-A/B/C/D 全量通过 Windows CI）**
-  - [x] PDF 实用工具箱（多 PDF 合并 / 按页范围拆分 / 多图合 PDF / MuPDF+MozJPEG 压缩，复用 `pdf-lib` + `mupdf`）
+  - [x] PDF 实用工具箱（多 PDF 合并 / 按页范围拆分 / 多图合 PDF / PDFium+MozJPEG 压缩，复用 `pdf-lib` + `@embedpdf/pdfium`）
   - [x] 图像目标体积压缩、文字水印/裁剪、批量重命名模板（Task 1.2-B）
   - [x] 用户自定义预设与 `Alt+Q` 悬浮转盘实时联动（Task 1.2-C）
   - [x] `7z` / `RAR` 解包打包（7-Zip 托管）+ Windows 原生离线中文 OCR 与扫描 PDF 自动 OCR（Task 1.2-D）

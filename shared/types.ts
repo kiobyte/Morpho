@@ -79,7 +79,7 @@ export interface ConversionOptions {
   // Document & PDF Toolbox options
   pdfTheme?: 'swiss' | 'classic' | 'mono';
   pageSize?: 'A4' | 'Letter';
-  pdfPageMode?: 'stitch' | 'first';
+  pdfPageMode?: 'stitch' | 'first' | 'pages'; // Unset: stitch short documents, one image per page (ZIP) for longer ones
   pdfOperation?: 'compress' | 'split';
   pdfPageRange?: string;
   pdfSplitMode?: 'extract' | 'burst' | 'ranges';

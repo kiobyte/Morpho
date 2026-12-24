@@ -50,7 +50,7 @@ ${fileRows.join('\n')}
 - **74 种跨模态格式全覆盖**：图片 / 视频 / 音频 / PDF / Office（\`DOCX / PPTX / DOC / ODT / RTF\`）/ 表格与数据（\`JSON / YAML / TOML / CSV / XLSX / SQL / TS\`）/ 字幕 / 压缩包（\`ZIP / TAR / TAR.GZ / GZ / 7Z / RAR\`）。
 - **可视化多步流水线（Pipeline Studio）**：10 类可执行步骤 + 5 套精选模板 + 动态光流节点画布。
 - **自动监控文件夹（Watch Folder）**：新文件落入目录并写稳后静默后台转换，支持绑定个人预设与防死循环隔离。
-- **PDF 实用工具箱 & 离线 OCR**：多 PDF 合并、多图合单 PDF、按页拆分、MuPDF + MozJPEG 智能压缩、Windows 原生零体积离线中英 OCR。
+- **PDF 实用工具箱 & 离线 OCR**：多 PDF 合并、多图合单 PDF、按页拆分、PDFium + MozJPEG 智能压缩、Windows 原生零体积离线中英 OCR。
 - **资源管理器 \`Alt+Q\` 悬浮径向快转 & 个人预设同步**：绕过 Win11 右键二级折叠。
 
 > **安装提示**：本安装包为开源社区未签名构建，Windows SmartScreen 首次运行时如出现「Windows 已保护你的电脑」提示，点击「更多信息」→「仍要运行」即可。音视频引擎 FFmpeg 与 7-Zip 支持在应用「保存与偏好」中一键自动下载配置。

@@ -88,8 +88,8 @@ export const PIPELINE_STEP_CATALOG: PipelineStepMeta[] = [
     type: 'pdf-compress',
     titleZh: 'PDF 体积深度压缩',
     titleEn: 'Compress PDF Size',
-    descZh: 'MuPDF 重采样 + MozJPEG 压缩扫描件，自动保护矢量文档',
-    descEn: 'MuPDF resample + MozJPEG with automatic vector anti-bloat guard',
+    descZh: 'PDFium 重采样 + MozJPEG 压缩扫描件，自动保护矢量文档',
+    descEn: 'PDFium resample + MozJPEG with automatic vector anti-bloat guard',
     badge: 'SLIM',
     mode: 'per-file',
     defaultStep: {

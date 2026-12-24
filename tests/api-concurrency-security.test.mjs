@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import sharp from 'sharp';
-import * as mupdf from 'mupdf';
+import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
 
 import { startMorphoServer } from '../dist-server/server/createApp.js';
 
@@ -140,8 +140,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     });
     assert.equal(rPdf.status, 200);
     const { result } = await rPdf.json();
-    const doc = mupdf.Document.openDocument(await fs.readFile(result.savedPath), 'application/pdf');
-    const txt = doc.loadPage(0).toStructuredText('preserve-whitespace').asText();
+    const txt = await withPdfDocument(await fs.readFile(result.savedPath), (d) => d.getPageText(0));
     assert.ok(txt.includes('CLEAN_STATIC'));
     assert.ok(!txt.includes('SCRIPT_EXECUTED'), 'Headless Chrome executed embedded script in HTML->PDF!');
   });

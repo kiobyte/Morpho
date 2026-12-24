@@ -121,8 +121,8 @@ export function FormatDirectoryView({
 
   const routeEngineLabel = useMemo(() => {
     if (!activeTgt) return activeSrc.engine;
-    if (activeSrc.id === 'pdf' && activeTgt.category === 'image') return 'MuPDF WASM + Sharp';
-    if (activeSrc.id === 'pdf' && activeTgt.id === 'docx') return 'MuPDF WASM + docx';
+    if (activeSrc.id === 'pdf' && activeTgt.category === 'image') return 'PDFium WASM + Sharp';
+    if (activeSrc.id === 'pdf' && activeTgt.id === 'docx') return 'PDFium WASM + docx';
     return activeTgt.engine;
   }, [activeSrc.engine, activeSrc.id, activeTgt]);
 
