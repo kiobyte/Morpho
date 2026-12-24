@@ -484,7 +484,7 @@ test('v2.0 Standalone morpho-cli: formats, info, image convert (crop+target-kb+w
     assert.equal(webpMeta.width, webpMeta.height);
     assert.ok(webpBuf.length <= 82 * 1024);
 
-    // 4. morpho pdf merge <merged.pdf> <p1.pdf> <p2.pdf> --json
+    // 4. morpho pdf merge <p1.pdf> <p2.pdf> -o <merged.pdf> --json
     const p1 = path.join(tmpDir, 'a.pdf');
     const p2 = path.join(tmpDir, 'b.pdf');
     const mergedPdf = path.join(tmpDir, 'merged.pdf');
@@ -493,7 +493,7 @@ test('v2.0 Standalone morpho-cli: formats, info, image convert (crop+target-kb+w
 
     const mergeOut = await execFileAsync(
       process.execPath,
-      [cliScript, 'pdf', 'merge', mergedPdf, p1, p2, '--json'],
+      [cliScript, 'pdf', 'merge', p1, p2, '-o', mergedPdf, '--json'],
       { cwd: PROJECT_ROOT }
     );
     const mergeJson = JSON.parse(mergeOut.stdout);

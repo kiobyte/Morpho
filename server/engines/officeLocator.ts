@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { nanoid } from 'nanoid';
 import { ConversionCancelledError } from './mediaEngine.js';
 
@@ -16,16 +16,24 @@ let cachedOffice: LibreOfficeDetection | null = null;
 
 function getOfficeCandidates(): string[] {
   const candidates: string[] = [];
-  if (process.env.MORPHO_SOFFICE_PATH) {
-    candidates.push(process.env.MORPHO_SOFFICE_PATH);
+  const override = process.env.MORPHO_SOFFICE_PATH;
+  if (override) {
+    candidates.push(process.platform === 'win32' ? override.replace(/soffice\.exe$/i, 'soffice.com') : override);
   }
   if (process.platform === 'win32') {
-    candidates.push(
-      'C:\\Program Files\\LibreOffice\\program\\soffice.exe',
-      'C:\\Program Files (x86)\\LibreOffice\\program\\soffice.exe',
-      'soffice.exe',
-      'soffice'
-    );
+    // soffice.exe is a GUI-subsystem launcher that never reports back to the calling process;
+    // soffice.com is its console twin and the one meant for command line use.
+    const programDirs = [
+      process.env.ProgramW6432,
+      process.env.ProgramFiles,
+      process.env['ProgramFiles(x86)'],
+      'C:\\Program Files',
+      'C:\\Program Files (x86)',
+    ];
+    for (const dir of programDirs) {
+      if (dir) candidates.push(path.join(dir, 'LibreOffice', 'program', 'soffice.com'));
+    }
+    candidates.push('soffice.com');
   } else if (process.platform === 'darwin') {
     candidates.push(
       '/Applications/LibreOffice.app/Contents/MacOS/soffice',
@@ -38,7 +46,7 @@ function getOfficeCandidates(): string[] {
   return candidates;
 }
 
-function probeSoffice(cmd: string): Promise<{ ok: boolean; version?: string }> {
+function probeSoffice(cmd: string): Promise<{ ok: boolean; timedOut?: boolean; version?: string }> {
   return new Promise((resolve) => {
     try {
       const proc = spawn(cmd, ['--version'], { windowsHide: true });
@@ -49,8 +57,8 @@ function probeSoffice(cmd: string): Promise<{ ok: boolean; version?: string }> {
         try {
           proc.kill();
         } catch {}
-        resolve({ ok: false });
-      }, 4000);
+        resolve({ ok: false, timedOut: true });
+      }, 8000);
       proc.on('error', () => {
         clearTimeout(timer);
         resolve({ ok: false });
@@ -69,20 +77,19 @@ function probeSoffice(cmd: string): Promise<{ ok: boolean; version?: string }> {
   });
 }
 
-export function resetLibreOfficeCache(): void {
-  cachedOffice = null;
-}
-
 export async function detectLibreOffice(forceRefresh = false): Promise<LibreOfficeDetection> {
-  if (cachedOffice && !forceRefresh) return cachedOffice;
+  // A negative result is never cached: the user may install LibreOffice while Morpho is running
+  if (cachedOffice?.available && !forceRefresh) return cachedOffice;
 
   const tried = new Set<string>();
   for (const cmd of getOfficeCandidates()) {
     if (tried.has(cmd)) continue;
     tried.add(cmd);
-    if ((cmd.includes('/') || cmd.includes('\\')) && !existsSync(cmd)) continue;
+    const isExplicitPath = cmd.includes('/') || cmd.includes('\\');
+    if (isExplicitPath && !existsSync(cmd)) continue;
     const res = await probeSoffice(cmd);
-    if (res.ok) {
+    // An installed LibreOffice can be slow to answer on its first start; its presence on disk is proof enough
+    if (res.ok || (isExplicitPath && res.timedOut)) {
       cachedOffice = { available: true, version: res.version, command: cmd };
       return cachedOffice;
     }
@@ -90,6 +97,17 @@ export async function detectLibreOffice(forceRefresh = false): Promise<LibreOffi
 
   cachedOffice = { available: false };
   return cachedOffice;
+}
+
+/** soffice only launches the real worker process, so on Windows the whole tree has to be terminated. */
+function killProcessTree(proc: ChildProcess): void {
+  try {
+    if (process.platform === 'win32' && proc.pid) {
+      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => proc.kill());
+    } else {
+      proc.kill();
+    }
+  } catch {}
 }
 
 /**
@@ -145,9 +163,7 @@ export async function convertOfficeViaLibreOffice(
       const onAbort = () => {
         if (settled) return;
         settled = true;
-        try {
-          proc.kill();
-        } catch {}
+        killProcessTree(proc);
         reject(new ConversionCancelledError());
       };
       signal?.addEventListener('abort', onAbort, { once: true });

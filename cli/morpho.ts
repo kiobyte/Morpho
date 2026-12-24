@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { constants as fsConstants, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { ConversionOptions, CropAspectPreset, OcrLanguage, PdfCompressPreset, PdfImageEncoding, PdfImagePageSize, PdfSplitMode } from '../shared/types.js';
@@ -16,10 +16,13 @@ Usage:
   morpho info <file> [--json]
   morpho formats [--category <cat>] [--json]
   morpho convert <input> -t <format> [options]
-  morpho pdf merge <out.pdf> <in1.pdf> <in2.pdf> [...]
+  morpho pdf merge <in1.pdf> <in2.pdf> [...] -o <out.pdf>
   morpho pdf split <in.pdf> -r <range> [-m extract|burst|ranges] [-o <out>]
   morpho pdf compress <in.pdf> [-p screen|ebook|balanced|print] [-o <out.pdf>]
-  morpho pdf images <out.pdf> <img1> <img2> [...] [--page-size original|A4|Letter]
+  morpho pdf images <img1> [img2...] -o <out.pdf> [--page-size original|A4|Letter]
+
+Existing files are never overwritten: without -o the output is numbered ("photo (1).jpg"), and an
+explicit -o path that already exists is an error unless --force is given. Input files are always safe.
 
 Convert Options:
   -t, --to <fmt>            Target format (e.g. webp, jpg, pdf, mp4, mp3, yaml, 7z, txt)
@@ -32,6 +35,7 @@ Convert Options:
   --ocr-lang <lang>         Offline OCR language (auto, zh-Hans, zh-Hant, en, ja, zh+en)
   --remux                   Lossless video stream-copy remux (-c:v copy)
   --strip-exif              Strip image EXIF metadata
+  --force                   Overwrite an existing file at the -o path (never an input file)
   --json                    Print structured JSON result
 `);
 }
@@ -63,16 +67,61 @@ function getPositionals(args: string[], valueFlags: Set<string>): string[] {
   return out;
 }
 
-async function resolveDestPath(outArg: string | undefined, sourceFile: string, outputName: string): Promise<string> {
-  if (!outArg) {
-    return path.resolve(path.dirname(path.resolve(sourceFile)), outputName);
+async function isSameFile(a: string, b: string): Promise<boolean> {
+  try {
+    const [sa, sb] = await Promise.all([fs.stat(a, { bigint: true }), fs.stat(b, { bigint: true })]);
+    return sa.ino === sb.ino && sa.dev === sb.dev;
+  } catch {
+    return false;
   }
-  const resolved = path.resolve(outArg);
-  if (existsSync(resolved) && (await fs.stat(resolved)).isDirectory()) {
-    return path.join(resolved, outputName);
+}
+
+/**
+ * Copies an artifact to its destination without ever destroying user data. `outArg` may be a file or a directory;
+ * without it the artifact lands next to `inputs[0]`.
+ */
+async function saveOutput(
+  artifactPath: string,
+  outputName: string,
+  outArg: string | undefined,
+  inputs: string[],
+  force: boolean
+): Promise<string> {
+  const explicit = outArg ? path.resolve(outArg) : undefined;
+  const explicitIsDir = Boolean(
+    explicit && (/[\\/]$/.test(outArg!) || (existsSync(explicit) && (await fs.stat(explicit)).isDirectory()))
+  );
+
+  if (explicit && !explicitIsDir) {
+    // A multi-page PDF exported to images yields a ZIP even though the user asked for "out.png"
+    const dest =
+      path.extname(outputName).toLowerCase() === '.zip' && path.extname(explicit).toLowerCase() !== '.zip'
+        ? `${explicit.slice(0, explicit.length - path.extname(explicit).length)}.zip`
+        : explicit;
+    for (const input of inputs) {
+      if (await isSameFile(input, dest)) throw new Error(`Refusing to overwrite the input file: ${dest}`);
+    }
+    if (existsSync(dest) && !force) {
+      throw new Error(`Output already exists: ${dest} (use --force to overwrite it)`);
+    }
+    await fs.mkdir(path.dirname(dest), { recursive: true });
+    await fs.copyFile(artifactPath, dest, force ? 0 : fsConstants.COPYFILE_EXCL);
+    return dest;
   }
-  await fs.mkdir(path.dirname(resolved), { recursive: true });
-  return resolved;
+
+  const dir = explicit ?? path.dirname(path.resolve(inputs[0]));
+  await fs.mkdir(dir, { recursive: true });
+  const ext = outputName.toLowerCase().endsWith('.tar.gz') ? '.tar.gz' : path.extname(outputName);
+  const stem = outputName.slice(0, outputName.length - ext.length);
+  for (let n = 0; ; n++) {
+    const dest = path.join(dir, n === 0 ? outputName : `${stem} (${n})${ext}`);
+    try {
+      await fs.copyFile(artifactPath, dest, fsConstants.COPYFILE_EXCL);
+      return dest;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -85,6 +134,8 @@ async function main(): Promise<void> {
   }
 
   const jsonOut = hasFlag(argv, ['--json']);
+  const force = hasFlag(argv, ['--force']);
+  const outArg = getFlag(argv, ['-o', '--out']);
 
   if (cmd === 'formats') {
     const cat = getFlag(argv, ['-c', '--category'])?.toLowerCase();
@@ -172,8 +223,7 @@ async function main(): Promise<void> {
       const outRec = manager.outputs.get(result.jobId);
       if (!outRec) throw new Error('Output artifact missing');
 
-      const destPath = await resolveDestPath(getFlag(argv, ['-o', '--out']), absIn, result.outputName);
-      await fs.copyFile(outRec.outputPath, destPath);
+      const destPath = await saveOutput(outRec.outputPath, result.outputName, outArg, [absIn], force);
 
       const payload = { ok: true, outputPath: destPath, outputName: path.basename(destPath), outputSize: result.outputSize, durationMs: result.durationMs, engineUsed: result.engineUsed };
       if (jsonOut) {
@@ -188,19 +238,18 @@ async function main(): Promise<void> {
       const sub = argv[1];
       const rest = argv.slice(2);
       if (sub === 'merge') {
-        const pos = getPositionals(rest, new Set());
-        if (pos.length < 3) throw new Error('Usage: morpho pdf merge <out.pdf> <in1.pdf> <in2.pdf> [...]');
-        const outDest = path.resolve(pos[0]);
+        const inputs = getPositionals(rest, new Set(['-o', '--out'])).map((p) => path.resolve(p));
+        if (inputs.length < 2 || !outArg) {
+          throw new Error('Usage: morpho pdf merge <in1.pdf> <in2.pdf> [...] -o <out.pdf>');
+        }
         const uploadIds: string[] = [];
-        for (const p of pos.slice(1)) {
-          const abs = path.resolve(p);
+        for (const abs of inputs) {
           const rec = await manager.registerUpload(abs, path.basename(abs), 'pdf', 'application/pdf');
           uploadIds.push(rec.id);
         }
-        const res = await manager.runPdfMerge(uploadIds, { outputName: path.basename(outDest) });
+        const res = await manager.runPdfMerge(uploadIds);
         const outRec = manager.outputs.get(res.jobId)!;
-        await fs.mkdir(path.dirname(outDest), { recursive: true });
-        await fs.copyFile(outRec.outputPath, outDest);
+        const outDest = await saveOutput(outRec.outputPath, res.outputName, outArg, inputs, force);
         console.log(jsonOut ? JSON.stringify({ ok: true, outputPath: outDest, pages: res.metadata?.pages }) : `OK  Merged ${uploadIds.length} PDFs -> ${outDest} (${res.metadata?.pages} pages)`);
         return;
       }
@@ -214,8 +263,7 @@ async function main(): Promise<void> {
         const splitMode = (getFlag(rest, ['-m', '--mode']) || 'extract') as PdfSplitMode;
         const res = await manager.runPdfSplit(rec.id, { pageRange: getFlag(rest, ['-r', '--range']), splitMode });
         const outRec = manager.outputs.get(res.jobId)!;
-        const dest = await resolveDestPath(getFlag(rest, ['-o', '--out']), abs, res.outputName);
-        await fs.copyFile(outRec.outputPath, dest);
+        const dest = await saveOutput(outRec.outputPath, res.outputName, outArg, [abs], force);
         console.log(jsonOut ? JSON.stringify({ ok: true, outputPath: dest, outputSize: res.outputSize }) : `OK  Split PDF -> ${dest} (${res.outputSize} bytes)`);
         return;
       }
@@ -229,19 +277,19 @@ async function main(): Promise<void> {
         const preset = (getFlag(rest, ['-p', '--preset']) || 'balanced') as PdfCompressPreset;
         const res = await manager.runPdfCompress(rec.id, { preset });
         const outRec = manager.outputs.get(res.jobId)!;
-        const dest = await resolveDestPath(getFlag(rest, ['-o', '--out']), abs, res.outputName);
-        await fs.copyFile(outRec.outputPath, dest);
+        const dest = await saveOutput(outRec.outputPath, res.outputName, outArg, [abs], force);
         console.log(jsonOut ? JSON.stringify({ ok: true, outputPath: dest, outputSize: res.outputSize, deltaPercent: res.sizeDeltaPercent }) : `OK  Compressed PDF -> ${dest} (${res.outputSize} bytes, ${res.sizeDeltaPercent}%)`);
         return;
       }
 
       if (sub === 'images') {
-        const pos = getPositionals(rest, new Set(['--page-size', '--encoding', '-q', '--quality']));
-        if (pos.length < 2) throw new Error('Usage: morpho pdf images <out.pdf> <img1> [img2...]');
-        const outDest = path.resolve(pos[0]);
+        const valueFlags = new Set(['-o', '--out', '--page-size', '--encoding', '-q', '--quality']);
+        const inputs = getPositionals(rest, valueFlags).map((p) => path.resolve(p));
+        if (inputs.length < 1 || !outArg) {
+          throw new Error('Usage: morpho pdf images <img1> [img2...] -o <out.pdf>');
+        }
         const uploadIds: string[] = [];
-        for (const p of pos.slice(1)) {
-          const abs = path.resolve(p);
+        for (const abs of inputs) {
           const sniffed = await sniffFileFormat(abs, path.basename(abs));
           const rec = await manager.registerUpload(abs, path.basename(abs), sniffed.formatId, '', sniffed.detection);
           uploadIds.push(rec.id);
@@ -253,11 +301,9 @@ async function main(): Promise<void> {
           pageSize,
           imageEncoding,
           quality: q ? Number(q) : 85,
-          outputName: path.basename(outDest),
         });
         const outRec = manager.outputs.get(res.jobId)!;
-        await fs.mkdir(path.dirname(outDest), { recursive: true });
-        await fs.copyFile(outRec.outputPath, outDest);
+        const outDest = await saveOutput(outRec.outputPath, res.outputName, outArg, inputs, force);
         console.log(jsonOut ? JSON.stringify({ ok: true, outputPath: outDest, pages: res.metadata?.pages }) : `OK  Combined ${uploadIds.length} image(s) -> ${outDest}`);
         return;
       }

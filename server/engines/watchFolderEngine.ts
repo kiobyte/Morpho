@@ -80,6 +80,45 @@ function normalizeExtensions(raw: unknown): string[] | undefined {
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
+/** A file must stay untouched for this long before it is considered completely written. */
+const QUIET_PERIOD_MS = 2000;
+const QUIET_CHECK_INTERVAL_MS = 400;
+/** "Scan existing" is a request the user waits for, so it gives up on files that never settle. */
+const SCAN_WAIT_LIMIT_MS = 15_000;
+
+/** Temporary names used by browsers, download managers, sync clients and Office while a file is incomplete. */
+const PARTIAL_FILE_PATTERN =
+  /(^\.|^~\$|\.(tmp|temp|part|partial|crdownload|download|downloading|opdownload|aria2|xltd|td|filepart|ytdl|!ut|!qb|bc!)$)/i;
+
+function isPartialFileName(name: string): boolean {
+  return PARTIAL_FILE_PATTERN.test(name);
+}
+
+/** On Windows a writer that is still copying usually keeps the file locked even when its size no longer changes. */
+async function isLockedByWriter(absPath: string): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  try {
+    await (await fs.open(absPath, 'r+')).close();
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EBUSY';
+  }
+}
+
+interface FileFingerprint {
+  size: number;
+  mtimeMs: number;
+}
+
+const sameFingerprint = (a: FileFingerprint, b: FileFingerprint): boolean => a.size === b.size && a.mtimeMs === b.mtimeMs;
+
+/** What Morpho last wrote for a source file, so that a newer version of the source replaces it. */
+interface PreviousOutput extends FileFingerprint {
+  savedPath: string;
+  outputName: string;
+  seq: number;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
@@ -114,6 +153,8 @@ export class WatchFolderManager {
   private pendingDebounce = new Map<string, NodeJS.Timeout>();
   private inFlightFiles = new Set<string>();
   private processedFingerprints = new Map<string, string>(); // ruleId::absPath -> "size:mtimeMs"
+  private previousOutputs = new Map<string, PreviousOutput>(); // ruleId::absPath -> last artifact
+  private sequenceCounters = new Map<string, number>(); // ruleId -> last handed out {seq}
   private recentlyWrittenOutputs = new Map<string, number>(); // absPath -> expiresAt
   private activityLog: WatchActivityEvent[] = [];
   private writeQueue: Promise<void> = Promise.resolve();
@@ -272,9 +313,7 @@ export class WatchFolderManager {
     const results: string[] = [];
     const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
     for (const ent of entries) {
-      if (ent.name.startsWith('.') || ent.name.endsWith('.tmp') || ent.name.endsWith('.crdownload') || ent.name.endsWith('.part')) {
-        continue;
-      }
+      if (isPartialFileName(ent.name)) continue;
       const full = path.resolve(dir, ent.name);
       if (this.isInsideOutputDir(full, rule)) continue;
       if (ent.isDirectory()) {
@@ -317,10 +356,7 @@ export class WatchFolderManager {
   private scheduleCandidate(ruleId: string, absPath: string): void {
     const rule = this.rules.find((r) => r.id === ruleId);
     if (!rule || !rule.enabled || this.disposed) return;
-    const base = path.basename(absPath);
-    if (base.startsWith('.') || base.endsWith('.tmp') || base.endsWith('.crdownload') || base.endsWith('.part')) {
-      return;
-    }
+    if (isPartialFileName(path.basename(absPath))) return;
     if (this.isInsideOutputDir(absPath, rule) || this.isRecentlyWrittenOutput(absPath)) {
       return;
     }
@@ -338,29 +374,70 @@ export class WatchFolderManager {
   }
 
   /**
-   * Wait briefly until file size and mtime stabilize across two checks so we never ingest a half-written download.
+   * Resolves once the file has been left alone for QUIET_PERIOD_MS, however long the writer takes. Returns null when
+   * the file disappears, stays empty, or the rule goes away in the meantime; it never lets an unstable file through.
    */
-  private async waitForStableFile(absPath: string): Promise<{ size: number; mtimeMs: number } | null> {
-    let prev: { size: number; mtimeMs: number } | null = null;
-    for (let attempt = 0; attempt < 6; attempt++) {
-      if (this.disposed || !existsSync(absPath)) return null;
-      try {
-        const st = await fs.stat(absPath);
-        if (!st.isFile()) return null;
-        if (prev && st.size === prev.size && st.mtimeMs === prev.mtimeMs && st.size > 0) {
-          return { size: st.size, mtimeMs: st.mtimeMs };
-        }
-        prev = { size: st.size, mtimeMs: st.mtimeMs };
-      } catch {
-        return null;
+  private async waitForStableFile(ruleId: string, absPath: string, forceScan: boolean): Promise<FileFingerprint | null> {
+    let last: FileFingerprint | null = null;
+    const startedAt = Date.now();
+    let unchangedSince = startedAt;
+    for (;;) {
+      const rule = this.rules.find((r) => r.id === ruleId);
+      if (this.disposed || !rule || (!forceScan && !rule.enabled)) return null;
+
+      const st = await fs.stat(absPath).catch(() => null);
+      if (!st?.isFile()) return null;
+      const now = Date.now();
+      const current: FileFingerprint = { size: st.size, mtimeMs: st.mtimeMs };
+      if (!last || !sameFingerprint(last, current)) {
+        last = current;
+        unchangedSince = now;
       }
-      await sleep(160);
+      // "Scan existing" covers files that have been lying around: trust their age instead of waiting for each one
+      const isOldFile = forceScan && now - Math.max(st.mtimeMs, st.ctimeMs) >= QUIET_PERIOD_MS;
+      if (isOldFile || now - unchangedSince >= QUIET_PERIOD_MS) {
+        if (current.size === 0) return null;
+        const busy = existsSync(`${absPath}.aria2`) || (await isLockedByWriter(absPath));
+        if (!busy) return current;
+      }
+      if (forceScan && now - startedAt > SCAN_WAIT_LIMIT_MS) return null;
+      await sleep(QUIET_CHECK_INTERVAL_MS);
     }
-    return prev && prev.size > 0 ? prev : null;
+  }
+
+  private nextSequence(rule: WatchRule): number {
+    const next = Math.max(this.sequenceCounters.get(rule.id) ?? 0, rule.processedCount || 0) + 1;
+    this.sequenceCounters.set(rule.id, next);
+    return next;
+  }
+
+  /** Saves an artifact, replacing the one made from an earlier version of the same source if nobody touched it since. */
+  private async saveArtifact(
+    key: string,
+    artifactPath: string,
+    destDir: string,
+    outputName: string,
+    seq: number
+  ): Promise<string> {
+    const previous = this.previousOutputs.get(key);
+    let savedPath: string | null = null;
+    if (previous && previous.outputName === outputName && path.dirname(previous.savedPath) === path.resolve(destDir)) {
+      const st = await fs.stat(previous.savedPath).catch(() => null);
+      if (st && sameFingerprint(previous, st)) {
+        this.markWrittenOutput(previous.savedPath);
+        await fs.copyFile(artifactPath, previous.savedPath);
+        savedPath = previous.savedPath;
+      }
+    }
+    savedPath ??= await copyOutputSafe(artifactPath, destDir, outputName);
+    this.markWrittenOutput(savedPath);
+    const { size, mtimeMs } = await fs.stat(savedPath);
+    this.previousOutputs.set(key, { savedPath, outputName, seq, size, mtimeMs });
+    return savedPath;
   }
 
   private async processFileForRule(ruleId: string, absPath: string, forceScan = false): Promise<WatchActivityEvent | null> {
-    const rule = this.rules.find((r) => r.id === ruleId);
+    let rule = this.rules.find((r) => r.id === ruleId);
     if (!rule || this.disposed) return null;
     if (!forceScan && !rule.enabled) return null;
     if (this.isInsideOutputDir(absPath, rule) || this.isRecentlyWrittenOutput(absPath)) return null;
@@ -371,8 +448,19 @@ export class WatchFolderManager {
 
     const fileName = path.basename(absPath);
     try {
-      const stable = await this.waitForStableFile(absPath);
-      if (!stable) return null;
+      const stable = await this.waitForStableFile(ruleId, absPath, forceScan);
+      if (!stable) {
+        if (!forceScan) return null;
+        return this.emitActivity({
+          ruleId: rule.id,
+          ruleName: rule.name,
+          sourcePath: absPath,
+          fileName,
+          status: 'skipped',
+          error: '文件为空、仍在写入或已被移走',
+        });
+      }
+      rule = this.rules.find((r) => r.id === ruleId) ?? rule; // may have been edited while waiting
 
       const fp = `${stable.size}:${Math.floor(stable.mtimeMs)}`;
       if (!forceScan && this.processedFingerprints.get(key) === fp) return null;
@@ -452,7 +540,8 @@ export class WatchFolderManager {
         sniffed.detection
       );
 
-      const seq = (rule.processedCount || 0) + 1;
+      const previousSeq = this.previousOutputs.get(key)?.seq;
+      const seq = previousSeq ?? this.nextSequence(rule);
       const result = await this.conversionManager.runConversion(upload.id, targetFormat, {
         ...effectiveOptions,
         ...(effectiveTemplate ? { namingTemplate: effectiveTemplate } : {}),
@@ -462,11 +551,24 @@ export class WatchFolderManager {
       const outRec = this.conversionManager.outputs.get(result.jobId);
       if (!outRec) throw new Error('找不到转换产物');
 
-      const destDir = this.getEffectiveOutputDir(rule);
-      const savedPath = await copyOutputSafe(outRec.outputPath, destDir, result.outputName);
-      this.markWrittenOutput(savedPath);
+      // The writer resumed while we were converting: drop this artifact, polling picks the file up again
+      const after = await fs.stat(absPath).catch(() => null);
+      if (after && !sameFingerprint(stable, after)) {
+        this.processedFingerprints.delete(key);
+        return this.emitActivity({
+          ruleId: rule.id,
+          ruleName: rule.name,
+          sourcePath: absPath,
+          fileName,
+          status: 'skipped',
+          error: '转换期间源文件仍在写入，本次结果已丢弃，写完后会重新处理',
+        });
+      }
 
-      rule.processedCount = seq;
+      const destDir = this.getEffectiveOutputDir(rule);
+      const savedPath = await this.saveArtifact(key, outRec.outputPath, destDir, result.outputName, seq);
+
+      if (previousSeq === undefined) rule.processedCount = (rule.processedCount || 0) + 1;
       rule.lastTriggeredAt = Date.now();
       rule.updatedAt = Date.now();
       await this.persist();

@@ -945,7 +945,7 @@ export function SettingsView({
                   ? capabilities.sevenZipVersion ||
                     (lang === 'zh' ? '支持 7z / RAR 解包与高压缩 7z 打包' : 'Supports 7z / RAR unpacking & 7z packing')
                   : lang === 'zh'
-                    ? '未检测到 7-Zip，点击下方一键自动配置独立版 7za'
+                    ? '未检测到 7-Zip，点击下方一键自动配置独立版 7-Zip'
                     : 'Not found — install managed 7-Zip below',
                 ok: Boolean(capabilities?.sevenZipAvailable),
                 badge:
