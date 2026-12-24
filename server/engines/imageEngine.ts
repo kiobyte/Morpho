@@ -13,6 +13,11 @@ import type {
 } from '../../shared/types.js';
 import { runFfmpeg } from './mediaEngine.js';
 
+// Prevent libvips from holding OS file locks on Windows after reading/converting user images
+if (process.platform === 'win32') {
+  sharp.cache(false);
+}
+
 export interface ImageConvertResult {
   outputPath: string;
   engineUsed: string;

@@ -10,6 +10,8 @@ import sharp from 'sharp';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 
+sharp.cache(false);
+
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -165,7 +167,7 @@ test('v2.0 Watch Folder: auth guard, preset binding, persistence across restart,
     );
     assert.ok(convertedFile, 'Watch Folder should automatically convert dropped PNG to WebP');
 
-    const meta = await sharp(convertedFile).metadata();
+    const meta = await sharp(await fs.readFile(convertedFile)).metadata();
     assert.equal(meta.format, 'webp');
     assert.equal(meta.width, 500);
     const statOut = await fs.stat(convertedFile);
@@ -193,7 +195,7 @@ test('v2.0 Watch Folder: auth guard, preset binding, persistence across restart,
     assert.equal(delRes.status, 200);
   } finally {
     await handle.close();
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }).catch(() => {});
   }
 });
 
@@ -476,10 +478,11 @@ test('v2.0 Standalone morpho-cli: formats, info, image convert (crop+target-kb+w
     const convJson = JSON.parse(convOut.stdout);
     assert.equal(convJson.ok, true);
     assert.equal(convJson.outputPath, outWebp);
-    const webpMeta = await sharp(outWebp).metadata();
+    const webpBuf = await fs.readFile(outWebp);
+    const webpMeta = await sharp(webpBuf).metadata();
     assert.equal(webpMeta.format, 'webp');
     assert.equal(webpMeta.width, webpMeta.height);
-    assert.ok((await fs.stat(outWebp)).size <= 82 * 1024);
+    assert.ok(webpBuf.length <= 82 * 1024);
 
     // 4. morpho pdf merge <merged.pdf> <p1.pdf> <p2.pdf> --json
     const p1 = path.join(tmpDir, 'a.pdf');
@@ -498,6 +501,6 @@ test('v2.0 Standalone morpho-cli: formats, info, image convert (crop+target-kb+w
     const loadedMerged = await PDFDocument.load(await fs.readFile(mergedPdf));
     assert.equal(loadedMerged.getPageCount(), 3);
   } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }).catch(() => {});
   }
 });
