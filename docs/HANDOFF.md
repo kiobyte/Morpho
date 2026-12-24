@@ -1,7 +1,7 @@
 # Morpho 云端 / 手机端续接开发交接文档（HANDOFF）
 
 > **更新日期**：`2026-12-23`  
-> **当前分支**：`feat/v2-next-studio`（基于 `main` v1.2 稳定点 `8e6aa2c` 演进；**v2.0 自动化中枢与旗舰动效体验全面落地**，自动化测试 **40 项全绿 PASS**）  
+> **当前分支**：`feat/v2-next-studio`（基于 `main` v1.2 稳定点 `eacf3f2` 演进；**v2.0 自动化中枢与旗舰动效体验全面落地**，自动化测试 **40 项全绿 PASS**）  
 > **用途**：记录 `main`（v1.2 全量任务收官）与 `feat/v2-next-studio`（v2.0 Studio 旗舰版）的完整架构与工程红线。
 
 ---
@@ -9,13 +9,13 @@
 ## 1. 当前项目进展快照
 
 ### 已完成里程碑
-1. **`d63dfbf`（v1.0 初始版本）**：完成 Electron + React 19 + Express 5 + 6 大本地引擎 + 68 种格式 + Windows 资源管理器 `Alt+Q` 悬浮转盘核心实现。
-2. **`195f3b9`（全流程 QA 测试与 17 项缺陷修复 + 自动化测试套件）**：修复全部 P0–P3 缺陷并沉淀首批 `node:test` 自动化测试套件接入 `pnpm test`。
-3. **`59baf50`（v1.1 全部基建能力落地）**：FFmpeg 自包含托管下载、GPU 硬件加速（NVENC/QSV/AMF 真实探针 + 自动回退）、无损 Remux (`-c:v copy`) + AV1、高级参数全释放、任务实时中止与历史/偏好 `localStorage` 持久化。
-4. **`2a80e1c` & `3bde215`（Task 1.2-A PDF 实用工具箱 + GitHub Actions Windows CI）**：多 PDF 合并、多图合单份多页 PDF、按页范围拆分（`shared/pdfRange.ts`）与 MuPDF+MozJPEG 压缩；接入 `.github/workflows/ci-windows.yml` 真实 `windows-latest` CI。
-5. **`3679087`（Task 1.2-B 图像目标体积压缩 + 自定义裁剪/文字水印 + 批量输出命名模板）**：4–6 次画质二分搜索 + 极端大图缩尺寸兜底、预设/自定义宽高比与 5 向锚点裁剪、XML 安全转义 6 方位 SVG 水印、`shared/namingTemplate.ts`。
-6. **`a5a5951`（Task 1.2-C 用户自定义预设 + `Alt+Q` 悬浮转盘联动）**：原子写盘持久化 `server/engines/presetStore.ts`（`userData/presets.json` + `/api/presets`）、`ParameterConsole` 一键存为预设/批量套用、与 `Alt+Q` 悬浮转盘实时同步。
-7. **`8e6aa2c`（Task 1.2-D 7-Zip `7z/RAR` 引擎 + Windows 原生离线中文 OCR）**：`sevenZipLocator.ts` + `ocrEngine.ts` + `win-ocr.ps1`（Tesseract 跨平台回退），支持 `7z/rar` 安全解包与 `7z` 重打包、图片 & 扫描 PDF 自动离线 OCR。
+1. **`ec69e85`（v1.0 初始版本）**：完成 Electron + React 19 + Express 5 + 6 大本地引擎 + 68 种格式 + Windows 资源管理器 `Alt+Q` 悬浮转盘核心实现。
+2. **`d5cc100`（全流程 QA 测试与 17 项缺陷修复 + 自动化测试套件）**：修复全部 P0–P3 缺陷并沉淀首批 `node:test` 自动化测试套件接入 `pnpm test`。
+3. **`e1b2f8b`（v1.1 全部基建能力落地）**：FFmpeg 自包含托管下载、GPU 硬件加速（NVENC/QSV/AMF 真实探针 + 自动回退）、无损 Remux (`-c:v copy`) + AV1、高级参数全释放、任务实时中止与历史/偏好 `localStorage` 持久化。
+4. **`c3b0136` & `12b8f17`（Task 1.2-A PDF 实用工具箱 + GitHub Actions Windows CI）**：多 PDF 合并、多图合单份多页 PDF、按页范围拆分（`shared/pdfRange.ts`）与 MuPDF+MozJPEG 压缩；接入 `.github/workflows/ci-windows.yml` 真实 `windows-latest` CI。
+5. **`7485925`（Task 1.2-B 图像目标体积压缩 + 自定义裁剪/文字水印 + 批量输出命名模板）**：4–6 次画质二分搜索 + 极端大图缩尺寸兜底、预设/自定义宽高比与 5 向锚点裁剪、XML 安全转义 6 方位 SVG 水印、`shared/namingTemplate.ts`。
+6. **`0058ca4`（Task 1.2-C 用户自定义预设 + `Alt+Q` 悬浮转盘联动）**：原子写盘持久化 `server/engines/presetStore.ts`（`userData/presets.json` + `/api/presets`）、`ParameterConsole` 一键存为预设/批量套用、与 `Alt+Q` 悬浮转盘实时同步。
+7. **`eacf3f2`（Task 1.2-D 7-Zip `7z/RAR` 引擎 + Windows 原生离线中文 OCR）**：`sevenZipLocator.ts` + `ocrEngine.ts` + `win-ocr.ps1`（Tesseract 跨平台回退），支持 `7z/rar` 安全解包与 `7z` 重打包、图片 & 扫描 PDF 自动离线 OCR。
 8. **`feat/v2-next-studio`（v2.0 Morpho Studio 旗舰进化）**：
    - **自动监控文件夹（Watch Folder Automation）**：`server/engines/watchFolderEngine.ts` + `/api/watch/rules` + SSE `/api/watch/events` + `src/components/WatchFolderView.tsx`，内置双次写稳检测、输出目录防死循环隔离、预设绑定、`watch-rules.json` 原子持久化与实时事件流。
    - **可视化多步流水线（Visual Pipeline Studio）**：`shared/pipeline.ts` + `server/engines/pipelineEngine.ts` + `/api/pipelines/*` + `src/components/PipelineStudioView.tsx`，支持 10 类可执行步骤（图像裁剪水印、目标 KB 编码、多图合 PDF、PDF 合并/拆分/压缩、离线 OCR、音视频转码、数据转换、ZIP/TAR.GZ/7Z 归档打包）、5 套精选模板、自定义持久化与 SSE 实时节点遥测。

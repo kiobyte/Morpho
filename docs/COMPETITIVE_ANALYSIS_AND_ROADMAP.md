@@ -48,7 +48,7 @@
 
 ## 4. 分阶段演进路线图与当前状态
 
-- **✅ Phase 1（v1.1 · 已完成，Commit `59baf50`）**
+- **✅ Phase 1（v1.1 · 已完成，Commit `e1b2f8b`）**
   - [x] FFmpeg 自包含三级定位与按需一键自动下载安装
   - [x] GPU 硬件加速（NVENC/QSV/AMF 探测 + CPU 自动回退）与无损直转 Remux (`-c:v copy`) + AV1
   - [x] `ParameterConsole` 全面释放隐藏/新增高级参数 UI（裁剪/抽帧/变速/编码器/底色/ICO 尺寸/CSV 分隔符/PDF 纸张尺寸）
