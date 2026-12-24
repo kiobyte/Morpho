@@ -4,25 +4,10 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { nanoid } from 'nanoid';
-import { marked, type Token, type Tokens } from 'marked';
-import TurndownService from 'turndown';
+import { marked } from 'marked';
 import mammoth from 'mammoth';
-import {
-  BorderStyle,
-  Document,
-  HeadingLevel,
-  Packer,
-  Paragraph,
-  ShadingType,
-  Table,
-  TableCell,
-  TableRow,
-  TextRun,
-  WidthType,
-} from 'docx';
 import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
-import { convert as htmlToText } from 'html-to-text';
 import JSZip from 'jszip';
 import sharp from 'sharp';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
@@ -38,7 +23,10 @@ import {
   convertOfficeViaLibreOffice,
   detectLibreOffice,
 } from './officeLocator.js';
+import { buildDocxFromHtml, buildDocxFromText } from './docxBuilder.js';
+import { htmlToMarkdown, htmlToPlainText } from './htmlText.js';
 import { rtfToPlainText } from './rtfText.js';
+import { formatSubtitles, parseSubtitles, stripSubtitleMarkup } from './subtitles.js';
 import { readTextFile, withBom } from './textDecoding.js';
 
 export interface DocConvertResult {
@@ -296,7 +284,7 @@ export async function renderHtmlToPdf(
   }
 
   // Pure Node fallback with pdf-lib + system CJK font (with accurate line wrapping)
-  const plainText = htmlToText(htmlContent, { wordwrap: 72 });
+  const plainText = htmlToPlainText(htmlContent, 72);
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
 
@@ -364,300 +352,6 @@ export async function renderHtmlToPdf(
   const pdfBytes = await pdfDoc.save();
   await fs.writeFile(outputPath, pdfBytes);
   return 'pdf-lib + System Font';
-}
-
-function inlineTokensToRuns(tokens: Token[] | undefined, fallbackText = ''): TextRun[] {
-  if (!tokens || tokens.length === 0) {
-    return fallbackText ? [new TextRun({ text: fallbackText })] : [];
-  }
-  const runs: TextRun[] = [];
-  const walk = (list: Token[], style: { bold?: boolean; italics?: boolean } = {}) => {
-    for (const tok of list) {
-      if (tok.type === 'strong') {
-        walk((tok as Tokens.Strong).tokens, { ...style, bold: true });
-      } else if (tok.type === 'em') {
-        walk((tok as Tokens.Em).tokens, { ...style, italics: true });
-      } else if (tok.type === 'codespan') {
-        runs.push(
-          new TextRun({
-            text: (tok as Tokens.Codespan).text,
-            font: 'Consolas',
-            shading: { type: ShadingType.CLEAR, fill: 'F1F3F6', color: 'auto' },
-            ...style,
-          })
-        );
-      } else if (tok.type === 'link') {
-        const linkTok = tok as Tokens.Link;
-        if (linkTok.tokens?.length) walk(linkTok.tokens, style);
-        else runs.push(new TextRun({ text: linkTok.text || linkTok.href, ...style }));
-      } else if (tok.type === 'br') {
-        runs.push(new TextRun({ break: 1 }));
-      } else if ('tokens' in tok && Array.isArray(tok.tokens) && tok.tokens.length > 0) {
-        walk(tok.tokens, style);
-      } else if ('text' in tok && typeof tok.text === 'string') {
-        runs.push(new TextRun({ text: tok.text, ...style }));
-      }
-    }
-  };
-  walk(tokens);
-  return runs.length > 0 ? runs : [new TextRun({ text: fallbackText })];
-}
-
-const HEADING_MAP = [
-  HeadingLevel.HEADING_1,
-  HeadingLevel.HEADING_2,
-  HeadingLevel.HEADING_3,
-  HeadingLevel.HEADING_4,
-  HeadingLevel.HEADING_5,
-  HeadingLevel.HEADING_6,
-] as const;
-
-async function buildDocxFromMarkdown(mdText: string, outputPath: string): Promise<void> {
-  const tokens = marked.lexer(mdText);
-  const children: Array<Paragraph | Table> = [];
-
-  for (const tok of tokens) {
-    if (tok.type === 'heading') {
-      const h = tok as Tokens.Heading;
-      const lvl = HEADING_MAP[Math.min(Math.max(1, h.depth), 6) - 1];
-      children.push(
-        new Paragraph({
-          children: inlineTokensToRuns(h.tokens, h.text),
-          heading: lvl,
-          spacing: { before: h.depth <= 2 ? 240 : 160, after: 100 },
-        })
-      );
-    } else if (tok.type === 'paragraph') {
-      const p = tok as Tokens.Paragraph;
-      children.push(
-        new Paragraph({
-          children: inlineTokensToRuns(p.tokens, p.text),
-          spacing: { after: 120 },
-        })
-      );
-    } else if (tok.type === 'list') {
-      const list = tok as Tokens.List;
-      for (let i = 0; i < list.items.length; i++) {
-        const item = list.items[i];
-        const firstPara = item.tokens?.find((t) => t.type === 'text' || t.type === 'paragraph') as
-          | { tokens?: Token[]; text?: string }
-          | undefined;
-        const runs = inlineTokensToRuns(firstPara?.tokens, firstPara?.text || item.text);
-        if (list.ordered) {
-          children.push(
-            new Paragraph({
-              children: [new TextRun({ text: `${(Number(list.start) || 1) + i}. `, bold: true }), ...runs],
-              indent: { left: 360 },
-              spacing: { after: 80 },
-            })
-          );
-        } else {
-          children.push(
-            new Paragraph({
-              children: runs,
-              bullet: { level: 0 },
-              spacing: { after: 60 },
-            })
-          );
-        }
-      }
-    } else if (tok.type === 'table') {
-      const tbl = tok as Tokens.Table;
-      const border = { style: BorderStyle.SINGLE, size: 4, color: 'D0D7DE' };
-      const cellBorders = { top: border, bottom: border, left: border, right: border };
-      const colCount = Math.max(1, tbl.header.length);
-      const colPct = Math.floor(100 / colCount);
-
-      const headerRow = new TableRow({
-        tableHeader: true,
-        children: tbl.header.map(
-          (cell) =>
-            new TableCell({
-              width: { size: colPct, type: WidthType.PERCENTAGE },
-              shading: { type: ShadingType.CLEAR, fill: 'F0F2F5', color: 'auto' },
-              borders: cellBorders,
-              margins: { top: 100, bottom: 100, left: 140, right: 140 },
-              children: [
-                new Paragraph({
-                  children: inlineTokensToRuns(cell.tokens, cell.text).map(
-                    () => new TextRun({ text: cell.text, bold: true })
-                  ),
-                }),
-              ],
-            })
-        ),
-      });
-
-      const bodyRows = tbl.rows.map(
-        (row) =>
-          new TableRow({
-            children: row.map(
-              (cell) =>
-                new TableCell({
-                  width: { size: colPct, type: WidthType.PERCENTAGE },
-                  borders: cellBorders,
-                  margins: { top: 80, bottom: 80, left: 140, right: 140 },
-                  children: [
-                    new Paragraph({
-                      children: inlineTokensToRuns(cell.tokens, cell.text),
-                    }),
-                  ],
-                })
-            ),
-          })
-      );
-
-      children.push(
-        new Table({
-          width: { size: 100, type: WidthType.PERCENTAGE },
-          rows: [headerRow, ...bodyRows],
-        })
-      );
-      children.push(new Paragraph({ text: '', spacing: { after: 100 } }));
-    } else if (tok.type === 'code') {
-      const codeTok = tok as Tokens.Code;
-      const codeLines = codeTok.text.split(/\r?\n/);
-      for (const line of codeLines) {
-        children.push(
-          new Paragraph({
-            children: [new TextRun({ text: line || ' ', font: 'Consolas', size: 19 })],
-            shading: { type: ShadingType.CLEAR, fill: 'F3F5F8', color: 'auto' },
-            border: { left: { style: BorderStyle.SINGLE, size: 12, color: '64748B', space: 8 } },
-            indent: { left: 200 },
-            spacing: { before: 20, after: 20 },
-          })
-        );
-      }
-      children.push(new Paragraph({ text: '', spacing: { after: 100 } }));
-    } else if (tok.type === 'blockquote') {
-      const bq = tok as Tokens.Blockquote;
-      children.push(
-        new Paragraph({
-          children: [new TextRun({ text: bq.text.trim(), italics: true, color: '475569' })],
-          border: { left: { style: BorderStyle.SINGLE, size: 18, color: 'E84514', space: 10 } },
-          shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
-          indent: { left: 220 },
-          spacing: { before: 80, after: 120 },
-        })
-      );
-    } else if (tok.type === 'hr') {
-      children.push(
-        new Paragraph({
-          text: '',
-          border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: 'CBD5E1' } },
-          spacing: { before: 120, after: 120 },
-        })
-      );
-    }
-  }
-
-  if (children.length === 0) {
-    children.push(new Paragraph({ text: mdText }));
-  }
-
-  const doc = new Document({
-    sections: [{ children }],
-  });
-
-  const buffer = await Packer.toBuffer(doc);
-  await fs.writeFile(outputPath, buffer);
-}
-
-interface SubtitleCue {
-  index: number;
-  start: string;
-  end: string;
-  text: string;
-}
-
-function assTimeToStandard(t: string): string {
-  // ASS format: H:MM:SS.cs -> HH:MM:SS.mmm
-  const m = t.trim().match(/^(\d+):(\d{2}):(\d{2})[.,](\d{1,3})$/);
-  if (!m) return '00:00:00.000';
-  const hh = m[1].padStart(2, '0');
-  const cs = m[4].length === 2 ? `${m[4]}0` : m[4].padEnd(3, '0');
-  return `${hh}:${m[2]}:${m[3]}.${cs}`;
-}
-
-function standardTimeToAss(t: string): string {
-  const norm = t.replace(',', '.').trim();
-  const m = norm.match(/^(\d{1,2}):(\d{2}):(\d{2})(?:\.(\d+))?$/);
-  if (!m) return '0:00:00.00';
-  const h = Number(m[1]);
-  const cs = (m[4] || '00').slice(0, 2).padEnd(2, '0');
-  return `${h}:${m[2]}:${m[3]}.${cs}`;
-}
-
-function parseSubtitles(content: string, format: 'srt' | 'vtt' | 'ass'): SubtitleCue[] {
-  const cleaned = content.replace(/^\uFEFF/, '');
-  if (format === 'ass') {
-    const cues: SubtitleCue[] = [];
-    let idx = 1;
-    for (const line of cleaned.split(/\r?\n/)) {
-      if (!line.startsWith('Dialogue:')) continue;
-      const body = line.slice('Dialogue:'.length).trim();
-      const parts = body.split(',');
-      if (parts.length < 10) continue;
-      const start = assTimeToStandard(parts[1]);
-      const end = assTimeToStandard(parts[2]);
-      const rawText = parts.slice(9).join(',').replace(/\{[^}]*\}/g, '').replace(/\\N/g, '\n').trim();
-      if (rawText) cues.push({ index: idx++, start, end, text: rawText });
-    }
-    return cues;
-  }
-
-  const stripped = cleaned.replace(/^WEBVTT[^\n]*\n+/i, '').trim();
-  const blocks = stripped.split(/\r?\n\r?\n+/);
-  const cues: SubtitleCue[] = [];
-  let idx = 1;
-
-  for (const block of blocks) {
-    const lines = block.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const timeLineIdx = lines.findIndex((l) => l.includes('-->'));
-    if (timeLineIdx === -1) continue;
-    const [rawStart, rawEnd] = lines[timeLineIdx].split('-->').map((s) => s.trim().split(' ')[0]);
-    const text = lines.slice(timeLineIdx + 1).join('\n');
-    const normStart = format === 'srt' ? rawStart.replace(',', '.') : rawStart;
-    const normEnd = format === 'srt' ? rawEnd.replace(',', '.') : rawEnd;
-    cues.push({ index: idx++, start: normStart, end: normEnd, text });
-  }
-  return cues;
-}
-
-function formatSubtitles(cues: SubtitleCue[], target: 'srt' | 'vtt' | 'ass'): string {
-  if (target === 'vtt') {
-    const body = cues
-      .map((c) => `${c.start.replace(',', '.')} --> ${c.end.replace(',', '.')}\n${c.text}`)
-      .join('\n\n');
-    return `WEBVTT\n\n${body}\n`;
-  }
-  if (target === 'ass') {
-    const header = [
-      '[Script Info]',
-      'ScriptType: v4.00+',
-      'PlayResX: 1920',
-      'PlayResY: 1080',
-      '',
-      '[V4+ Styles]',
-      'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-      'Style: Default,Microsoft YaHei,54,&H00FFFFFF,&H000000FF,&H00000000,&H64000000,0,0,0,0,100,100,0,0,1,2,1,2,40,40,40,1',
-      '',
-      '[Events]',
-      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
-    ].join('\n');
-    const events = cues
-      .map(
-        (c) =>
-          `Dialogue: 0,${standardTimeToAss(c.start)},${standardTimeToAss(c.end)},Default,,0,0,0,,${c.text.replace(/\r?\n/g, '\\N')}`
-      )
-      .join('\n');
-    return `${header}\n${events}\n`;
-  }
-  return (
-    cues
-      .map((c, i) => `${i + 1}\n${c.start.replace('.', ',')} --> ${c.end.replace('.', ',')}\n${c.text}`)
-      .join('\n\n') + '\n'
-  );
 }
 
 /** Documents up to this many pages are stitched into one long image unless the user picks another mode. */
@@ -882,6 +576,7 @@ async function ocrScannedPdfToDocument(
   onProgress?.(92, `正在导出 OCR ${targetFormat.toUpperCase()} 文档...`);
   const written = await writeOcrOutputDocument(ocrPages, targetFormat, outputPath, engineUsed, languageUsed);
   onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
+  if (maxPages < totalPages) written.warnings = [`只识别了前 ${maxPages} 页，这份 PDF 共 ${totalPages} 页；其余页请拆分后再识别`];
   return written;
 }
 
@@ -902,22 +597,24 @@ export async function convertDocument(
   // Subtitle family (SRT / VTT / ASS)
   if (sourceFormat === 'srt' || sourceFormat === 'vtt' || sourceFormat === 'ass') {
     const raw = await readTextFile(inputPath);
-    const cues = parseSubtitles(raw, sourceFormat);
+    const { cues, unreadable } = parseSubtitles(raw, sourceFormat);
+    if (cues.length === 0) throw new Error('没有识别到任何字幕，请确认文件内容完整');
+    const plainCues = cues.map((c) => ({ ...c, text: stripSubtitleMarkup(c.text) }));
     let outText = '';
     if (targetFormat === 'srt' || targetFormat === 'vtt' || targetFormat === 'ass') {
       outText = formatSubtitles(cues, targetFormat);
     } else if (targetFormat === 'txt') {
-      outText = cues.map((c) => c.text).join('\n');
+      outText = plainCues.map((c) => c.text).join('\n');
     } else if (targetFormat === 'json') {
-      outText = JSON.stringify(cues, null, 2);
+      outText = JSON.stringify(plainCues, null, 2);
     } else if (targetFormat === 'csv') {
       outText =
         'index,start,end,text\n' +
-        cues
+        plainCues
           .map((c) => `${c.index},${c.start},${c.end},"${c.text.replace(/"/g, '""').replace(/\n/g, ' ')}"`)
           .join('\n');
     } else if (targetFormat === 'html') {
-      const rows = cues
+      const rows = plainCues
         .map(
           (c) =>
             `<tr><td>${c.index}</td><td><code>${escapeHtml(c.start)} -> ${escapeHtml(c.end)}</code></td><td>${escapeHtml(c.text).replace(/\n/g, '<br/>')}</td></tr>`
@@ -932,6 +629,7 @@ export async function convertDocument(
       engineUsed: 'Morpho Subtitle AST',
       metadata: { records: cues.length, lines: outText.split(/\r?\n/).length, format: targetFormat.toUpperCase() },
       textPreview: outText.slice(0, 10000),
+      warnings: unreadable > 0 ? [`有 ${unreadable} 条字幕的时间码无法识别，已跳过`] : undefined,
       commandSummary: `${sourceFormat} -> ${targetFormat} (${cues.length} cues)`,
     };
   }
@@ -976,7 +674,18 @@ export async function convertDocument(
         commandSummary: `soffice --convert-to docx (${sourceFormat})`,
       };
     }
-    // Chain through intermediate PDF for raster image or text/markdown/html exports
+    // Text documents go through DOCX, which keeps headings, lists, tables and pictures; a PDF only knows lines of text
+    if (sourceFormat !== 'pptx' && ['md', 'html', 'txt', 'json'].includes(targetFormat)) {
+      const tmpDocx = path.join(tempDir, `office-${Date.now()}-${nanoid(6)}.docx`);
+      try {
+        const engine = await convertOfficeViaLibreOffice(inputPath, 'docx', tmpDocx, tempDir, signal);
+        const res = await convertDocument(tmpDocx, 'docx', targetFormat, outputPath, options, tempDir, onProgress, signal, documentName);
+        return { ...res, engineUsed: `${engine} + ${res.engineUsed}`, commandSummary: `soffice -> docx -> ${targetFormat}` };
+      } finally {
+        await fs.unlink(tmpDocx).catch(() => {});
+      }
+    }
+    // Chain through intermediate PDF for raster image or presentation text exports
     const tmpPdf = path.join(tempDir, `office-${Date.now()}-${nanoid(6)}.pdf`);
     try {
       const engine = await convertOfficeViaLibreOffice(inputPath, 'pdf', tmpPdf, tempDir, signal);
@@ -994,7 +703,7 @@ export async function convertDocument(
           .split(/\r?\n\r?\n+/)
           .map((p) => `<p>${escapeHtml(p).replace(/\r?\n/g, '<br/>')}</p>`)
           .join('\n');
-        const fullHtml = wrapStyledHtml(body, path.basename(inputPath), options.pdfTheme);
+        const fullHtml = wrapStyledHtml(body, documentName, options.pdfTheme);
         await fs.writeFile(outputPath, fullHtml, 'utf-8');
         onProgress?.(100, `${sourceFormat.toUpperCase()} -> HTML 完成`);
         return {
@@ -1024,23 +733,24 @@ export async function convertDocument(
   let mdText = '';
   let plainText = '';
   let pageCount: number | undefined;
-  const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced' });
+  let styledHtml: string | undefined; // HTML that brings its own look
 
   if (sourceFormat === 'md') {
     mdText = await readTextFile(inputPath);
     htmlBody = await marked.parse(mdText);
-    plainText = htmlToText(htmlBody, { wordwrap: false });
+    plainText = htmlToPlainText(htmlBody);
   } else if (sourceFormat === 'html') {
     const rawHtml = await readTextFile(inputPath);
+    styledHtml = /<style\b|\sstyle\s*=/i.test(rawHtml) ? rawHtml : undefined;
     const bodyMatch = rawHtml.match(/<body[^>]*>([\s\S]*)<\/body>/i);
     htmlBody = bodyMatch ? bodyMatch[1] : rawHtml;
-    mdText = turndown.turndown(htmlBody);
-    plainText = htmlToText(htmlBody, { wordwrap: false });
+    mdText = htmlToMarkdown(htmlBody);
+    plainText = htmlToPlainText(htmlBody);
   } else if (sourceFormat === 'docx') {
     const res = await mammoth.convertToHtml({ path: inputPath });
     htmlBody = res.value;
-    mdText = turndown.turndown(htmlBody);
-    plainText = htmlToText(htmlBody, { wordwrap: false });
+    mdText = htmlToMarkdown(htmlBody);
+    plainText = htmlToPlainText(htmlBody);
   } else if (sourceFormat === 'rtf') {
     // Prefer LibreOffice for PDF/DOCX if installed, otherwise use Morpho's built-in pure-TS RTF parser!
     if (targetFormat === 'pdf' || targetFormat === 'docx') {
@@ -1097,7 +807,7 @@ export async function convertDocument(
   onProgress?.(60, `正在构建目标文档 ${targetFormat.toUpperCase()}`);
 
   if (targetFormat === 'pdf') {
-    const fullHtml = wrapStyledHtml(htmlBody, path.basename(inputPath), options.pdfTheme, options.pageSize);
+    const fullHtml = wrapStyledHtml(htmlBody, documentName, options.pdfTheme, options.pageSize);
     const engineUsed = await renderHtmlToPdf(fullHtml, outputPath, options, tempDir, signal);
     onProgress?.(100, '高精度 PDF 排版导出完成');
     return {
@@ -1109,19 +819,23 @@ export async function convertDocument(
   }
 
   if (targetFormat === 'docx') {
-    await buildDocxFromMarkdown(mdText, outputPath);
+    let warnings: string[] | undefined;
+    // Sources without any structure stay exactly as written: "#" or "*" at the start of a line is just text there
+    if (['txt', 'rtf', 'pdf'].includes(sourceFormat)) await buildDocxFromText(plainText, outputPath);
+    else warnings = await buildDocxFromHtml(styledHtml ?? htmlBody, outputPath, path.dirname(inputPath), !styledHtml);
     onProgress?.(100, 'Word DOCX 文档生成完成');
     return {
       outputPath,
       engineUsed: 'docx OpenXML Builder',
-      metadata: { lines: mdText.split(/\r?\n/).length, chars: mdText.length, format: 'DOCX' },
+      metadata: { lines: plainText.split(/\r?\n/).length, chars: plainText.length, format: 'DOCX' },
       textPreview: mdText.slice(0, 8000),
+      warnings: warnings?.length ? warnings : undefined,
       commandSummary: `${sourceFormat} -> docx`,
     };
   }
 
   if (targetFormat === 'html') {
-    const fullHtml = wrapStyledHtml(htmlBody, path.basename(inputPath), options.pdfTheme);
+    const fullHtml = wrapStyledHtml(htmlBody, documentName, options.pdfTheme);
     await fs.writeFile(outputPath, fullHtml, 'utf-8');
     onProgress?.(100, '独立样式 HTML 生成完成');
     return {
