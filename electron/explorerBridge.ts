@@ -117,7 +117,9 @@ export class WindowsExplorerBridge {
   private disposed = false;
 
   private resolveHelperScript(): string {
+    const unpackedDir = __dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
     const candidates = [
+      path.join(unpackedDir, 'explorer-helper.ps1'),
       path.join(__dirname, 'explorer-helper.ps1'),
       path.resolve(__dirname, '..', 'electron', 'explorer-helper.ps1'),
     ];

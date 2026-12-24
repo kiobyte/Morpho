@@ -1,6 +1,6 @@
 {
   "name": "morpho-converter-factory",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "main": "dist-electron/main.js",
@@ -12,8 +12,8 @@
     "dev": "tsc -p tsconfig.server.json && tsc -p tsconfig.electron.json && node scripts/emit-electron-cjs.mjs && concurrently -k -n VITE,APP -c cyan,green \"vite\" \"node scripts/launch-dev-electron.mjs\"",
     "desktop": "pnpm run build && electron .",
     "build": "vite build && tsc -p tsconfig.server.json && tsc -p tsconfig.electron.json && node scripts/emit-electron-cjs.mjs",
-    "dist": "pnpm run build && electron-builder --win --dir",
-    "dist:installer": "pnpm run build && electron-builder --win",
+    "dist": "pnpm run build && electron-builder --win --x64 --dir --publish never",
+    "dist:installer": "pnpm run build && electron-builder --win --x64 --publish never",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "pnpm run typecheck && pnpm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "test:quick": "node --test --test-concurrency=1 tests/registry-sniffer.test.mjs tests/api-concurrency-security.test.mjs"
@@ -22,6 +22,9 @@
     "appId": "com.morpho.desktop",
     "productName": "Morpho",
     "icon": "assets/icon.ico",
+    "asar": false,
+    "npmRebuild": false,
+    "compression": "normal",
     "directories": {
       "output": "release"
     },
@@ -30,11 +33,38 @@
       "dist-server/**/*",
       "dist-electron/**/*",
       "assets/**/*",
-      "package.json"
+      "package.json",
+      "!dist-server/**/*.map",
+      "!dist-electron/**/*.map"
     ],
     "win": {
       "icon": "assets/icon.ico",
-      "target": "dir"
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Morpho",
+      "artifactName": "Morpho-Setup-${version}-win-x64.${ext}"
+    },
+    "portable": {
+      "artifactName": "Morpho-Portable-${version}-win-x64.${ext}"
     }
   },
   "dependencies": {

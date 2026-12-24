@@ -1,0 +1,170 @@
+name: Release Windows Installer
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v2.0.0)'
+        required: true
+        default: 'v2.0.0'
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-windows-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build & Publish Windows Installer (.exe)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CI: true
+      FORCE_COLOR: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Cache Windows FFmpeg binaries (for full test suite)
+        uses: actions/cache@v4
+        with:
+          path: C:\morpho-ci-ffmpeg
+          key: win-ffmpeg-essentials-v1
+
+      - name: Install FFmpeg (Gyan essentials) if not cached
+        shell: pwsh
+        run: |
+          $binDir = 'C:\morpho-ci-ffmpeg'
+          $ffmpegExe = Join-Path $binDir 'ffmpeg.exe'
+          $ffprobeExe = Join-Path $binDir 'ffprobe.exe'
+          if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffprobeExe)) {
+            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+            $zipPath = Join-Path $env:RUNNER_TEMP 'ffmpeg-essentials.zip'
+            $urls = @(
+              'https://github.com/GyanD/codexffmpeg/releases/latest/download/ffmpeg-release-essentials.zip',
+              'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+            )
+            $downloaded = $false
+            foreach ($url in $urls) {
+              try {
+                Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -MaximumRedirection 10
+                if ((Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 10MB)) {
+                  $downloaded = $true
+                  break
+                }
+              } catch {
+                Write-Warning "Failed to download from ${url}: $($_.Exception.Message)"
+              }
+            }
+            if (-not $downloaded) { throw 'Unable to download Windows FFmpeg archive' }
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+            try {
+              foreach ($entry in $zip.Entries) {
+                if ($entry.Name -ieq 'ffmpeg.exe' -or $entry.Name -ieq 'ffprobe.exe') {
+                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $binDir $entry.Name), $true)
+                }
+              }
+            } finally {
+              $zip.Dispose()
+              Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
+            }
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $binDir
+
+      - name: Install hoisted dependencies (clean electron-builder bundling)
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile --config.node-linker=hoisted
+
+      - name: Run full test suite before packaging
+        run: pnpm test
+
+      - name: Build Windows NSIS Setup & Portable installers
+        run: pnpm run dist:installer
+
+      - name: Smoke-test packaged resources/app runtime (bundled deps + sharp + pdf-lib)
+        shell: pwsh
+        run: |
+          $appDir = (Resolve-Path 'release\win-unpacked\resources\app').Path
+          node scripts/smoke-packaged-app.mjs $appDir
+
+      - name: Compute SHA-256 checksums for release binaries
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path 'release' -Filter 'Morpho-*.exe' | Sort-Object Name
+          if ($files.Count -eq 0) {
+            throw 'No Morpho-*.exe installer artifacts found in release/'
+          }
+          $lines = @()
+          foreach ($f in $files) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sizeMB = [Math]::Round($f.Length / 1MB, 2)
+            Write-Host "Artifact: $($f.Name) ($sizeMB MB) SHA256=$hash"
+            $lines += "$hash  $($f.Name)"
+          }
+          $lines -join "`n" | Set-Content -Path 'release\SHA256SUMS.txt' -Encoding UTF8
+
+      - name: Upload installer artifacts to workflow run
+        uses: actions/upload-artifact@v4
+        with:
+          name: morpho-windows-installers
+          path: |
+            release/Morpho-*.exe
+            release/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release with direct .exe downloads
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tag = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:REF_NAME }
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          node scripts/generate-release-notes.mjs $tag release $notesFile
+
+          $assets = @(Get-ChildItem -Path 'release' -Filter 'Morpho-*.exe' | Sort-Object Name | ForEach-Object { $_.FullName })
+          $assets += (Resolve-Path 'release\SHA256SUMS.txt').Path
+          if ($assets.Count -lt 2) {
+            throw "Expected installer .exe + SHA256SUMS.txt assets, got $($assets.Count)"
+          }
+
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = 'Stop'
+
+          if ($releaseExists) {
+            Write-Host "Updating existing GitHub Release $tag..."
+            gh release edit $tag --title "Morpho $tag (Windows x64)" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
+          } else {
+            Write-Host "Creating new GitHub Release $tag..."
+            gh release create $tag @assets --title "Morpho $tag (Windows x64)" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          }

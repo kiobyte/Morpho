@@ -205,7 +205,7 @@ export async function startMorphoServer(options: {
   const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
   const resolvedUserDataDir = userDataDir || path.join(projectRoot, '.morpho-data');
   const presetStore = new PresetStore(resolvedUserDataDir);
-  const manager = new ConversionManager(projectRoot);
+  const manager = new ConversionManager(userDataDir || projectRoot);
   await manager.init();
   const watchManager = new WatchFolderManager(resolvedUserDataDir, manager, presetStore);
   await watchManager.init();

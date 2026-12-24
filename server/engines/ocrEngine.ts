@@ -36,7 +36,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let cachedOcrCaps: OcrCapabilities | null = null;
 
 function resolveWinOcrScriptPath(): string {
+  const unpackedDir = __dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
   const candidates = [
+    path.join(unpackedDir, 'win-ocr.ps1'),
     path.join(__dirname, 'win-ocr.ps1'),
     path.resolve(process.cwd(), 'server', 'engines', 'win-ocr.ps1'),
     path.resolve(process.cwd(), 'dist-server', 'server', 'engines', 'win-ocr.ps1'),
