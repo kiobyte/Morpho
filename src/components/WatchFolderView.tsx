@@ -23,6 +23,7 @@ import type {
   WatchRule,
 } from '../../shared/types';
 import type { Lang } from '../i18n/strings';
+import type { BackgroundSettings } from '../types/desktop';
 import { formatRelativeTime } from '../utils/formatUtils';
 import { soundEngine } from '../utils/soundEngine';
 import { AnimatedCheckmark, EASE_EXPO_OUT, SPRING_FLUID, SPRING_TACTILE } from '../utils/motionConfig';
@@ -73,6 +74,7 @@ export function WatchFolderView({
   const [submitting, setSubmitting] = useState(false);
   const [scanningId, setScanningId] = useState<string | null>(null);
   const [formError, setFormError] = useState('');
+  const [background, setBackground] = useState<BackgroundSettings | null>(null);
 
   // Form state
   const [name, setName] = useState('');
@@ -107,6 +109,16 @@ export function WatchFolderView({
     void fetchRules();
   }, [fetchRules]);
 
+  useEffect(() => {
+    void window.morphoDesktop?.getBackgroundSettings().then(setBackground);
+  }, []);
+
+  const updateBackground = async (patch: Partial<BackgroundSettings>) => {
+    soundEngine.playClick(560);
+    const next = await window.morphoDesktop?.updateBackgroundSettings(patch);
+    if (next) setBackground(next);
+  };
+
   // Live SSE activity stream
   useEffect(() => {
     let es: EventSource | null = null;
@@ -116,10 +128,9 @@ export function WatchFolderView({
         try {
           const ev = JSON.parse(e.data) as WatchActivityEvent;
           setActivity((prev) => [ev, ...prev.filter((x) => x.id !== ev.id)].slice(0, 60));
-          if (ev.status === 'done') {
-            soundEngine.playComplete();
-            void fetchRules();
-          }
+          if (ev.status === 'done') soundEngine.playComplete();
+          // Folder events (no output) also change what a rule card has to show
+          if (ev.status === 'done' || ev.status === 'error' || ev.status === 'detected') void fetchRules();
         } catch {}
       };
     } catch {}
@@ -221,10 +232,14 @@ export function WatchFolderView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: !rule.enabled }),
       });
-      if (res.ok) {
-        await fetchRules();
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || (lang === 'zh' ? '更新规则失败' : 'Could not update the rule'));
       }
-    } catch {}
+      await fetchRules();
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : '更新规则失败', 'error');
+    }
   };
 
   const handleScanNow = async (rule: WatchRule) => {
@@ -343,6 +358,35 @@ export function WatchFolderView({
             </motion.button>
           </div>
         </div>
+
+        {background && (
+          <div className="desk-card flex flex-wrap items-center gap-x-6 gap-y-2 rounded-2xl px-4.5 py-3 text-[12.5px] text-[var(--ink-2)]">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={background.keepWatching}
+                onChange={(e) => void updateBackground({ keepWatching: e.target.checked })}
+                className="accent-[var(--accent)]"
+              />
+              <span>
+                {lang === 'zh'
+                  ? '关闭窗口后继续在后台监控（缩到系统托盘）'
+                  : 'Keep watching after the window is closed (stays in the tray)'}
+              </span>
+            </label>
+            {background.canOpenAtLogin && (
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={background.openAtLogin}
+                  onChange={(e) => void updateBackground({ openAtLogin: e.target.checked })}
+                  className="accent-[var(--accent)]"
+                />
+                <span>{lang === 'zh' ? '开机时在后台自动启动' : 'Start in the background at login'}</span>
+              </label>
+            )}
+          </div>
+        )}
 
         {/* Collapsible New Watch Rule Builder */}
         <AnimatePresence initial={false}>
@@ -691,6 +735,16 @@ export function WatchFolderView({
                 const boundPreset = rule.presetId
                   ? userPresets.find((p) => p.id === rule.presetId)
                   : undefined;
+                const problem =
+                  rule.state === 'folder-missing'
+                    ? lang === 'zh'
+                      ? '监控目录不可用（被移走或磁盘未连接），恢复后会自动继续'
+                      : 'Watched folder is unavailable. Watching resumes when it is back.'
+                    : rule.state === 'preset-missing'
+                      ? lang === 'zh'
+                        ? '绑定的预设已被删除，请重新建立这条规则'
+                        : 'The bound preset was deleted. Please create this rule again.'
+                      : '';
 
                 return (
                   <motion.div
@@ -708,12 +762,12 @@ export function WatchFolderView({
                       <div className="flex min-w-[260px] flex-1 items-start gap-3.5">
                         {/* Live Radar Indicator */}
                         <div className="relative mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]">
-                          {rule.enabled && (
+                          {rule.enabled && !problem && (
                             <span className="morpho-radar-ring absolute inset-1 rounded-lg border border-[var(--success)]/45" />
                           )}
                           <span
                             className={`h-2.5 w-2.5 rounded-full ${
-                              rule.enabled ? 'bg-[var(--success)]' : 'bg-[var(--ink-3)]/45'
+                              problem ? 'bg-[var(--danger)]' : rule.enabled ? 'bg-[var(--success)]' : 'bg-[var(--ink-3)]/45'
                             }`}
                           />
                         </div>
@@ -753,6 +807,13 @@ export function WatchFolderView({
                               {rule.outputDir || `${rule.watchDir}/Morpho Output`}
                             </p>
                           </div>
+
+                          {problem && (
+                            <p className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--danger)]">
+                              <WarningCircle size={14} weight="fill" />
+                              <span>{problem}</span>
+                            </p>
+                          )}
 
                           <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11.5px] text-[var(--ink-3)]">
                             <span className="font-mono-tech">
@@ -890,7 +951,13 @@ export function WatchFolderView({
                           </span>
                         </div>
                         {ev.error && (
-                          <p className="mt-0.5 text-[11.5px] text-[var(--danger)]">{ev.error}</p>
+                          <p
+                            className={`mt-0.5 text-[11.5px] ${
+                              ev.status === 'error' ? 'text-[var(--danger)]' : 'text-[var(--ink-3)]'
+                            }`}
+                          >
+                            {ev.error}
+                          </p>
                         )}
                       </div>
                     </div>

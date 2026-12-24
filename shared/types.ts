@@ -316,6 +316,8 @@ export interface QuickOverlayPayload {
 
 export type WatchFilterMode = 'all' | 'category' | 'extensions';
 
+export type WatchRuleState = 'watching' | 'paused' | 'folder-missing' | 'preset-missing';
+
 export interface WatchRule {
   id: string;
   name: string;
@@ -326,10 +328,14 @@ export interface WatchRule {
   filterMode: WatchFilterMode;
   categories?: FormatCategory[];
   extensions?: string[];
+  /** While bound, format, options and naming follow the preset; `options` only holds this rule's own overrides. */
   presetId?: string;
+  followsPreset?: boolean;
   targetFormat: string;
   options: Partial<ConversionOptions>;
   namingTemplate?: string;
+  /** Only present in API responses. */
+  state?: WatchRuleState;
   processedCount: number;
   lastTriggeredAt?: number;
   createdAt: number;

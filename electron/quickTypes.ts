@@ -7,6 +7,13 @@ export interface QuickConvertSettings {
   registered?: boolean;
 }
 
+export interface BackgroundSettings {
+  /** Keep running in the tray when the window is closed while watch rules are enabled. */
+  keepWatching: boolean;
+  openAtLogin: boolean;
+  canOpenAtLogin: boolean;
+}
+
 export interface QuickInspectFile {
   uploadId: string;
   nativePath: string;

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type {
+  BackgroundSettings,
   QuickConvertSettings,
   QuickInspectFile,
   QuickOverlayPayload,
@@ -23,6 +24,10 @@ export interface MorphoDesktopAPI {
   openPath: (targetPath: string) => Promise<boolean>;
   saveAs: (jobId: string, suggestedName: string) => Promise<string | null>;
   getPathForFile: (file: File) => string;
+
+  // Folder watching while the window is closed
+  getBackgroundSettings: () => Promise<BackgroundSettings>;
+  updateBackgroundSettings: (patch: Partial<BackgroundSettings>) => Promise<BackgroundSettings>;
 
   // Explorer Quick-Convert Radial Overlay APIs
   getQuickSettings: () => Promise<QuickConvertSettings>;
@@ -66,6 +71,9 @@ const api: MorphoDesktopAPI = {
       return '';
     }
   },
+
+  getBackgroundSettings: () => ipcRenderer.invoke('morpho:background-get-settings'),
+  updateBackgroundSettings: (patch) => ipcRenderer.invoke('morpho:background-update-settings', patch),
 
   // Explorer Quick-Convert Radial Overlay
   getQuickSettings: () => ipcRenderer.invoke('morpho:quick-get-settings'),

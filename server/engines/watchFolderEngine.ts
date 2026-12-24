@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
-import { existsSync, watch as fsWatch, type FSWatcher } from 'node:fs';
+import { constants as fsConstants, existsSync, watch as fsWatch, writeFileSync, type FSWatcher } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import type {
@@ -9,6 +10,7 @@ import type {
   WatchActivityEvent,
   WatchFilterMode,
   WatchRule,
+  WatchRuleState,
 } from '../../shared/types.js';
 import { CONVERSION_MAP, FORMAT_BY_ID, getCategoryForFormat } from '../registry/formats.js';
 import { sniffFileFormat } from '../registry/fileSniffer.js';
@@ -28,6 +30,10 @@ const VALID_CATEGORIES = new Set<FormatCategory>([
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_RULES = 30;
 const MAX_ACTIVITY = 120;
+const MAX_REMEMBERED_OUTPUTS = 5000;
+const POLL_INTERVAL_MS = 2500;
+/** Conversions are CPU bound: more of them than cores only makes every single one slower. */
+const MAX_PARALLEL_CONVERSIONS = Math.max(1, Math.min(8, os.availableParallelism()));
 
 export class WatchRuleValidationError extends Error {
   statusCode: number;
@@ -119,8 +125,51 @@ interface PreviousOutput extends FileFingerprint {
   seq: number;
 }
 
+/** A file written by a watch rule, and every rule that contributed to it. Survives restarts. */
+interface ProducedFile extends FileFingerprint {
+  ruleIds: string[];
+}
+
+/** What a rule does right now; for preset-bound rules this follows the preset. */
+interface RuleAction {
+  targetFormat: string;
+  options: Partial<ConversionOptions>;
+  namingTemplate?: string;
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+function pathKey(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+}
+
+function isStrictlyInside(child: string, parent: string): boolean {
+  const rel = path.relative(pathKey(parent), pathKey(child));
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+async function isDirectory(dir: string): Promise<boolean> {
+  return fs.stat(dir).then((st) => st.isDirectory(), () => false);
+}
+
+class Semaphore {
+  private waiting: Array<() => void> = [];
+  constructor(private free: number) {}
+
+  async run<T>(task: () => Promise<T>): Promise<T> {
+    if (this.free > 0) this.free--;
+    else await new Promise<void>((resolve) => this.waiting.push(resolve));
+    try {
+      return await task();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.free++;
+    }
+  }
 }
 
 async function copyOutputSafe(srcPath: string, destDir: string, outputName: string): Promise<string> {
@@ -130,16 +179,19 @@ async function copyOutputSafe(srcPath: string, destDir: string, outputName: stri
   const ext = safeName.toLowerCase().endsWith('.tar.gz') ? '.tar.gz' : path.extname(safeName);
   const stem = safeName.slice(0, safeName.length - ext.length) || 'morpho-output';
 
-  let candidate = path.resolve(resolvedRoot, safeName);
-  let counter = 1;
-  while (existsSync(candidate)) {
-    candidate = path.resolve(resolvedRoot, `${stem} (${counter++})${ext}`);
+  for (let counter = 0; ; counter++) {
+    const candidate = path.resolve(resolvedRoot, counter === 0 ? safeName : `${stem} (${counter})${ext}`);
+    if (path.dirname(candidate) !== resolvedRoot) {
+      throw new Error('非法的监控目录写入路径');
+    }
+    try {
+      // Exclusive creation: two conversions finishing together must not pick the same free name
+      await fs.copyFile(srcPath, candidate, fsConstants.COPYFILE_EXCL);
+      return candidate;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+    }
   }
-  if (!candidate.startsWith(resolvedRoot + path.sep)) {
-    throw new Error('非法的监控目录写入路径');
-  }
-  await fs.copyFile(srcPath, candidate);
-  return candidate;
 }
 
 export class WatchFolderManager {
@@ -155,10 +207,16 @@ export class WatchFolderManager {
   private processedFingerprints = new Map<string, string>(); // ruleId::absPath -> "size:mtimeMs"
   private previousOutputs = new Map<string, PreviousOutput>(); // ruleId::absPath -> last artifact
   private sequenceCounters = new Map<string, number>(); // ruleId -> last handed out {seq}
-  private recentlyWrittenOutputs = new Map<string, number>(); // absPath -> expiresAt
+  private producedFiles = new Map<string, ProducedFile>(); // pathKey -> which rules wrote it
+  private seededRules = new Set<string>(); // rules whose pre-existing files have been recorded
+  private unavailableRules = new Set<string>(); // enabled rules whose folder is currently missing
+  private pollingRules = new Set<string>();
+  private readonly conversionSlots = new Semaphore(MAX_PARALLEL_CONVERSIONS);
   private activityLog: WatchActivityEvent[] = [];
   private writeQueue: Promise<void> = Promise.resolve();
+  private producedSaveTimer: NodeJS.Timeout | null = null;
   private disposed = false;
+  private readonly producedFilePath: string;
 
   constructor(
     userDataDir: string,
@@ -166,7 +224,12 @@ export class WatchFolderManager {
     private readonly presetStore: PresetStore
   ) {
     this.filePath = path.resolve(userDataDir, 'watch-rules.json');
+    this.producedFilePath = path.resolve(userDataDir, 'watch-outputs.json');
     this.events.setMaxListeners(100);
+  }
+
+  hasEnabledRules(): boolean {
+    return this.rules.some((r) => r.enabled);
   }
 
   async init(): Promise<void> {
@@ -193,7 +256,13 @@ export class WatchFolderManager {
       }
       this.rules = raw
         .filter((r): r is WatchRule => Boolean(r && typeof r === 'object' && typeof r.id === 'string' && typeof r.watchDir === 'string'))
-        .slice(0, MAX_RULES);
+        .slice(0, MAX_RULES)
+        .map((r) => {
+          // Rules saved up to v2.0.1 hold a frozen copy of their preset, which would hide later edits of the preset
+          if (!r.presetId || r.followsPreset) return r;
+          return { ...r, followsPreset: true, options: {}, namingTemplate: undefined };
+        });
+      await this.loadProducedFiles();
       return this.rules;
     } catch {
       this.rules = [];
@@ -201,16 +270,32 @@ export class WatchFolderManager {
     }
   }
 
-  private async persist(): Promise<void> {
-    const dir = path.dirname(this.filePath);
-    const snapshot = JSON.stringify(this.rules, null, 2);
-    this.writeQueue = this.writeQueue.then(async () => {
-      await fs.mkdir(dir, { recursive: true });
-      const tmp = path.join(dir, `.watch-rules-${Date.now()}-${nanoid(6)}.tmp`);
+  private async loadProducedFiles(): Promise<void> {
+    try {
+      const raw = JSON.parse(await fs.readFile(this.producedFilePath, 'utf-8')) as unknown;
+      if (!Array.isArray(raw)) return;
+      for (const [key, file] of raw as Array<[string, ProducedFile]>) {
+        if (typeof key === 'string' && Array.isArray(file?.ruleIds)) this.producedFiles.set(key, file);
+      }
+    } catch {
+      // First run, or an unreadable file: outputs are simply not recognised after this restart
+    }
+  }
+
+  private async writeJson(target: string, data: unknown): Promise<void> {
+    const snapshot = JSON.stringify(data, null, 2);
+    const write = this.writeQueue.then(async () => {
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      const tmp = `${target}.${nanoid(6)}.tmp`;
       await fs.writeFile(tmp, snapshot, 'utf-8');
-      await fs.rename(tmp, this.filePath);
+      await fs.rename(tmp, target);
     });
-    await this.writeQueue;
+    this.writeQueue = write.catch(() => {}); // one failed save must not block all later ones
+    await write;
+  }
+
+  private persist(): Promise<void> {
+    return this.writeJson(this.filePath, this.rules);
   }
 
   private emitActivity(ev: Omit<WatchActivityEvent, 'id' | 'timestamp'>): WatchActivityEvent {
@@ -227,17 +312,25 @@ export class WatchFolderManager {
     return full;
   }
 
-  private isRecentlyWrittenOutput(absPath: string): boolean {
-    const now = Date.now();
-    const norm = path.resolve(absPath).toLowerCase();
-    for (const [k, exp] of this.recentlyWrittenOutputs.entries()) {
-      if (exp <= now) this.recentlyWrittenOutputs.delete(k);
-    }
-    return this.recentlyWrittenOutputs.has(norm);
+  /** Rules that led to this very file; empty when the user put it there or has replaced it since. */
+  private producersOf(absPath: string, fingerprint: FileFingerprint): string[] {
+    const produced = this.producedFiles.get(pathKey(absPath));
+    return produced && sameFingerprint(produced, fingerprint) ? produced.ruleIds : [];
   }
 
-  private markWrittenOutput(absPath: string): void {
-    this.recentlyWrittenOutputs.set(path.resolve(absPath).toLowerCase(), Date.now() + 60_000);
+  private rememberProducedFile(absPath: string, fingerprint: FileFingerprint, ruleIds: string[]): void {
+    const key = pathKey(absPath);
+    this.producedFiles.delete(key); // re-insert so that the oldest entries come first
+    this.producedFiles.set(key, { size: fingerprint.size, mtimeMs: fingerprint.mtimeMs, ruleIds });
+    for (const oldest of this.producedFiles.keys()) {
+      if (this.producedFiles.size <= MAX_REMEMBERED_OUTPUTS) break;
+      this.producedFiles.delete(oldest);
+    }
+    this.producedSaveTimer ??= setTimeout(() => {
+      this.producedSaveTimer = null;
+      void this.writeJson(this.producedFilePath, [...this.producedFiles]).catch(() => {});
+    }, 500);
+    this.producedSaveTimer.unref?.();
   }
 
   private getEffectiveOutputDir(rule: WatchRule): string {
@@ -247,20 +340,98 @@ export class WatchFolderManager {
     return path.resolve(rule.watchDir, 'Morpho Output');
   }
 
+  /**
+   * Whether the path belongs to a dedicated output folder below the watched one. When results go straight into the
+   * watched folder (or one above it) nothing is excluded here; results are then recognised file by file.
+   */
   private isInsideOutputDir(absFilePath: string, rule: WatchRule): boolean {
     const outRoot = this.getEffectiveOutputDir(rule);
-    const resolvedFile = path.resolve(absFilePath);
-    return resolvedFile === outRoot || resolvedFile.startsWith(outRoot + path.sep);
+    if (!isStrictlyInside(outRoot, rule.watchDir)) return false;
+    return pathKey(absFilePath) === pathKey(outRoot) || isStrictlyInside(absFilePath, outRoot);
+  }
+
+  /** Null when the rule is bound to a preset that no longer exists. */
+  private async resolveAction(rule: WatchRule): Promise<RuleAction | null> {
+    if (!rule.presetId) {
+      return { targetFormat: rule.targetFormat, options: rule.options ?? {}, namingTemplate: rule.namingTemplate };
+    }
+    const preset = await this.presetStore.get(rule.presetId);
+    if (!preset) return null;
+    return {
+      targetFormat: preset.targetFormat,
+      options: { ...preset.options, ...rule.options },
+      namingTemplate: rule.namingTemplate || preset.namingTemplate,
+    };
+  }
+
+  /** The rule as shown to clients: current preset values and whether it is actually able to work. */
+  private async describe(rule: WatchRule): Promise<WatchRule> {
+    const action = await this.resolveAction(rule);
+    const state: WatchRuleState = !rule.enabled
+      ? 'paused'
+      : !action
+        ? 'preset-missing'
+        : this.unavailableRules.has(rule.id)
+          ? 'folder-missing'
+          : 'watching';
+    return { ...rule, options: { ...rule.options }, ...(action ?? {}), state };
+  }
+
+  /** Would a file written by `from` be picked up and converted by `to`? */
+  private feeds(from: WatchRule, fromTarget: string, to: WatchRule, toTarget: string): boolean {
+    const out = this.getEffectiveOutputDir(from);
+    const visible =
+      pathKey(out) === pathKey(to.watchDir) ||
+      (to.includeSubdirs && isStrictlyInside(out, to.watchDir) && !this.isInsideOutputDir(out, to));
+    if (!visible || !CONVERSION_MAP[fromTarget]?.includes(toTarget)) return false;
+    if (to.filterMode === 'category' && to.categories?.length) {
+      return to.categories.includes(getCategoryForFormat(fromTarget));
+    }
+    if (to.filterMode === 'extensions' && to.extensions?.length) {
+      const ext = FORMAT_BY_ID[fromTarget]?.ext.replace(/^\./, '').toLowerCase();
+      return to.extensions.some((e) => e === fromTarget || e === ext);
+    }
+    return true;
+  }
+
+  /** Refuses a rule that would keep converting the results of other rules in circles (A -> B -> A). */
+  private async assertNoLoop(candidate: WatchRule): Promise<void> {
+    if (!candidate.enabled) return;
+    const nodes = [candidate, ...this.rules.filter((r) => r.enabled && r.id !== candidate.id)];
+    const targets = new Map<string, string>();
+    for (const rule of nodes) targets.set(rule.id, (await this.resolveAction(rule))?.targetFormat ?? rule.targetFormat);
+
+    const visited = new Set<string>();
+    const walk = (rule: WatchRule, trail: WatchRule[]): WatchRule[] | null => {
+      for (const next of nodes) {
+        if (next.id === rule.id || !this.feeds(rule, targets.get(rule.id)!, next, targets.get(next.id)!)) continue;
+        if (next.id === candidate.id) return trail;
+        if (visited.has(next.id)) continue;
+        visited.add(next.id);
+        const loop = walk(next, [...trail, next]);
+        if (loop) return loop;
+      }
+      return null;
+    };
+    const loop = walk(candidate, [candidate]);
+    if (loop) {
+      const names = [...loop, candidate].map((r) => `「${r.name}」`).join(' → ');
+      throw new WatchRuleValidationError(`这条规则会和已启用的规则互相触发，无限循环转换：${names}。请更换输出目录或目标格式`, 409);
+    }
+  }
+
+  private closeNativeWatcher(ruleId: string): void {
+    const w = this.watchers.get(ruleId);
+    if (!w) return;
+    try {
+      w.close();
+    } catch {}
+    this.watchers.delete(ruleId);
   }
 
   private stopRuleWatcher(ruleId: string): void {
-    const w = this.watchers.get(ruleId);
-    if (w) {
-      try {
-        w.close();
-      } catch {}
-      this.watchers.delete(ruleId);
-    }
+    this.closeNativeWatcher(ruleId);
+    this.unavailableRules.delete(ruleId);
     const timer = this.pollTimers.get(ruleId);
     if (timer) {
       clearInterval(timer);
@@ -276,36 +447,61 @@ export class WatchFolderManager {
 
   private async startRuleWatcher(rule: WatchRule): Promise<void> {
     this.stopRuleWatcher(rule.id);
+    this.seededRules.delete(rule.id);
     if (this.disposed || !rule.enabled) return;
-    if (!existsSync(rule.watchDir)) return;
-
-    // Seed existing files so enabling a watcher only converts NEW arrivals (users can click "Scan Existing" explicitly)
-    await this.seedExistingFingerprints(rule).catch(() => {});
+    await this.pollRule(rule.id);
     if (this.disposed) return;
 
+    // Lightweight poll safety net: network shares, atomic renames, subfolders, and folders that come and go
+    const poll = setInterval(() => void this.pollRule(rule.id), POLL_INTERVAL_MS);
+    poll.unref?.();
+    this.pollTimers.set(rule.id, poll);
+  }
+
+  private async pollRule(ruleId: string): Promise<void> {
+    const rule = this.rules.find((r) => r.id === ruleId);
+    if (this.disposed || !rule?.enabled || this.pollingRules.has(ruleId)) return; // a dead network share can take long
+    this.pollingRules.add(ruleId);
+    try {
+      const folderEvent = { ruleId, ruleName: rule.name, sourcePath: rule.watchDir, fileName: path.basename(rule.watchDir) || rule.watchDir };
+      if (!(await isDirectory(rule.watchDir))) {
+        this.closeNativeWatcher(ruleId);
+        if (!this.unavailableRules.has(ruleId)) {
+          this.unavailableRules.add(ruleId);
+          this.emitActivity({ ...folderEvent, status: 'error', error: '监控目录不可用（被移走或磁盘未连接），恢复后会自动继续' });
+        }
+        return;
+      }
+      // Only NEW arrivals are converted: whatever is there the first time the folder is seen counts as existing
+      if (!this.seededRules.has(ruleId)) {
+        await this.seedExistingFingerprints(rule);
+        this.seededRules.add(ruleId);
+      }
+      if (this.disposed || !this.rules.includes(rule) || !rule.enabled) return;
+      if (this.unavailableRules.delete(ruleId)) {
+        this.emitActivity({ ...folderEvent, status: 'detected', error: '监控目录已恢复，继续监控' });
+      }
+      this.openNativeWatcher(rule);
+      await this.pollDirectoryForNewFiles(rule);
+    } catch {
+      // Next poll tries again
+    } finally {
+      this.pollingRules.delete(ruleId);
+    }
+  }
+
+  private openNativeWatcher(rule: WatchRule): void {
+    if (this.watchers.has(rule.id)) return;
     try {
       const watcher = fsWatch(rule.watchDir, { persistent: false }, (_eventType, filename) => {
         if (!filename || this.disposed) return;
-        const absPath = path.resolve(rule.watchDir, String(filename));
-        this.scheduleCandidate(rule.id, absPath);
+        this.scheduleCandidate(rule.id, path.resolve(rule.watchDir, String(filename)));
       });
-      watcher.on('error', () => {
-        // Fallback polling timer remains active
-      });
+      watcher.on('error', () => this.closeNativeWatcher(rule.id));
       this.watchers.set(rule.id, watcher);
     } catch {
-      // Fallback polling handles filesystems where native fs.watch is unavailable
+      // Polling handles filesystems where native fs.watch is unavailable
     }
-
-    // Lightweight 2.5s poll safety net (handles atomic rename/network shares/recursive subdirs reliably on all OSes)
-    const poll = setInterval(() => {
-      if (this.disposed) return;
-      const latest = this.rules.find((r) => r.id === rule.id);
-      if (!latest || !latest.enabled) return;
-      void this.pollDirectoryForNewFiles(latest).catch(() => {});
-    }, 2500);
-    poll.unref?.();
-    this.pollTimers.set(rule.id, poll);
   }
 
   private async collectFilesInDir(dir: string, rule: WatchRule, depth = 0): Promise<string[]> {
@@ -341,13 +537,13 @@ export class WatchFolderManager {
   private async pollDirectoryForNewFiles(rule: WatchRule): Promise<void> {
     const files = await this.collectFilesInDir(rule.watchDir, rule);
     for (const absPath of files) {
-      if (this.isRecentlyWrittenOutput(absPath)) continue;
       try {
         const st = await fs.stat(absPath);
         if (!st.isFile() || st.size === 0) continue;
         const fp = `${st.size}:${Math.floor(st.mtimeMs)}`;
         const key = `${rule.id}::${absPath}`;
-        if (this.processedFingerprints.get(key) === fp) continue;
+        if (this.processedFingerprints.get(key) === fp || this.inFlightFiles.has(key)) continue;
+        if (this.producersOf(absPath, st).includes(rule.id)) continue;
         this.scheduleCandidate(rule.id, absPath);
       } catch {}
     }
@@ -357,9 +553,7 @@ export class WatchFolderManager {
     const rule = this.rules.find((r) => r.id === ruleId);
     if (!rule || !rule.enabled || this.disposed) return;
     if (isPartialFileName(path.basename(absPath))) return;
-    if (this.isInsideOutputDir(absPath, rule) || this.isRecentlyWrittenOutput(absPath)) {
-      return;
-    }
+    if (this.isInsideOutputDir(absPath, rule)) return;
 
     const key = `${ruleId}::${absPath}`;
     const existing = this.pendingDebounce.get(key);
@@ -417,22 +611,22 @@ export class WatchFolderManager {
     artifactPath: string,
     destDir: string,
     outputName: string,
-    seq: number
+    seq: number,
+    ruleIds: string[]
   ): Promise<string> {
     const previous = this.previousOutputs.get(key);
     let savedPath: string | null = null;
     if (previous && previous.outputName === outputName && path.dirname(previous.savedPath) === path.resolve(destDir)) {
       const st = await fs.stat(previous.savedPath).catch(() => null);
       if (st && sameFingerprint(previous, st)) {
-        this.markWrittenOutput(previous.savedPath);
         await fs.copyFile(artifactPath, previous.savedPath);
         savedPath = previous.savedPath;
       }
     }
     savedPath ??= await copyOutputSafe(artifactPath, destDir, outputName);
-    this.markWrittenOutput(savedPath);
     const { size, mtimeMs } = await fs.stat(savedPath);
     this.previousOutputs.set(key, { savedPath, outputName, seq, size, mtimeMs });
+    this.rememberProducedFile(savedPath, { size, mtimeMs }, ruleIds);
     return savedPath;
   }
 
@@ -440,7 +634,7 @@ export class WatchFolderManager {
     let rule = this.rules.find((r) => r.id === ruleId);
     if (!rule || this.disposed) return null;
     if (!forceScan && !rule.enabled) return null;
-    if (this.isInsideOutputDir(absPath, rule) || this.isRecentlyWrittenOutput(absPath)) return null;
+    if (this.isInsideOutputDir(absPath, rule)) return null;
 
     const key = `${ruleId}::${absPath}`;
     if (this.inFlightFiles.has(key)) return null;
@@ -462,128 +656,13 @@ export class WatchFolderManager {
       }
       rule = this.rules.find((r) => r.id === ruleId) ?? rule; // may have been edited while waiting
 
+      const producers = this.producersOf(absPath, stable);
+      if (producers.includes(rule.id)) return null; // our own result, directly or through other rules
+
       const fp = `${stable.size}:${Math.floor(stable.mtimeMs)}`;
       if (!forceScan && this.processedFingerprints.get(key) === fp) return null;
       this.processedFingerprints.set(key, fp);
-
-      // Resolve bound preset dynamically if configured
-      let targetFormat = rule.targetFormat;
-      let effectiveOptions: Partial<ConversionOptions> = { ...(rule.options || {}) };
-      let effectiveTemplate = rule.namingTemplate;
-      if (rule.presetId) {
-        const bound = await this.presetStore.get(rule.presetId);
-        if (bound) {
-          targetFormat = bound.targetFormat;
-          effectiveOptions = { ...bound.options, ...effectiveOptions };
-          effectiveTemplate = effectiveTemplate || bound.namingTemplate;
-        }
-      }
-
-      // Sniff true file format via 3-stage magic bytes + AST sniffer
-      const sniffed = await sniffFileFormat(absPath, fileName);
-      const sourceFormat = sniffed.formatId;
-      const sourceCategory = getCategoryForFormat(sourceFormat);
-
-      // Apply rule filters
-      if (rule.filterMode === 'category' && rule.categories?.length) {
-        if (!rule.categories.includes(sourceCategory)) {
-          return this.emitActivity({
-            ruleId: rule.id,
-            ruleName: rule.name,
-            sourcePath: absPath,
-            fileName,
-            status: 'skipped',
-            error: `类型 ${sourceCategory} 不在规则过滤范围`,
-          });
-        }
-      } else if (rule.filterMode === 'extensions' && rule.extensions?.length) {
-        const rawExt = path.extname(fileName).replace(/^\./, '').toLowerCase();
-        if (!rule.extensions.includes(rawExt) && !rule.extensions.includes(sourceFormat)) {
-          return this.emitActivity({
-            ruleId: rule.id,
-            ruleName: rule.name,
-            sourcePath: absPath,
-            fileName,
-            status: 'skipped',
-            error: `扩展名 .${rawExt || sourceFormat} 未匹配过滤条件`,
-          });
-        }
-      }
-
-      // Check conversion matrix compatibility
-      const allowed = CONVERSION_MAP[sourceFormat] || [];
-      if (!allowed.includes(targetFormat)) {
-        return this.emitActivity({
-          ruleId: rule.id,
-          ruleName: rule.name,
-          sourcePath: absPath,
-          fileName,
-          status: 'skipped',
-          error: `${sourceFormat.toUpperCase()} 不支持转为 ${targetFormat.toUpperCase()}`,
-        });
-      }
-
-      this.emitActivity({
-        ruleId: rule.id,
-        ruleName: rule.name,
-        sourcePath: absPath,
-        fileName,
-        status: 'converting',
-      });
-
-      const mime = FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream';
-      const upload = await this.conversionManager.registerUpload(
-        absPath,
-        fileName,
-        sourceFormat,
-        mime,
-        sniffed.detection
-      );
-
-      const previousSeq = this.previousOutputs.get(key)?.seq;
-      const seq = previousSeq ?? this.nextSequence(rule);
-      const result = await this.conversionManager.runConversion(upload.id, targetFormat, {
-        ...effectiveOptions,
-        ...(effectiveTemplate ? { namingTemplate: effectiveTemplate } : {}),
-        batchSeq: seq,
-      });
-
-      const outRec = this.conversionManager.outputs.get(result.jobId);
-      if (!outRec) throw new Error('找不到转换产物');
-
-      // The writer resumed while we were converting: drop this artifact, polling picks the file up again
-      const after = await fs.stat(absPath).catch(() => null);
-      if (after && !sameFingerprint(stable, after)) {
-        this.processedFingerprints.delete(key);
-        return this.emitActivity({
-          ruleId: rule.id,
-          ruleName: rule.name,
-          sourcePath: absPath,
-          fileName,
-          status: 'skipped',
-          error: '转换期间源文件仍在写入，本次结果已丢弃，写完后会重新处理',
-        });
-      }
-
-      const destDir = this.getEffectiveOutputDir(rule);
-      const savedPath = await this.saveArtifact(key, outRec.outputPath, destDir, result.outputName, seq);
-
-      if (previousSeq === undefined) rule.processedCount = (rule.processedCount || 0) + 1;
-      rule.lastTriggeredAt = Date.now();
-      rule.updatedAt = Date.now();
-      await this.persist();
-
-      return this.emitActivity({
-        ruleId: rule.id,
-        ruleName: rule.name,
-        sourcePath: absPath,
-        fileName,
-        outputName: path.basename(savedPath),
-        savedPath,
-        status: 'done',
-        durationMs: result.durationMs,
-        sizeDeltaPercent: result.sizeDeltaPercent,
-      });
+      return await this.conversionSlots.run(() => this.convertForRule(rule!, key, absPath, fileName, stable, producers));
     } catch (err) {
       return this.emitActivity({
         ruleId: rule.id,
@@ -598,10 +677,130 @@ export class WatchFolderManager {
     }
   }
 
+  private async convertForRule(
+    rule: WatchRule,
+    key: string,
+    absPath: string,
+    fileName: string,
+    stable: FileFingerprint,
+    producers: string[]
+  ): Promise<WatchActivityEvent | null> {
+    if (this.disposed) return null;
+    const action = await this.resolveAction(rule);
+    if (!action) throw new Error('绑定的预设已被删除，请重新建立这条规则');
+    const { targetFormat } = action;
+
+    // Sniff true file format via 3-stage magic bytes + AST sniffer
+    const sniffed = await sniffFileFormat(absPath, fileName);
+    const sourceFormat = sniffed.formatId;
+    const sourceCategory = getCategoryForFormat(sourceFormat);
+
+    // Apply rule filters
+    if (rule.filterMode === 'category' && rule.categories?.length) {
+      if (!rule.categories.includes(sourceCategory)) {
+        return this.emitActivity({
+          ruleId: rule.id,
+          ruleName: rule.name,
+          sourcePath: absPath,
+          fileName,
+          status: 'skipped',
+          error: `类型 ${sourceCategory} 不在规则过滤范围`,
+        });
+      }
+    } else if (rule.filterMode === 'extensions' && rule.extensions?.length) {
+      const rawExt = path.extname(fileName).replace(/^\./, '').toLowerCase();
+      if (!rule.extensions.includes(rawExt) && !rule.extensions.includes(sourceFormat)) {
+        return this.emitActivity({
+          ruleId: rule.id,
+          ruleName: rule.name,
+          sourcePath: absPath,
+          fileName,
+          status: 'skipped',
+          error: `扩展名 .${rawExt || sourceFormat} 未匹配过滤条件`,
+        });
+      }
+    }
+
+    // Check conversion matrix compatibility
+    const allowed = CONVERSION_MAP[sourceFormat] || [];
+    if (!allowed.includes(targetFormat)) {
+      return this.emitActivity({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        sourcePath: absPath,
+        fileName,
+        status: 'skipped',
+        error: `${sourceFormat.toUpperCase()} 不支持转为 ${targetFormat.toUpperCase()}`,
+      });
+    }
+
+    this.emitActivity({
+      ruleId: rule.id,
+      ruleName: rule.name,
+      sourcePath: absPath,
+      fileName,
+      status: 'converting',
+    });
+
+    const mime = FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream';
+    const upload = await this.conversionManager.registerUpload(
+      absPath,
+      fileName,
+      sourceFormat,
+      mime,
+      sniffed.detection
+    );
+
+    const previousSeq = this.previousOutputs.get(key)?.seq;
+    const seq = previousSeq ?? this.nextSequence(rule);
+    const result = await this.conversionManager.runConversion(upload.id, targetFormat, {
+      ...action.options,
+      ...(action.namingTemplate ? { namingTemplate: action.namingTemplate } : {}),
+      batchSeq: seq,
+    });
+
+    const outRec = this.conversionManager.outputs.get(result.jobId);
+    if (!outRec) throw new Error('找不到转换产物');
+
+    // The writer resumed while we were converting: drop this artifact, polling picks the file up again
+    const after = await fs.stat(absPath).catch(() => null);
+    if (after && !sameFingerprint(stable, after)) {
+      this.processedFingerprints.delete(key);
+      return this.emitActivity({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        sourcePath: absPath,
+        fileName,
+        status: 'skipped',
+        error: '转换期间源文件仍在写入，本次结果已丢弃，写完后会重新处理',
+      });
+    }
+
+    const destDir = this.getEffectiveOutputDir(rule);
+    const savedPath = await this.saveArtifact(key, outRec.outputPath, destDir, result.outputName, seq, [...producers, rule.id]);
+
+    if (previousSeq === undefined) rule.processedCount = (rule.processedCount || 0) + 1;
+    rule.lastTriggeredAt = Date.now();
+    rule.updatedAt = Date.now();
+    await this.persist();
+
+    return this.emitActivity({
+      ruleId: rule.id,
+      ruleName: rule.name,
+      sourcePath: absPath,
+      fileName,
+      outputName: path.basename(savedPath),
+      savedPath,
+      status: 'done',
+      durationMs: result.durationMs,
+      sizeDeltaPercent: result.sizeDeltaPercent,
+    });
+  }
+
   async list(): Promise<{ rules: WatchRule[]; activity: WatchActivityEvent[] }> {
     await this.ensureLoaded();
     return {
-      rules: this.rules.map((r) => ({ ...r, options: { ...r.options } })),
+      rules: await Promise.all(this.rules.map((r) => this.describe(r))),
       activity: [...this.activityLog],
     };
   }
@@ -641,10 +840,14 @@ export class WatchFolderManager {
     if (typeof input.presetId === 'string' && input.presetId.trim()) {
       const bound = await this.presetStore.get(input.presetId.trim());
       if (!bound) throw new WatchRuleValidationError('绑定的自定义预设不存在', 400);
-      presetId = bound.id;
-      if (!targetFormat) targetFormat = bound.targetFormat;
-      options = { ...bound.options, ...options };
-      if (!namingTemplate && bound.namingTemplate) namingTemplate = bound.namingTemplate;
+      if (!targetFormat || targetFormat === bound.targetFormat) {
+        presetId = bound.id;
+        targetFormat = bound.targetFormat;
+      } else {
+        // An explicit other format means the preset only serves as a starting point
+        options = { ...bound.options, ...options };
+        namingTemplate ??= bound.namingTemplate;
+      }
     }
 
     if (!targetFormat || !FORMAT_BY_ID[targetFormat]?.canOutput) {
@@ -670,6 +873,7 @@ export class WatchFolderManager {
       categories: categories && categories.length > 0 ? categories : undefined,
       extensions,
       presetId,
+      followsPreset: presetId ? true : undefined,
       targetFormat,
       options,
       namingTemplate,
@@ -678,12 +882,13 @@ export class WatchFolderManager {
       updatedAt: now,
     };
 
+    await this.assertNoLoop(rule);
     this.rules.unshift(rule);
     await this.persist();
     if (rule.enabled) {
       await this.startRuleWatcher(rule);
     }
-    return { ...rule, options: { ...rule.options } };
+    return this.describe(rule);
   }
 
   async update(id: string, patch: Partial<CreateWatchRuleInput>): Promise<WatchRule> {
@@ -714,8 +919,21 @@ export class WatchFolderManager {
     const nextName = patch.name !== undefined ? patch.name.trim().slice(0, 64) : cur.name;
     if (!nextName) throw new WatchRuleValidationError('规则名称不能为空', 400);
 
+    // Choosing another format by hand detaches the rule from its preset but keeps the preset's settings
+    let base = cur;
+    if (cur.presetId && patch.presetId === undefined && patch.targetFormat !== undefined) {
+      const action = await this.resolveAction(cur);
+      if (nextTarget !== action?.targetFormat) {
+        base = { ...cur, ...(action ?? {}), presetId: undefined, followsPreset: undefined };
+      }
+    }
+    if (patch.presetId && !(await this.presetStore.get(patch.presetId))) {
+      throw new WatchRuleValidationError('绑定的自定义预设不存在', 400);
+    }
+    const nextPresetId = patch.presetId !== undefined ? patch.presetId || undefined : base.presetId;
+
     const updated: WatchRule = {
-      ...cur,
+      ...base,
       name: nextName,
       watchDir: nextWatchDir,
       outputDir:
@@ -736,16 +954,28 @@ export class WatchFolderManager {
           ? patch.categories.filter((c): c is FormatCategory => VALID_CATEGORIES.has(c))
           : cur.categories,
       extensions: patch.extensions !== undefined ? normalizeExtensions(patch.extensions) : cur.extensions,
-      presetId: patch.presetId !== undefined ? patch.presetId || undefined : cur.presetId,
+      presetId: nextPresetId,
+      followsPreset: nextPresetId ? true : undefined,
       targetFormat: nextTarget,
-      options: patch.options !== undefined ? sanitizeOptions(patch.options) : cur.options,
+      options: patch.options !== undefined ? sanitizeOptions(patch.options) : base.options,
       namingTemplate:
         patch.namingTemplate !== undefined
           ? patch.namingTemplate.trim().slice(0, 120) || undefined
-          : cur.namingTemplate,
+          : base.namingTemplate,
       updatedAt: Date.now(),
     };
 
+    if (updated.presetId) {
+      // Clients send back what they were shown; only values that differ from the preset are real overrides
+      const preset = await this.presetStore.get(updated.presetId);
+      const presetOptions = (preset?.options ?? {}) as Record<string, unknown>;
+      updated.options = Object.fromEntries(
+        Object.entries(updated.options).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(presetOptions[k]))
+      );
+      if (updated.namingTemplate === preset?.namingTemplate) updated.namingTemplate = undefined;
+      if (preset) updated.targetFormat = preset.targetFormat;
+    }
+    await this.assertNoLoop(updated);
     this.rules[idx] = updated;
     await this.persist();
     if (updated.enabled) {
@@ -753,7 +983,7 @@ export class WatchFolderManager {
     } else {
       this.stopRuleWatcher(updated.id);
     }
-    return { ...updated, options: { ...updated.options } };
+    return this.describe(updated);
   }
 
   async delete(id: string): Promise<boolean> {
@@ -776,17 +1006,22 @@ export class WatchFolderManager {
     await this.ensureLoaded();
     const rule = this.rules.find((r) => r.id === id);
     if (!rule) throw new WatchRuleValidationError('找不到指定的监控规则', 404);
-    const files = await this.collectFilesInDir(rule.watchDir, rule);
-    const events: WatchActivityEvent[] = [];
-    for (const f of files) {
-      const ev = await this.processFileForRule(rule.id, f, true);
-      if (ev) events.push(ev);
+    if (!(await isDirectory(rule.watchDir))) {
+      throw new WatchRuleValidationError('监控目录不可用（被移走或磁盘未连接）', 409);
     }
-    return events;
+    const files = await this.collectFilesInDir(rule.watchDir, rule);
+    const events = await Promise.all(files.map((f) => this.processFileForRule(rule.id, f, true)));
+    return events.filter((ev) => ev !== null);
   }
 
   dispose(): void {
     this.disposed = true;
+    if (this.producedSaveTimer) {
+      clearTimeout(this.producedSaveTimer);
+      try {
+        writeFileSync(this.producedFilePath, JSON.stringify([...this.producedFiles]), 'utf-8');
+      } catch {}
+    }
     for (const id of Array.from(this.watchers.keys())) {
       this.stopRuleWatcher(id);
     }

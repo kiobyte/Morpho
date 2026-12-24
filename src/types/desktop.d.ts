@@ -5,6 +5,12 @@ import type {
   QuickOverlayPayload,
 } from '../../shared/types';
 
+export interface BackgroundSettings {
+  keepWatching: boolean;
+  openAtLogin: boolean;
+  canOpenAtLogin: boolean;
+}
+
 export interface MorphoDesktopAPI {
   getInfo: () => Promise<{
     isElectron: boolean;
@@ -23,6 +29,10 @@ export interface MorphoDesktopAPI {
   openPath: (targetPath: string) => Promise<boolean>;
   saveAs: (jobId: string, suggestedName: string) => Promise<string | null>;
   getPathForFile: (file: File) => string;
+
+  // Folder watching while the window is closed
+  getBackgroundSettings: () => Promise<BackgroundSettings>;
+  updateBackgroundSettings: (patch: Partial<BackgroundSettings>) => Promise<BackgroundSettings>;
 
   // Explorer Quick-Convert Radial Overlay
   getQuickSettings: () => Promise<QuickConvertSettings>;

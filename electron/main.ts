@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, screen, session, shell, Tray } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type {
+  BackgroundSettings,
   QuickConvertSettings,
   QuickInspectFile,
   QuickOverlayPayload,
@@ -34,6 +35,7 @@ let overlayRendererReady = false;
 let pendingOverlayPayload: QuickOverlayPayload | null = null;
 
 let serverClose: (() => Promise<void>) | null = null;
+let watchManager: { hasEnabledRules: () => boolean } | null = null;
 let internalApiUrl = '';
 let internalAuthToken = '';
 let baseLoadUrl = '';
@@ -64,8 +66,19 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
     authToken?: string;
     managedBinDir?: string;
     userDataDir?: string;
-  }) => Promise<{ url: string; port: number; close: () => Promise<void> }>;
+  }) => Promise<{
+    url: string;
+    port: number;
+    close: () => Promise<void>;
+    watchManager: { hasEnabledRules: () => boolean };
+  }>;
 }>;
+
+/** Login items start Morpho with this flag: only the tray icon shows up. */
+const HIDDEN_START_FLAG = '--hidden';
+let isQuitting = false;
+let keepWatchingInBackground = true;
+let explainedBackgroundMode = false;
 
 function toUnpackedPath(p: string): string {
   return p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
@@ -152,6 +165,7 @@ function refreshTrayMenu(): void {
     {
       label: '退出 Morpho',
       click: () => {
+        isQuitting = true;
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.close();
         } else {
@@ -233,6 +247,64 @@ async function saveQuickSettings(): Promise<void> {
   } catch {
     // Ignore write failure
   }
+}
+
+function getBackgroundSettingsPath(): string {
+  return path.join(app.getPath('userData'), 'morpho-background-settings.json');
+}
+
+async function loadBackgroundSettings(): Promise<void> {
+  try {
+    const raw = JSON.parse(await fs.readFile(getBackgroundSettingsPath(), 'utf-8')) as Record<string, unknown>;
+    if (typeof raw.keepWatching === 'boolean') keepWatchingInBackground = raw.keepWatching;
+    explainedBackgroundMode = raw.explained === true;
+  } catch {
+    // Keep defaults
+  }
+}
+
+async function saveBackgroundSettings(): Promise<void> {
+  await fs
+    .writeFile(
+      getBackgroundSettingsPath(),
+      JSON.stringify({ keepWatching: keepWatchingInBackground, explained: explainedBackgroundMode }, null, 2),
+      'utf-8'
+    )
+    .catch(() => {});
+}
+
+/** The portable build unpacks to a temporary folder, so login has to start the original .exe. */
+function loginItemQuery(): { path: string; args: string[] } {
+  return { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: [HIDDEN_START_FLAG] };
+}
+
+function readBackgroundSettings(): BackgroundSettings {
+  const canOpenAtLogin = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');
+  return {
+    keepWatching: keepWatchingInBackground,
+    canOpenAtLogin,
+    openAtLogin: canOpenAtLogin && app.getLoginItemSettings(loginItemQuery()).openAtLogin,
+  };
+}
+
+/** Closing the window must not silently stop folder watching; quitting stays available from the tray. */
+function shouldStayInTray(): boolean {
+  return Boolean(
+    !isQuitting && keepWatchingInBackground && appTray && !appTray.isDestroyed() && watchManager?.hasEnabledRules()
+  );
+}
+
+function hideToTray(): void {
+  hideOverlay();
+  mainWindow?.hide();
+  logStartup('main window hidden to tray: watch rules are active');
+  if (explainedBackgroundMode || !Notification.isSupported()) return;
+  explainedBackgroundMode = true;
+  void saveBackgroundSettings();
+  new Notification({
+    title: 'Morpho 仍在后台监控文件夹',
+    body: '点击托盘图标可重新打开；要完全退出，请右键托盘图标选择“退出 Morpho”。',
+  }).show();
 }
 
 function stopKeyHoldWatcher(): void {
@@ -583,6 +655,7 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
     userDataDir: app.getPath('userData'),
   });
   serverClose = handle.close;
+  watchManager = handle.watchManager;
   internalApiUrl = handle.url;
 
   // Automatically inject the per-session local engine token for Electron renderer requests (fetch/SSE/img/audio/iframe)
@@ -680,7 +753,7 @@ async function createMainWindow() {
     mainWindow.setIcon(appIconPath);
   }
 
-  let revealed = false;
+  let revealed = process.argv.includes(HIDDEN_START_FLAG);
   const revealMainWindow = (reason: string) => {
     if (revealed || !mainWindow || mainWindow.isDestroyed()) return;
     revealed = true;
@@ -718,6 +791,14 @@ async function createMainWindow() {
       'Morpho 渲染进程异常',
       `界面进程意外退出（${details.reason}，退出码 ${details.exitCode}）。\n请重新打开 Morpho，如持续出现请查看日志：${path.join(app.getPath('userData'), 'morpho-startup.log')}`
     );
+  });
+  mainWindow.on('close', (ev) => {
+    if (!shouldStayInTray()) return;
+    ev.preventDefault();
+    hideToTray();
+  });
+  mainWindow.on('query-session-end', () => {
+    isQuitting = true;
   });
   mainWindow.on('closed', () => {
     clearTimeout(revealFallbackTimer);
@@ -904,6 +985,19 @@ ipcMain.handle('morpho:save-as', async (_ev, jobId: string, suggestedName: strin
   return res.filePath;
 });
 
+ipcMain.handle('morpho:background-get-settings', () => readBackgroundSettings());
+
+ipcMain.handle('morpho:background-update-settings', async (_ev, patch: Partial<BackgroundSettings>) => {
+  if (typeof patch?.keepWatching === 'boolean') {
+    keepWatchingInBackground = patch.keepWatching;
+    await saveBackgroundSettings();
+  }
+  if (typeof patch?.openAtLogin === 'boolean' && readBackgroundSettings().canOpenAtLogin) {
+    app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: patch.openAtLogin });
+  }
+  return readBackgroundSettings();
+});
+
 // ==================== Explorer Quick-Convert IPC Handlers ====================
 
 ipcMain.handle('morpho:quick-get-settings', () => ({ ...quickSettings }));
@@ -1025,9 +1119,11 @@ if (!gotSingleInstanceLock) {
       logStartup(`app ready (v${app.getVersion()}, exec=${process.execPath}, root=${resolveProjectRoot()})`);
       await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
       await loadQuickSettings();
+      await loadBackgroundSettings();
       await createMainWindow();
       registerQuickShortcut();
       createAppTray();
+      if (!appTray) showAndFocusMainWindow(); // a hidden start without a tray icon would be unreachable
 
       app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) {
@@ -1054,6 +1150,10 @@ if (!gotSingleInstanceLock) {
       app.exit(1);
     });
 }
+
+app.on('before-quit', () => {
+  isQuitting = true;
+});
 
 app.on('will-quit', () => {
   stopKeyHoldWatcher();
