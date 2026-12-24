@@ -986,6 +986,30 @@ export function SettingsView({
                       ? 'Local CLI'
                       : '',
               },
+              {
+                name: 'LibreOffice Bridge',
+                desc: capabilities?.libreOfficeAvailable
+                  ? capabilities.libreOfficeVersion ||
+                    (lang === 'zh' ? '已解锁 PPTX / DOC / ODT 无头转换（RTF 已内置原生支持）' : 'PPTX / DOC / ODT headless bridge ready (RTF native)')
+                  : lang === 'zh'
+                    ? '可选组件：安装本机 LibreOffice 后自动解锁 PPTX / DOC / ODT（RTF 无需安装即可原生转换）'
+                    : 'Optional: install LibreOffice locally to unlock PPTX / DOC / ODT (RTF works natively)',
+                ok: Boolean(capabilities?.libreOfficeAvailable),
+                badge: capabilities?.libreOfficeAvailable
+                  ? 'Local Bridge'
+                  : lang === 'zh'
+                    ? '按需可选'
+                    : 'Optional',
+              },
+              {
+                name: 'Morpho Studio v2',
+                desc:
+                  lang === 'zh'
+                    ? '多步可视化流水线、自动监控文件夹、个人预设同步与 morpho-cli 就绪'
+                    : 'Visual multi-step pipelines, Watch Folder daemon, presets & morpho-cli ready',
+                ok: true,
+                badge: 'Built-in',
+              },
             ].map((eng) => (
               <div
                 key={eng.name}

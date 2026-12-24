@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   BookmarkSimple,
   Check,
@@ -28,6 +29,7 @@ import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import type { Lang } from '../i18n/strings';
 import { RotaryDial } from './RotaryDial';
 import { soundEngine } from '../utils/soundEngine';
+import { SPRING_POP } from '../utils/motionConfig';
 
 interface ParameterConsoleProps {
   item: UploadedFileItem;
@@ -54,7 +56,7 @@ interface ParameterConsoleProps {
   onDeletePreset?: (id: string) => Promise<void> | void;
 }
 
-/** Single-select radio preset chip */
+/** Single-select radio preset chip with tactile press detent */
 function SegChip({
   label,
   active,
@@ -65,8 +67,9 @@ function SegChip({
   onClick: () => void;
 }) {
   return (
-    <button
+    <motion.button
       type="button"
+      whileTap={{ scale: 0.96 }}
       onClick={() => {
         soundEngine.playClick(580);
         onClick();
@@ -78,11 +81,11 @@ function SegChip({
       }`}
     >
       {label}
-    </button>
+    </motion.button>
   );
 }
 
-/** Multi-select boolean toggle chip with unmistakable checkbox indicator */
+/** Multi-select boolean toggle chip with spring-animated checkbox stamp */
 function ToggleChip({
   label,
   active,
@@ -93,10 +96,11 @@ function ToggleChip({
   onClick: () => void;
 }) {
   return (
-    <button
+    <motion.button
       type="button"
       role="checkbox"
       aria-checked={active}
+      whileTap={{ scale: 0.97 }}
       onClick={() => {
         soundEngine.playClick(active ? 500 : 640);
         onClick();
@@ -114,10 +118,19 @@ function ToggleChip({
             : 'border-[var(--border-strong)] bg-[var(--bg-canvas)]'
         }`}
       >
-        {active && <Check size={9} weight="bold" />}
+        {active && (
+          <motion.span
+            initial={{ scale: 0.5, opacity: 0 }}
+            animate={{ scale: 1, opacity: 1 }}
+            transition={SPRING_POP}
+            className="flex items-center justify-center"
+          >
+            <Check size={9} weight="bold" />
+          </motion.span>
+        )}
       </span>
       <span className="truncate">{label}</span>
-    </button>
+    </motion.button>
   );
 }
 

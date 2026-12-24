@@ -196,7 +196,13 @@ function ImageSplitComparator({
     const el = containerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    let ratio = Math.max(0, Math.min(100, ((clientX - rect.left) / rect.width) * 100));
+    const prev = splitPct.get();
+    // Subtle magnetic detent around 50% center split
+    if (Math.abs(ratio - 50) < 1.15) {
+      ratio = 50;
+      if (Math.abs(prev - 50) >= 1.15) soundEngine.playClick(760);
+    }
     splitPct.set(ratio);
     setPctLabel(Math.round(ratio));
   };
@@ -215,24 +221,32 @@ function ImageSplitComparator({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--bg-canvas)] p-0.5">
-            {([1, 1.5, 2, 3] as const).map((z) => (
-              <button
-                key={z}
-                type="button"
-                onClick={() => {
-                  soundEngine.playClick(580);
-                  setZoom(z);
-                  if (z === 1) setPan({ x: 0, y: 0 });
-                }}
-                className={`font-mono-tech rounded px-2 py-1 text-[11px] transition-colors cursor-pointer ${
-                  zoom === z && !diffMode
-                    ? 'bg-[var(--bg-active)] text-[var(--ink)] font-semibold'
-                    : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
-                }`}
-              >
-                {Math.round(z * 100)}%
-              </button>
-            ))}
+            {([1, 1.5, 2, 3] as const).map((z) => {
+              const active = zoom === z && !diffMode;
+              return (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => {
+                    soundEngine.playClick(580);
+                    setZoom(z);
+                    if (z === 1) setPan({ x: 0, y: 0 });
+                  }}
+                  className={`relative font-mono-tech rounded px-2 py-1 text-[11px] transition-colors cursor-pointer ${
+                    active ? 'text-[var(--ink)] font-semibold' : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="inspector-zoom-pill"
+                      transition={{ type: 'spring', stiffness: 520, damping: 34 }}
+                      className="pointer-events-none absolute inset-0 rounded bg-[var(--bg-active)]"
+                    />
+                  )}
+                  <span className="relative z-10">{Math.round(z * 100)}%</span>
+                </button>
+              );
+            })}
           </div>
 
           <span className="h-4 w-px bg-[var(--border-strong)]" />

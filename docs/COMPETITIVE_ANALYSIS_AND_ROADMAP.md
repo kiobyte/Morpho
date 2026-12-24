@@ -58,11 +58,13 @@
   - [x] 图像目标体积压缩、文字水印/裁剪、批量重命名模板（Task 1.2-B）
   - [x] 用户自定义预设与 `Alt+Q` 悬浮转盘实时联动（Task 1.2-C）
   - [x] `7z` / `RAR` 解包打包（7-Zip 托管）+ Windows 原生离线中文 OCR 与扫描 PDF 自动 OCR（Task 1.2-D）
-- **🗓️ Phase 3（v2.0 · 自动化中枢与跨平台）**
-  - [ ] Watch Folder 监控文件夹后台静默转换
-  - [ ] 可视化多步流水线（Pipeline）
-  - [ ] 可选 LibreOffice 桥接（`PPTX/DOC/ODT`）与 `JXL/RAW/PSD` 扩展
-  - [ ] `morpho-cli`、Win11 现代右键扩展、macOS / Linux 跨平台构建
+- **✅ Phase 3（v2.0 Studio · 已在 `feat/v2-next-studio` 分支落地）**
+  - [x] Watch Folder 监控文件夹后台静默转换（双次写稳检测、输出隔离防死循环、预设绑定、SSE 实时事件流）
+  - [x] 可视化多步流水线（Visual Pipeline Studio：10 类节点、5 套精选模板、动态光流连接线、SSE 实时遥测）
+  - [x] 可选 LibreOffice 无头桥接（`PPTX/DOC/ODT`）+ 零依赖原生 RTF 解析器（共 74 种格式）
+  - [x] `morpho-cli` 独立命令行工具（支持 `formats / info / convert / pdf` 及 `--json` 机器可读输出）
+  - [x] 全球旗舰级触觉交互动效与桌面光学系统（Spring Physics、`layoutId` 共享形变、磁吸拖拽门户、SVG 路径打勾、4×2 对称引擎诊断）
+  - [ ] 后续可选扩展：`JXL / RAW / PSD` 解码、Win11 MSIX 现代右键与 macOS/Linux 打包签名
 
 ---
 

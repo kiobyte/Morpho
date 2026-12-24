@@ -3,7 +3,9 @@ import { motion } from 'motion/react';
 import {
   ArrowRight,
   Code,
+  FlowArrow,
   FolderOpen,
+  FolderSimpleStar,
   Lightning,
   MagnifyingGlass,
   Moon,
@@ -15,13 +17,14 @@ import {
 import type { EngineCapabilities } from '../../shared/types';
 import type { Lang } from '../i18n/strings';
 import { soundEngine } from '../utils/soundEngine';
+import type { AppSection } from './Sidebar';
 
 interface CommandEntry {
   id: string;
   section: string;
   title: string;
   subtitle?: string;
-  icon: 'route' | 'action' | 'sample' | 'paste' | 'theme' | 'zip' | 'clear' | 'open';
+  icon: 'route' | 'action' | 'sample' | 'paste' | 'theme' | 'zip' | 'clear' | 'open' | 'pipeline' | 'watch';
   run: () => void;
 }
 
@@ -42,6 +45,7 @@ interface CommandPaletteProps {
   onDownloadZip: () => void;
   onClearQueue: () => void;
   onToggleTheme: () => void;
+  onNavigateSection?: (section: AppSection) => void;
 }
 
 export function CommandPalette({
@@ -61,6 +65,7 @@ export function CommandPalette({
   onDownloadZip,
   onClearQueue,
   onToggleTheme,
+  onNavigateSection,
 }: CommandPaletteProps) {
   const [q, setQ] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
@@ -87,6 +92,26 @@ export function CommandPalette({
               subtitle: 'Ctrl+Enter',
               icon: 'action' as const,
               run: onConvertAll,
+            },
+          ]
+        : []),
+      ...(onNavigateSection
+        ? [
+            {
+              id: 'nav-pipeline',
+              section: lang === 'zh' ? '工作台指令' : 'Commands',
+              title: lang === 'zh' ? '打开可视化流水线 (Pipeline Studio)' : 'Open Visual Pipeline Studio',
+              subtitle: lang === 'zh' ? '多步串联裁剪 / 压缩 / PDF / OCR / 打包' : 'Multi-step workflow builder',
+              icon: 'pipeline' as const,
+              run: () => onNavigateSection('pipeline'),
+            },
+            {
+              id: 'nav-watch',
+              section: lang === 'zh' ? '工作台指令' : 'Commands',
+              title: lang === 'zh' ? '打开自动监控文件夹 (Watch Folders)' : 'Open Watch Folder Automation',
+              subtitle: lang === 'zh' ? '新文件落入目录自动后台转换' : 'Automatic background folder watchers',
+              icon: 'watch' as const,
+              run: () => onNavigateSection('watch'),
             },
           ]
         : []),
@@ -202,6 +227,7 @@ export function CommandPalette({
     onConvertAll,
     onDownloadZip,
     onLoadSample,
+    onNavigateSection,
     onOpenFiles,
     onOpenPaste,
     onRouteTarget,
@@ -242,6 +268,10 @@ export function CommandPalette({
     switch (kind) {
       case 'route':
         return <Swap size={14} className="shrink-0 text-[var(--accent)]" />;
+      case 'pipeline':
+        return <FlowArrow size={14} className="shrink-0 text-[var(--accent)]" />;
+      case 'watch':
+        return <FolderSimpleStar size={14} className="shrink-0 text-[var(--success)]" />;
       case 'action':
         return <Lightning size={14} className="shrink-0 text-[var(--ink)]" />;
       case 'open':

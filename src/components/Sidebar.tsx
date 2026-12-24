@@ -1,22 +1,27 @@
+import { motion } from 'motion/react';
 import {
   ArrowsLeftRight,
   ClockCounterClockwise,
+  FlowArrow,
   FolderOpen,
+  FolderSimpleStar,
   GearSix,
   SquaresFour,
 } from '@phosphor-icons/react';
 import type { OutputMode } from '../hooks/useConverter';
 import type { Lang } from '../i18n/strings';
 import { soundEngine } from '../utils/soundEngine';
+import { SPRING_TACTILE } from '../utils/motionConfig';
 import { BrandMark } from './BrandMark';
 
-export type AppSection = 'convert' | 'formats' | 'history' | 'settings';
+export type AppSection = 'convert' | 'pipeline' | 'watch' | 'formats' | 'history' | 'settings';
 
 interface SidebarProps {
   activeSection: AppSection;
   onChangeSection: (section: AppSection) => void;
   lang: Lang;
   queueCount: number;
+  activeWatchCount?: number;
   historyCount: number;
   totalFormats: number;
   outputMode: OutputMode;
@@ -28,14 +33,14 @@ interface SidebarProps {
 
 /**
  * Spacious, calm native desktop Sidebar (256px wide, 44px Fluent 2 / Material 3 nav targets).
- * Preserves the iconic Morpho 'M' monogram.
- * Zero quick recipes, zero demo clutter — pure effortless focus.
+ * Features a tactile shared-element spring pill (`layoutId`) and live Watch Folder telemetry.
  */
 export function Sidebar({
   activeSection,
   onChangeSection,
   lang,
   queueCount,
+  activeWatchCount = 0,
   historyCount,
   totalFormats,
   outputMode,
@@ -49,12 +54,25 @@ export function Sidebar({
     label: string;
     icon: typeof ArrowsLeftRight;
     badge?: number;
+    livePulse?: boolean;
   }> = [
     {
       id: 'convert',
       label: lang === 'zh' ? '格式转换' : 'Convert',
       icon: ArrowsLeftRight,
       badge: queueCount > 0 ? queueCount : undefined,
+    },
+    {
+      id: 'pipeline',
+      label: lang === 'zh' ? '流水线' : 'Pipelines',
+      icon: FlowArrow,
+    },
+    {
+      id: 'watch',
+      label: lang === 'zh' ? '监控目录' : 'Watch Folders',
+      icon: FolderSimpleStar,
+      badge: activeWatchCount > 0 ? activeWatchCount : undefined,
+      livePulse: activeWatchCount > 0,
     },
     {
       id: 'formats',
@@ -108,46 +126,65 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Primary Navigation — Generous 44px Fluent 2 / Material 3 Rows */}
-      <nav aria-label="Main navigation" className="flex-1 px-3.5 pt-2 space-y-1.5">
+      {/* Primary Navigation — Generous 42px Targets with Shared-Element Spring Pill */}
+      <nav aria-label="Main navigation" className="flex-1 px-3.5 pt-2 space-y-1">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeSection === item.id;
           return (
-            <button
+            <motion.button
               key={item.id}
               type="button"
+              whileTap={{ scale: 0.985 }}
               onClick={() => {
                 soundEngine.playClick(540);
                 onChangeSection(item.id);
               }}
-              className={`group flex h-11 w-full items-center justify-between rounded-xl px-3.5 text-[14.5px] font-medium transition-colors cursor-pointer ${
+              className={`group relative flex h-10.5 w-full items-center justify-between rounded-xl px-3.5 text-[14px] font-medium transition-colors cursor-pointer ${
                 active
-                  ? 'bg-[var(--bg-active)] text-[var(--ink)]'
-                  : 'text-[var(--ink-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink)]'
+                  ? 'text-[var(--ink)]'
+                  : 'text-[var(--ink-2)] hover:bg-[var(--bg-hover)]/75 hover:text-[var(--ink)]'
               }`}
             >
-              <span className="flex items-center gap-3">
+              {active && (
+                <motion.span
+                  layoutId="sidebar-active-pill"
+                  transition={SPRING_TACTILE}
+                  className="pointer-events-none absolute inset-0 rounded-xl bg-[var(--bg-active)]"
+                />
+              )}
+
+              <span className="relative z-10 flex items-center gap-3">
                 <Icon
-                  size={20}
+                  size={19}
                   weight={active ? 'fill' : 'regular'}
-                  className={active ? 'text-[var(--accent)]' : 'text-[var(--ink-3)] group-hover:text-[var(--ink-2)]'}
+                  className={`transition-transform duration-150 group-hover:scale-105 ${
+                    active ? 'text-[var(--accent)]' : 'text-[var(--ink-3)] group-hover:text-[var(--ink-2)]'
+                  }`}
                 />
                 <span>{item.label}</span>
               </span>
 
-              {item.badge !== undefined && (
-                <span
-                  className={`font-mono-tech rounded-full px-2 py-0.5 text-[12px] font-medium ${
-                    active
-                      ? 'bg-[var(--bg-canvas)] text-[var(--ink)]'
-                      : 'text-[var(--ink-3)]'
-                  }`}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </button>
+              <span className="relative z-10 flex items-center gap-1.5">
+                {item.livePulse && (
+                  <span className="relative flex h-2 w-2">
+                    <span className="morpho-radar-ring absolute inset-0 rounded-full bg-[var(--success)]" />
+                    <span className="relative inline-flex h-2 w-2 rounded-full bg-[var(--success)]" />
+                  </span>
+                )}
+                {item.badge !== undefined && (
+                  <span
+                    className={`font-mono-tech rounded-full px-2 py-0.5 text-[11.5px] font-medium ${
+                      active
+                        ? 'bg-[var(--bg-canvas)] text-[var(--ink)]'
+                        : 'text-[var(--ink-3)]'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+              </span>
+            </motion.button>
           );
         })}
       </nav>
@@ -187,7 +224,7 @@ export function Sidebar({
             <span className="h-2 w-2 rounded-full bg-[var(--success)]" />
             <span>{lang === 'zh' ? '本地引擎就绪' : 'Local Engine Ready'}</span>
           </span>
-          <span className="font-mono-tech text-[11px]">v1.0</span>
+          <span className="font-mono-tech text-[11px]">v2.0</span>
         </div>
       </div>
     </aside>

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowSquareOut,
-  CheckCircle,
   FolderOpen,
   Sparkle,
   WarningCircle,
@@ -12,11 +11,16 @@ import type { ConversionResult, QuickOverlayPayload, QuickTargetOption, UserPres
 import { summarizePresetOptions } from '../../shared/presets';
 import { useTheme } from '../hooks/useTheme';
 import { soundEngine } from '../utils/soundEngine';
+import { AnimatedCheckmark } from '../utils/motionConfig';
 import { BrandMark } from './BrandMark';
 
 const SHORT_HINT_ZH: Record<string, string> = {
   pdf: 'PDF 文档',
   docx: 'Word 文档',
+  pptx: 'PPT 演示',
+  doc: '传统 Word',
+  odt: 'ODT 文档',
+  rtf: 'RTF 富文本',
   md: 'Markdown',
   html: '网页文档',
   txt: '纯文本',
@@ -61,6 +65,8 @@ const SHORT_HINT_ZH: Record<string, string> = {
   tar: 'TAR 归档',
   targz: 'TAR.GZ',
   gz: 'GZIP 压缩',
+  '7z': '7-Zip 高压',
+  rar: 'RAR 解包',
   base64: 'Base64',
   hex: 'Hex 编码',
 };
@@ -657,7 +663,7 @@ export function QuickOverlay() {
             className="quick-glass-card flex w-[280px] flex-col gap-2.5 rounded-2xl px-4 py-3.5"
           >
             <div className="flex items-start gap-2.5">
-              <CheckCircle size={20} weight="fill" className="mt-0.5 shrink-0 text-[var(--success)]" />
+              <AnimatedCheckmark size={20} className="mt-0.5 shrink-0 text-[var(--success)]" />
               <div className="min-w-0 flex-1">
                 <p className="text-[13px] font-semibold text-[var(--ink)]">
                   {summary.count > 1

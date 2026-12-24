@@ -55,6 +55,7 @@ import type { OutputMode } from '../hooks/useConverter';
 import type { Lang } from '../i18n/strings';
 import { FORMAT_SHORT_TAG, formatBytes, formatDelta, formatMetaLine } from '../utils/formatUtils';
 import { soundEngine } from '../utils/soundEngine';
+import { AnimatedCheckmark, EASE_EXPO_OUT, SPRING_FLUID } from '../utils/motionConfig';
 import { ParameterConsole } from './ParameterConsole';
 
 interface ConvertWorkspaceProps {
@@ -396,11 +397,21 @@ export function ConvertWorkspace({
           }}
         />
 
-        <div className="w-full max-w-[720px] space-y-8">
+        <motion.div
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={SPRING_FLUID}
+          className="w-full max-w-[740px] space-y-8"
+        >
           {/* Calm Editorial Header */}
           <div className="text-center space-y-2.5">
             {preferredTarget && (
-              <div className="mb-3 inline-flex items-center gap-2 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-1 text-[13px] font-medium text-[var(--accent)]">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.94 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={SPRING_FLUID}
+                className="mb-3 inline-flex items-center gap-2 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-1 text-[13px] font-medium text-[var(--accent)]"
+              >
                 <span>
                   {lang === 'zh' ? '已预设目标格式：' : 'Preset Target: '}
                   <strong className="font-mono-tech">{preferredTarget.toUpperCase()}</strong>
@@ -413,7 +424,7 @@ export function ConvertWorkspace({
                 >
                   <X size={13} />
                 </button>
-              </div>
+              </motion.div>
             )}
             <h1 className="font-display text-[30px] font-bold tracking-tight text-[var(--ink)]">
               {lang === 'zh' ? '拖入文件，自动识别格式' : 'Drop any file to convert'}
@@ -431,7 +442,7 @@ export function ConvertWorkspace({
             </p>
           </div>
 
-          {/* Tactile Drop Canvas */}
+          {/* Tactile Drop Sanctuary */}
           <motion.div
             onDragOver={(e) => {
               e.preventDefault();
@@ -442,8 +453,8 @@ export function ConvertWorkspace({
               // File ingestion is handled centrally by App.tsx's window drop listener
               setLocalDrag(false);
             }}
-            animate={activeDrag ? { scale: 1.01 } : { scale: 1 }}
-            transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+            animate={activeDrag ? { scale: 1.012 } : { scale: 1 }}
+            transition={SPRING_FLUID}
             onClick={triggerBrowse}
             role="button"
             tabIndex={0}
@@ -453,20 +464,31 @@ export function ConvertWorkspace({
                 triggerBrowse();
               }
             }}
-            className={`group flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-10 py-14 text-center transition-colors ${
+            className={`group relative flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-10 py-14 text-center transition-all duration-200 ${
               activeDrag
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
                 : 'border-[var(--border-strong)] bg-[var(--bg-panel)] hover:border-[var(--accent)]/60 hover:bg-[var(--bg-surface)]/75'
             }`}
           >
-            <div
-              className={`mb-5 flex h-14 w-14 items-center justify-center rounded-2xl border transition-colors ${
-                activeDrag
-                  ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
-                  : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--ink-2)] shadow-xs group-hover:text-[var(--accent)]'
-              }`}
-            >
-              <UploadSimple size={26} weight="regular" />
+            <div className="relative mb-5 flex h-15 w-15 items-center justify-center">
+              <span
+                className={`absolute inset-0 rounded-2xl border transition-all duration-300 ${
+                  activeDrag
+                    ? 'morpho-radar-ring border-[var(--accent)]/55'
+                    : 'border-transparent group-hover:scale-110 group-hover:border-[var(--accent)]/25'
+                }`}
+              />
+              <motion.div
+                animate={activeDrag ? { y: -3, scale: 1.05 } : { y: 0, scale: 1 }}
+                transition={SPRING_FLUID}
+                className={`relative flex h-14 w-14 items-center justify-center rounded-2xl border transition-colors ${
+                  activeDrag
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-sm'
+                    : 'border-[var(--border)] bg-[var(--bg-canvas)] text-[var(--ink-2)] shadow-xs group-hover:border-[var(--accent-border)] group-hover:text-[var(--accent)]'
+                }`}
+              >
+                <UploadSimple size={26} weight="regular" />
+              </motion.div>
             </div>
 
             <p className="text-[17px] font-semibold text-[var(--ink)]">
@@ -481,15 +503,16 @@ export function ConvertWorkspace({
 
             <p className="mt-1.5 text-[13.5px] text-[var(--ink-3)]">
               {lang === 'zh'
-                ? '支持图片、视频、音频、PDF 与办公文档、表格数据、字幕及压缩包，支持一次拖入多个文件'
-                : 'Images, video, audio, PDF & office docs, spreadsheets, subtitles, and archives'}
+                ? '支持图片、视频、音频、PDF 与办公文档、表格数据、字幕及 7z/RAR/ZIP 压缩包'
+                : 'Images, video, audio, PDF & office docs, spreadsheets, subtitles, and 7z/RAR/ZIP archives'}
             </p>
 
             <div
               onClick={(e) => e.stopPropagation()}
               className="mt-7 flex flex-wrap items-center justify-center gap-3"
             >
-              <button
+              <motion.button
+                whileTap={{ scale: 0.97 }}
                 type="button"
                 disabled={uploading}
                 onClick={triggerBrowse}
@@ -505,9 +528,10 @@ export function ConvertWorkspace({
                       ? '选择本地文件'
                       : 'Choose Files'}
                 </span>
-              </button>
+              </motion.button>
 
-              <button
+              <motion.button
+                whileTap={{ scale: 0.97 }}
                 type="button"
                 onClick={() => {
                   soundEngine.playClick(560);
@@ -517,7 +541,7 @@ export function ConvertWorkspace({
               >
                 <Code size={17} />
                 <span>{lang === 'zh' ? '粘贴文本或代码' : 'Paste Text / Code'}</span>
-              </button>
+              </motion.button>
             </div>
 
             <div className="mt-5 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[12.5px] text-[var(--ink-3)]">
@@ -537,19 +561,20 @@ export function ConvertWorkspace({
 
           {/* Calm Quiet Footer Facts + One Unobtrusive Sample Trigger */}
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border)] pt-5 text-[13px] text-[var(--ink-3)]">
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
               <span className="flex items-center gap-1.5">
                 <ShieldCheck size={16} className="text-[var(--success)]" />
-                <span>{lang === 'zh' ? '二进制文件头主动识别' : 'Magic-byte format detection'}</span>
+                <span>{lang === 'zh' ? '二进制文件头主动识别' : 'Magic-byte detection'}</span>
               </span>
               <span>
                 {lang === 'zh'
-                  ? `${totalFormats} 种格式严格匹配，无无效选项`
-                  : `${totalFormats} formats, strictly valid targets only`}
+                  ? `${totalFormats} 种格式 · 离线 OCR · 流水线 · 监控目录`
+                  : `${totalFormats} formats · Offline OCR · Pipelines · Watch Folders`}
               </span>
             </div>
 
-            <button
+            <motion.button
+              whileTap={{ scale: 0.97 }}
               type="button"
               disabled={uploading}
               onClick={onLoadBatchDemo}
@@ -557,9 +582,9 @@ export function ConvertWorkspace({
             >
               <Sparkle size={14} className="text-[var(--accent)]" />
               <span>{lang === 'zh' ? '载入示例文件体验' : 'Try sample files'}</span>
-            </button>
+            </motion.button>
           </div>
-        </div>
+        </motion.div>
       </div>
     );
   }
@@ -940,7 +965,7 @@ export function ConvertWorkspace({
                           </div>
                           {item.status === 'done' && !item.paramsDirty && (
                             <span className="absolute -right-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--bg-canvas)] text-[var(--success)] ring-2 ring-[var(--bg-canvas)]">
-                              <CheckCircle size={18} weight="fill" />
+                              <AnimatedCheckmark size={18} />
                             </span>
                           )}
                         </div>
@@ -1128,7 +1153,7 @@ export function ConvertWorkspace({
                       </div>
                     </div>
 
-                    {/* Live Progress Bar when Converting */}
+                    {/* Live Progress Bar with Shimmer Sheen & Morphing Stage Text */}
                     {(item.status === 'converting' || item.status === 'queued') && (
                       <div className="px-5 pb-3.5 space-y-1.5">
                         <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--slider-track)]">
@@ -1136,10 +1161,21 @@ export function ConvertWorkspace({
                             initial={false}
                             animate={{ width: `${Math.max(10, item.progress)}%` }}
                             transition={{ type: 'spring', stiffness: 200, damping: 28 }}
-                            className="h-full rounded-full bg-[var(--accent)]"
+                            className="morpho-progress-shimmer h-full rounded-full bg-[var(--accent)]"
                           />
                         </div>
-                        <p className="text-[12px] text-[var(--ink-3)]">{item.stageMessage}</p>
+                        <AnimatePresence mode="popLayout" initial={false}>
+                          <motion.p
+                            key={item.stageMessage || 'stage'}
+                            initial={{ opacity: 0, y: 4 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -4 }}
+                            transition={{ duration: 0.16, ease: EASE_EXPO_OUT }}
+                            className="text-[12px] text-[var(--ink-3)]"
+                          >
+                            {item.stageMessage}
+                          </motion.p>
+                        </AnimatePresence>
                       </div>
                     )}
 
