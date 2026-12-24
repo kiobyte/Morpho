@@ -12,6 +12,7 @@ import type {
   WatermarkPosition,
 } from '../../shared/types.js';
 import { runFfmpeg } from './mediaEngine.js';
+import { addOriginalJpegPage } from './pdfImagePage.js';
 import { readTextFile } from './textDecoding.js';
 
 // Prevent libvips from holding OS file locks on Windows after reading/converting user images
@@ -105,9 +106,7 @@ function sanitizeHexColor(raw?: string): string {
 function isLightHexColor(hex: string): boolean {
   const clean = hex.replace('#', '');
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
-  const r = Number.parseInt(full.slice(0, 2), 16) || 255;
-  const g = Number.parseInt(full.slice(2, 4), 16) || 255;
-  const b = Number.parseInt(full.slice(4, 6), 16) || 255;
+  const [r, g, b] = [0, 2, 4].map((i) => Number.parseInt(full.slice(i, i + 2), 16)); // sanitizeHexColor() ran before
   return 0.299 * r + 0.587 * g + 0.114 * b > 140;
 }
 
@@ -208,13 +207,35 @@ function encodePng(pipe: sharp.Sharp, quality: number): sharp.Sharp {
     : pipe.png({ compressionLevel: 9, palette: true, quality });
 }
 
+/** Edited picture on its way to the encoder: one image, or the frames of an animation / pages of a TIFF. */
+interface Picture {
+  frames: Buffer[];
+  width: number;
+  height: number;
+  delay?: number[];
+  loop?: number;
+}
+
+function openPicture(picture: Picture): sharp.Sharp {
+  return picture.frames.length > 1
+    ? sharp(picture.frames, { join: { animated: true, background: '#ffffff' } })
+    : sharp(picture.frames[0]);
+}
+
+function timing(picture: Picture): { delay?: number[]; loop?: number } {
+  return {
+    ...(picture.delay?.length === picture.frames.length ? { delay: picture.delay } : {}),
+    ...(picture.loop !== undefined ? { loop: picture.loop } : {}),
+  };
+}
+
 async function encodeRasterBufferAtQuality(
-  baseBuf: Buffer,
+  picture: Picture,
   targetFormat: string,
   quality: number,
   options: ConversionOptions
 ): Promise<Buffer> {
-  let pipe = sharp(baseBuf);
+  let pipe = openPicture(picture);
   if (!options.stripMetadata) {
     pipe = pipe.keepExif();
   }
@@ -222,7 +243,7 @@ async function encodeRasterBufferAtQuality(
     return pipe.flatten({ background: options.background || '#ffffff' }).jpeg({ quality, mozjpeg: true }).toBuffer();
   }
   if (targetFormat === 'webp') {
-    return pipe.webp({ quality, effort: 4, lossless: quality >= 100 }).toBuffer();
+    return pipe.webp({ quality, effort: 4, lossless: quality >= 100, ...timing(picture) }).toBuffer();
   }
   if (targetFormat === 'avif') {
     return pipe.avif({ quality: Math.min(95, quality), effort: 3 }).toBuffer();
@@ -230,10 +251,26 @@ async function encodeRasterBufferAtQuality(
   return encodePng(pipe, quality).toBuffer();
 }
 
+function withKeptExif(pipe: sharp.Sharp, options: ConversionOptions): sharp.Sharp {
+  return options.stripMetadata ? pipe : pipe.keepExif();
+}
+
+/** libvips uses every core for a single frame already, so a few at a time are enough to keep it busy. */
+async function mapFrames<T, R>(items: T[], run: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await run(items[index], index);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
+  return results;
+}
+
 async function compressImageToTargetSize(
-  baseBuf: Buffer,
-  baseW: number,
-  baseH: number,
+  picture: Picture,
   targetFormat: string,
   targetSizeKB: number,
   options: ConversionOptions,
@@ -246,6 +283,7 @@ async function compressImageToTargetSize(
   iterations: number;
   downscaled: boolean;
 }> {
+  const { width: baseW, height: baseH } = picture;
   const targetBytes = Math.max(4 * 1024, Math.round(targetSizeKB * 1024));
   const maxQ = Math.min(96, Math.max(10, options.quality ?? 92));
   const minQ = 5;
@@ -254,7 +292,7 @@ async function compressImageToTargetSize(
   if (targetFormat === 'png') {
     // Reducing PNG colours is lossy, so true colour wins whenever it already fits
     iterations++;
-    const lossless = await encodeRasterBufferAtQuality(baseBuf, 'png', LOSSLESS_PNG, options);
+    const lossless = await encodeRasterBufferAtQuality(picture, 'png', LOSSLESS_PNG, options);
     if (lossless.length <= targetBytes) {
       return { buffer: lossless, quality: 100, width: baseW, height: baseH, iterations, downscaled: false };
     }
@@ -262,7 +300,7 @@ async function compressImageToTargetSize(
 
   // Quick check at starting high quality: if already within target size, zero quality lost
   iterations++;
-  const firstBuf = await encodeRasterBufferAtQuality(baseBuf, targetFormat, maxQ, options);
+  const firstBuf = await encodeRasterBufferAtQuality(picture, targetFormat, maxQ, options);
   if (firstBuf.length <= targetBytes) {
     return { buffer: firstBuf, quality: maxQ, width: baseW, height: baseH, iterations, downscaled: false };
   }
@@ -281,7 +319,7 @@ async function compressImageToTargetSize(
       50 + Math.round(((step + 1) / maxSteps) * 35),
       `目标体积寻优 (${step + 1}/${maxSteps} · Q${mid} · 目标 ≤ ${targetSizeKB} KB)`
     );
-    const probe = await encodeRasterBufferAtQuality(baseBuf, targetFormat, mid, options);
+    const probe = await encodeRasterBufferAtQuality(picture, targetFormat, mid, options);
     if (probe.length <= targetBytes) {
       bestUnder = { buffer: probe, quality: mid };
       lo = mid + 1;
@@ -321,29 +359,36 @@ async function compressImageToTargetSize(
     const nextH = Math.max(32, Math.round(curH * scale));
     if (nextW === curW && nextH === curH) break;
 
-    const scaled = await sharp(baseBuf)
-      .resize({ width: nextW, height: nextH, fit: 'inside' })
-      .png({ compressionLevel: 1 })
-      .toBuffer({ resolveWithObject: true });
+    const resized = await mapFrames(picture.frames, (frame) =>
+      withKeptExif(sharp(frame).resize({ width: nextW, height: nextH, fit: 'inside' }), options)
+        .png({ compressionLevel: 1 })
+        .toBuffer({ resolveWithObject: true })
+    );
+    const scaled: Picture = {
+      ...picture,
+      frames: resized.map((r) => r.data),
+      width: resized[0].info.width,
+      height: resized[0].info.height,
+    };
 
     const qList = targetFormat === 'png' ? [70, 35] : [62, 38, 18];
     for (const qTry of qList) {
       iterations++;
-      const probe = await encodeRasterBufferAtQuality(scaled.data, targetFormat, qTry, options);
+      const probe = await encodeRasterBufferAtQuality(scaled, targetFormat, qTry, options);
       if (probe.length <= targetBytes) {
         return {
           buffer: probe,
           quality: qTry,
-          width: scaled.info.width,
-          height: scaled.info.height,
+          width: scaled.width,
+          height: scaled.height,
           iterations,
           downscaled: true,
         };
       }
       if (probe.length < curBest.buffer.length) {
         curBest = { buffer: probe, quality: qTry };
-        curW = scaled.info.width;
-        curH = scaled.info.height;
+        curW = scaled.width;
+        curH = scaled.height;
       }
     }
   }
@@ -414,8 +459,8 @@ export async function probeImageMetadata(
     }
     const meta = await sharp(filePath, { animated: sourceFormat === 'gif' || sourceFormat === 'webp' }).metadata();
     return {
-      width: meta.width,
-      height: meta.height,
+      width: meta.autoOrient.width ?? meta.width,
+      height: meta.pageHeight ?? meta.autoOrient.height ?? meta.height,
       format: (meta.format || sourceFormat).toUpperCase(),
       colorSpace: meta.space,
       hasAlpha: meta.hasAlpha,
@@ -504,87 +549,144 @@ export async function convertImage(
 
   try {
     const cropRatio = parseCropAspectRatio(options.cropAspect, options.cropCustomRatio);
-    const hasWatermark = Boolean(options.watermarkText && options.watermarkText.trim().length > 0);
+    const hasWatermark = Boolean(options.watermarkText?.trim());
     const hasTargetSize =
       Boolean(options.targetSizeKB && options.targetSizeKB > 0) &&
       ['jpg', 'webp', 'avif', 'png'].includes(targetFormat);
+    const density = sourceFormat === 'svg' ? 288 : undefined;
+    const warnings: string[] = [];
 
-    const isAnimatedInput =
-      (sourceFormat === 'gif' || sourceFormat === 'webp') &&
-      (targetFormat === 'gif' || targetFormat === 'webp') &&
-      !cropRatio &&
-      !hasWatermark &&
-      !hasTargetSize;
-
-    let pipeline = sharp(norm.path, {
-      animated: isAnimatedInput,
-      density: sourceFormat === 'svg' ? 288 : undefined,
-    });
-
-    const origMeta = await pipeline.metadata();
-
-    // Geometry transforms
-    if (options.rotate) {
-      pipeline = pipeline.rotate(options.rotate);
-    } else {
-      pipeline = pipeline.rotate(); // auto-orient from EXIF
-    }
-    if (options.flip) pipeline = pipeline.flip();
-    if (options.flop) pipeline = pipeline.flop();
-
-    // Aspect-ratio crop (materialize oriented buffer first so extract coordinates are exact after rotation!)
-    let effectiveW: number | undefined;
-    if (cropRatio) {
-      onProgress?.(25, `正在按比例裁剪图像 (${options.cropAspect === 'custom' ? options.cropCustomRatio : options.cropAspect})`);
-      const oriented = await pipeline.png({ compressionLevel: 1 }).toBuffer({ resolveWithObject: true });
-      const rect = computeCropRect(oriented.info.width, oriented.info.height, cropRatio, options.cropGravity);
-      pipeline = sharp(oriented.data).extract(rect);
-      effectiveW = rect.width;
-    } else {
-      const rotated90 = options.rotate === 90 || options.rotate === 270;
-      effectiveW = rotated90 ? origMeta.height : origMeta.width;
-    }
-
-    if (options.grayscale) pipeline = pipeline.grayscale();
-    if (options.sharpen) pipeline = pipeline.sharpen();
-
-    // Resizing (account for post-rotation & post-crop effective width)
-    let targetW = options.width && options.width > 0 ? Math.round(options.width) : undefined;
-    let targetH = options.height && options.height > 0 ? Math.round(options.height) : undefined;
-
-    if (!targetW && !targetH && options.resizePercent && options.resizePercent !== 100 && effectiveW) {
-      targetW = Math.max(1, Math.round((effectiveW * options.resizePercent) / 100));
-    }
-
-    if (targetW || targetH) {
-      pipeline = pipeline.resize({
-        width: targetW,
-        height: targetH,
-        fit: options.fit || 'inside',
-        withoutEnlargement: false,
-      });
-    }
-
-    // SVG Text Watermark overlay (rendered at exact final post-crop/post-resize dimensions)
-    if (hasWatermark) {
-      onProgress?.(36, '正在叠加矢量文字水印');
-      const preWm = await pipeline.png({ compressionLevel: 1 }).toBuffer({ resolveWithObject: true });
-      const wmSvg = buildWatermarkSvg(preWm.info.width, preWm.info.height, options.watermarkText!, {
-        position: options.watermarkPosition,
-        opacity: options.watermarkOpacity,
-        sizePct: options.watermarkSize,
-        color: options.watermarkColor,
-      });
-      pipeline = sharp(preWm.data).composite([{ input: wmSvg, top: 0, left: 0 }]);
-    }
-
-    if (!options.stripMetadata) {
-      pipeline = pipeline.keepExif();
+    const origMeta = await sharp(norm.path, { density }).metadata();
+    const isAnimatable = sourceFormat === 'gif' || sourceFormat === 'webp';
+    const sourcePages = isAnimatable || sourceFormat === 'tiff' ? (origMeta.pages ?? 1) : 1;
+    const keepsAllPages = isAnimatable
+      ? targetFormat === 'gif' || targetFormat === 'webp'
+      : targetFormat === 'tiff' || targetFormat === 'pdf';
+    const pageCount = keepsAllPages ? sourcePages : 1;
+    if (pageCount < sourcePages) {
+      warnings.push(
+        isAnimatable
+          ? `这是 ${sourcePages} 帧的动图，${targetFormat.toUpperCase()} 只保存了第 1 帧；要保留动画请选 GIF 或 WEBP`
+          : `源文件共 ${sourcePages} 页，${targetFormat.toUpperCase()} 只保存了第 1 页；要保留全部页请选 PDF 或 TIFF`
+      );
     }
 
     const summaryTags: string[] = [];
     if (cropRatio) summaryTags.push(`crop=${options.cropAspect === 'custom' ? options.cropCustomRatio : options.cropAspect}`);
     if (hasWatermark) summaryTags.push(`wm=${options.watermarkPosition || 'bottom-right'}`);
+
+    /** Applies every edit to one image. Animations and multi-page files go through here frame by frame. */
+    const edit = async (source: sharp.Sharp): Promise<sharp.Sharp> => {
+      const meta = await source.metadata();
+      // Upright first: the EXIF orientation of phone photos has to be settled before anything counts in width and height
+      let pipeline = source.autoOrient();
+      if (options.rotate) pipeline = pipeline.rotate(options.rotate);
+      if (options.flip) pipeline = pipeline.flip();
+      if (options.flop) pipeline = pipeline.flop();
+
+      const quarterTurn = options.rotate === 90 || options.rotate === 270;
+      let effectiveW = quarterTurn ? meta.autoOrient.height : meta.autoOrient.width;
+      if (cropRatio) {
+        // Materialized, so that the crop counts in the pixels of the rotated picture
+        const oriented = await withKeptExif(pipeline, options)
+          .png({ compressionLevel: 1 })
+          .toBuffer({ resolveWithObject: true });
+        const rect = computeCropRect(oriented.info.width, oriented.info.height, cropRatio, options.cropGravity);
+        pipeline = sharp(oriented.data).extract(rect);
+        effectiveW = rect.width;
+      }
+
+      if (options.grayscale) pipeline = pipeline.grayscale();
+      if (options.sharpen) pipeline = pipeline.sharpen();
+
+      let targetW = options.width && options.width > 0 ? Math.round(options.width) : undefined;
+      const targetH = options.height && options.height > 0 ? Math.round(options.height) : undefined;
+      if (!targetW && !targetH && options.resizePercent && options.resizePercent !== 100) {
+        targetW = Math.max(1, Math.round((effectiveW * options.resizePercent) / 100));
+      }
+      if (targetW || targetH) {
+        pipeline = pipeline.resize({ width: targetW, height: targetH, fit: options.fit || 'inside', withoutEnlargement: false });
+      }
+
+      // The watermark is drawn at the final size
+      if (hasWatermark) {
+        const resized = await withKeptExif(pipeline, options)
+          .png({ compressionLevel: 1 })
+          .toBuffer({ resolveWithObject: true });
+        const watermark = buildWatermarkSvg(resized.info.width, resized.info.height, options.watermarkText!, {
+          position: options.watermarkPosition,
+          opacity: options.watermarkOpacity,
+          sizePct: options.watermarkSize,
+          color: options.watermarkColor,
+        });
+        pipeline = sharp(resized.data).composite([{ input: watermark, top: 0, left: 0 }]);
+      }
+      return withKeptExif(pipeline, options);
+    };
+
+    const editPages = async (): Promise<Picture> => {
+      let finished = 0;
+      const pages = await mapFrames(Array.from({ length: pageCount }), async (_unused, page) => {
+        const pipeline = await edit(sharp(norm.path, pageCount > 1 ? { page } : { density }));
+        const rendered = await pipeline.png({ compressionLevel: 1 }).toBuffer({ resolveWithObject: true });
+        if (pageCount > 1) onProgress?.(20 + Math.round((++finished / pageCount) * 25), `已处理 ${finished}/${pageCount} 帧`);
+        return rendered;
+      });
+      return {
+        frames: pages.map((p) => p.data),
+        width: Math.max(...pages.map((p) => p.info.width)),
+        height: Math.max(...pages.map((p) => p.info.height)),
+        delay: origMeta.delay,
+        loop: origMeta.loop,
+      };
+    };
+
+    if (targetFormat === 'pdf') {
+      const pdfDoc = await PDFDocument.create();
+      const isEdited =
+        Boolean(cropRatio || hasWatermark || options.rotate || options.flip || options.flop) ||
+        Boolean(options.grayscale || options.sharpen || options.width || options.height) ||
+        Boolean(options.resizePercent && options.resizePercent !== 100);
+      let size =
+        sourceFormat === 'jpg' && !isEdited ? await addOriginalJpegPage(pdfDoc, await fs.readFile(norm.path)) : null;
+      if (!size) {
+        // Photos stay JPEG; as PNG they would grow about tenfold without looking any better
+        const isPhoto = ['jpg', 'webp', 'avif', 'heif'].includes(sourceFormat);
+        const picture = await editPages();
+        for (const frame of picture.frames) {
+          const { isOpaque } = await sharp(frame).stats();
+          const image =
+            isPhoto && isOpaque
+              ? await pdfDoc.embedJpg(await sharp(frame).removeAlpha().jpeg({ quality: 92, mozjpeg: true }).toBuffer())
+              : await pdfDoc.embedPng(await sharp(frame).png().toBuffer());
+          pdfDoc.addPage([image.width, image.height]).drawImage(image, { x: 0, y: 0, width: image.width, height: image.height });
+        }
+        size = { width: picture.width, height: picture.height };
+      }
+      await fs.writeFile(outputPath, await pdfDoc.save());
+      onProgress?.(100, 'PDF 页面封装完成');
+      return {
+        outputPath,
+        warnings,
+        engineUsed: 'Sharp + pdf-lib',
+        metadata: { ...size, pages: pageCount, format: 'PDF' },
+        commandSummary: `pdf-embed ${size.width}x${size.height}pt pages=${pageCount}${summaryTags.length ? ' ' + summaryTags.join(' ') : ''}`,
+      };
+    }
+
+    // libvips sees a multi-page image as one tall strip, so only edits that treat every row alike may use it directly
+    const needsFrameByFrame = Boolean(
+      cropRatio || hasWatermark || options.rotate || options.flip || options.flop || options.sharpen ||
+        (origMeta.orientation ?? 1) > 1 || sourceFormat === 'tiff'
+    );
+    let picture: Picture | undefined;
+    let pipeline: sharp.Sharp;
+    if (hasTargetSize || (pageCount > 1 && needsFrameByFrame)) {
+      picture = await editPages();
+      pipeline = withKeptExif(openPicture(picture), options);
+    } else {
+      pipeline = await edit(sharp(norm.path, { animated: pageCount > 1, density }));
+    }
 
     onProgress?.(45, `正在渲染 ${targetFormat.toUpperCase()} 目标编码`);
 
@@ -605,29 +707,10 @@ export async function convertImage(
       onProgress?.(100, `已打包 ${sizes.length} 档尺寸 ICO`);
       return {
         outputPath,
+        warnings,
         engineUsed: 'Sharp + Morpho ICO Packer',
         metadata: { width: Math.max(...sizes), height: Math.max(...sizes), format: 'ICO' },
         commandSummary: `ico-pack sizes=[${sizes.join(',')}]${summaryTags.length ? ' ' + summaryTags.join(' ') : ''}`,
-      };
-    }
-
-    if (targetFormat === 'pdf') {
-      const pngBuf = await pipeline.png().toBuffer();
-      const pngMeta = await sharp(pngBuf).metadata();
-      const w = pngMeta.width || 800;
-      const h = pngMeta.height || 600;
-      const pdfDoc = await PDFDocument.create();
-      const embedded = await pdfDoc.embedPng(pngBuf);
-      const page = pdfDoc.addPage([w, h]);
-      page.drawImage(embedded, { x: 0, y: 0, width: w, height: h });
-      const pdfBytes = await pdfDoc.save();
-      await fs.writeFile(outputPath, pdfBytes);
-      onProgress?.(100, 'PDF 页面封装完成');
-      return {
-        outputPath,
-        engineUsed: 'Sharp + pdf-lib',
-        metadata: { width: w, height: h, pages: 1, format: 'PDF' },
-        commandSummary: `pdf-embed ${w}x${h}pt${summaryTags.length ? ' ' + summaryTags.join(' ') : ''}`,
       };
     }
 
@@ -645,6 +728,7 @@ export async function convertImage(
       onProgress?.(100, 'SVG 矢量容器封装完成');
       return {
         outputPath,
+        warnings,
         engineUsed: 'Sharp + Morpho SVG Wrapper',
         metadata: { width: info.width, height: info.height, format: 'SVG' },
         textPreview: svgOut.slice(0, 2000),
@@ -654,17 +738,18 @@ export async function convertImage(
 
     if (targetFormat === 'ascii') {
       const asciiWidth = Math.min(120, Math.max(48, options.width ? Math.round(options.width / 8) : 92));
-      const { data, info } = await pipeline
-        .grayscale()
+      const { data, info } = await sharp(await pipeline.png({ compressionLevel: 1 }).toBuffer())
+        .flatten({ background: '#ffffff' })
+        .toColourspace('b-w')
         .resize({ width: asciiWidth, height: Math.round(asciiWidth * 0.48), fit: 'inside' })
-        .raw()
+        .raw({ depth: 'uchar' })
         .toBuffer({ resolveWithObject: true });
       const ramp = '@%#*+=-:. ';
       const rows: string[] = [];
       for (let y = 0; y < info.height; y++) {
         let row = '';
         for (let x = 0; x < info.width; x++) {
-          const lum = data[y * info.width + x];
+          const lum = data[(y * info.width + x) * info.channels];
           const idx = Math.min(ramp.length - 1, Math.floor((lum / 255) * ramp.length));
           row += ramp[idx];
         }
@@ -675,6 +760,7 @@ export async function convertImage(
       onProgress?.(100, '字符画映射完成');
       return {
         outputPath,
+        warnings,
         engineUsed: 'Sharp + Luminance Mapper',
         metadata: { width: info.width, height: info.height, lines: info.height, format: 'ASCII' },
         textPreview: asciiArt,
@@ -694,18 +780,16 @@ export async function convertImage(
       onProgress?.(100, `${targetFormat.toUpperCase()} 编码完成`);
       return {
         outputPath,
+        warnings,
         engineUsed: 'Sharp + FFmpeg',
         commandSummary: `sharp -> ffmpeg -> ${targetFormat}${summaryTags.length ? ' ' + summaryTags.join(' ') : ''}`,
       };
     }
 
     // Target-size binary search compression (jpg / webp / avif / png)
-    if (hasTargetSize && options.targetSizeKB) {
-      const prepared = await pipeline.png({ compressionLevel: 1 }).toBuffer({ resolveWithObject: true });
+    if (picture && hasTargetSize && options.targetSizeKB) {
       const searched = await compressImageToTargetSize(
-        prepared.data,
-        prepared.info.width,
-        prepared.info.height,
+        picture,
         targetFormat,
         options.targetSizeKB,
         options,
@@ -713,12 +797,18 @@ export async function convertImage(
       );
       await fs.writeFile(outputPath, searched.buffer);
       const achievedKB = Math.round((searched.buffer.length / 1024) * 10) / 10;
+      if (achievedKB > options.targetSizeKB) {
+        warnings.push(`已尽力压缩到 ${achievedKB} KB，仍大于目标 ${options.targetSizeKB} KB；请放宽目标，或先缩小尺寸`);
+      } else if (searched.downscaled) {
+        warnings.push(`只降画质达不到目标体积，尺寸已从 ${picture.width}×${picture.height} 缩小为 ${searched.width}×${searched.height}`);
+      }
       onProgress?.(
         100,
         `目标体积压缩完成 (${achievedKB} KB · Q${searched.quality} · ${searched.width}×${searched.height})`
       );
       return {
         outputPath,
+        warnings,
         engineUsed: `Sharp Target-Size Search (Q${searched.quality})`,
         metadata: {
           width: searched.width,
@@ -737,27 +827,29 @@ export async function convertImage(
     } else if (targetFormat === 'png') {
       pipeline = encodePng(pipeline, options.pngPalette ? Math.min(quality, LOSSLESS_PNG - 1) : LOSSLESS_PNG);
     } else if (targetFormat === 'webp') {
-      pipeline = pipeline.webp({ quality, effort: 5, lossless: quality === 100 });
+      pipeline = pipeline.webp({ quality, effort: 5, lossless: quality === 100, ...(picture ? timing(picture) : {}) });
     } else if (targetFormat === 'avif') {
       pipeline = pipeline.avif({ quality: Math.min(95, quality), effort: 4 });
     } else if (targetFormat === 'gif') {
-      pipeline = pipeline.gif({ effort: 7 });
+      pipeline = pipeline.gif({ effort: 7, ...(picture ? timing(picture) : {}) });
     } else if (targetFormat === 'tiff') {
       pipeline = pipeline.tiff({ quality, compression: 'lzw' });
     }
 
     const info = await pipeline.toFile(outputPath);
-    onProgress?.(100, `Sharp 编码完成 (${info.width}×${info.height})`);
+    onProgress?.(100, `Sharp 编码完成 (${info.width}×${info.pageHeight ?? info.height})`);
 
     return {
       outputPath,
+      warnings,
       engineUsed: 'Sharp (libvips)',
       metadata: {
         width: info.width,
-        height: info.height,
+        height: info.pageHeight ?? info.height,
+        ...(pageCount > 1 ? { pages: pageCount } : {}),
         format: targetFormat.toUpperCase(),
       },
-      commandSummary: `sharp format=${targetFormat} q=${quality}${targetW ? ` w=${targetW}` : ''}${summaryTags.length ? ' ' + summaryTags.join(' ') : ''}`,
+      commandSummary: `sharp format=${targetFormat} q=${quality}${summaryTags.length ? ' ' + summaryTags.join(' ') : ''}`,
     };
   } finally {
     if (norm.cleanup) {

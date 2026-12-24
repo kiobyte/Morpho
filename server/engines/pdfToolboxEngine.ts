@@ -192,6 +192,7 @@ export async function imagesToPdf(
   onProgress?.(10, `正在装配 ${inputs.length} 张图像至 PDF (${pageSize})`);
 
   const pdfDoc = await PDFDocument.create();
+  const warnings: string[] = [];
 
   for (let i = 0; i < inputs.length; i++) {
     assertNotCancelled(signal);
@@ -206,47 +207,54 @@ export async function imagesToPdf(
         srcPath = decodeTempPath;
       }
 
-      const pipeline = sharp(srcPath, {
-        density: imgInput.sourceFormat === 'svg' ? 216 : undefined,
-      }).rotate(); // auto-orient EXIF
+      const density = imgInput.sourceFormat === 'svg' ? 216 : undefined;
+      const frames = (await sharp(srcPath, { density }).metadata()).pages ?? 1;
+      const pageCount = imgInput.sourceFormat === 'tiff' ? frames : 1;
+      if (frames > 1 && (imgInput.sourceFormat === 'gif' || imgInput.sourceFormat === 'webp')) {
+        warnings.push(`${imgInput.originalName} 是动图，PDF 中只放入了第 1 帧`);
+      }
 
       const usePng =
         imageEncoding === 'png' ||
         (imageEncoding === 'auto' && quality >= 98 && ['png', 'svg'].includes(imgInput.sourceFormat));
 
-      let embedded;
-      let imgW: number;
-      let imgH: number;
+      for (let sourcePage = 0; sourcePage < pageCount; sourcePage++) {
+        assertNotCancelled(signal);
+        const pipeline = sharp(srcPath, { density, page: sourcePage }).autoOrient();
+        let embedded;
+        let imgW: number;
+        let imgH: number;
 
-      if (usePng) {
-        const { data, info } = await pipeline.png({ compressionLevel: 7 }).toBuffer({ resolveWithObject: true });
-        imgW = info.width || 800;
-        imgH = info.height || 600;
-        embedded = await pdfDoc.embedPng(data);
-      } else {
-        const { data, info } = await pipeline
-          .flatten({ background: '#ffffff' })
-          .jpeg({ quality, mozjpeg: true })
-          .toBuffer({ resolveWithObject: true });
-        imgW = info.width || 800;
-        imgH = info.height || 600;
-        embedded = await pdfDoc.embedJpg(data);
-      }
+        if (usePng) {
+          const { data, info } = await pipeline.png({ compressionLevel: 7 }).toBuffer({ resolveWithObject: true });
+          imgW = info.width || 800;
+          imgH = info.height || 600;
+          embedded = await pdfDoc.embedPng(data);
+        } else {
+          const { data, info } = await pipeline
+            .flatten({ background: '#ffffff' })
+            .jpeg({ quality, mozjpeg: true })
+            .toBuffer({ resolveWithObject: true });
+          imgW = info.width || 800;
+          imgH = info.height || 600;
+          embedded = await pdfDoc.embedJpg(data);
+        }
 
-      if (pageSize === 'original') {
-        const page = pdfDoc.addPage([imgW, imgH]);
-        page.drawImage(embedded, { x: 0, y: 0, width: imgW, height: imgH });
-      } else {
-        const [pageW, pageH] = pageSize === 'Letter' ? [612, 792] : [595.28, 841.89];
-        const page = pdfDoc.addPage([pageW, pageH]);
-        const availW = Math.max(32, pageW - margin * 2);
-        const availH = Math.max(32, pageH - margin * 2);
-        const scale = Math.min(availW / imgW, availH / imgH);
-        const drawW = imgW * scale;
-        const drawH = imgH * scale;
-        const x = (pageW - drawW) / 2;
-        const y = (pageH - drawH) / 2;
-        page.drawImage(embedded, { x, y, width: drawW, height: drawH });
+        if (pageSize === 'original') {
+          const page = pdfDoc.addPage([imgW, imgH]);
+          page.drawImage(embedded, { x: 0, y: 0, width: imgW, height: imgH });
+        } else {
+          const [pageW, pageH] = pageSize === 'Letter' ? [612, 792] : [595.28, 841.89];
+          const page = pdfDoc.addPage([pageW, pageH]);
+          const availW = Math.max(32, pageW - margin * 2);
+          const availH = Math.max(32, pageH - margin * 2);
+          const scale = Math.min(availW / imgW, availH / imgH);
+          const drawW = imgW * scale;
+          const drawH = imgH * scale;
+          const x = (pageW - drawW) / 2;
+          const y = (pageH - drawH) / 2;
+          page.drawImage(embedded, { x, y, width: drawW, height: drawH });
+        }
       }
     } finally {
       if (decodeTempPath) {
@@ -261,21 +269,22 @@ export async function imagesToPdf(
   }
 
   assertNotCancelled(signal);
-  onProgress?.(94, `正在封装 ${inputs.length} 页 PDF 文档`);
+  onProgress?.(94, `正在封装 ${pdfDoc.getPageCount()} 页 PDF 文档`);
   const outBytes = await pdfDoc.save({ useObjectStreams: true });
   await fs.writeFile(outputPath, outBytes);
 
-  onProgress?.(100, `多图合并 PDF 完成 (${inputs.length} 页)`);
+  onProgress?.(100, `多图合并 PDF 完成 (${pdfDoc.getPageCount()} 页)`);
   return {
     outputPath,
     outputFormat: 'pdf',
     mimeType: 'application/pdf',
     engineUsed: 'Sharp + pdf-lib',
     metadata: {
-      pages: inputs.length,
+      pages: pdfDoc.getPageCount(),
       entries: inputs.length,
       format: 'PDF',
     },
+    warnings,
     commandSummary: `images-to-pdf count=${inputs.length} pageSize=${pageSize} enc=${imageEncoding} q=${quality}`,
   };
 }
