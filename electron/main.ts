@@ -67,6 +67,23 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
   }) => Promise<{ url: string; port: number; close: () => Promise<void> }>;
 }>;
 
+function toUnpackedPath(p: string): string {
+  return p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+}
+
+function logStartup(message: string): void {
+  const line = `[${new Date().toISOString()}] ${message}\n`;
+  try {
+    const logDir = app.getPath('userData');
+    void fs
+      .mkdir(logDir, { recursive: true })
+      .then(() => fs.appendFile(path.join(logDir, 'morpho-startup.log'), line, 'utf-8'))
+      .catch(() => {});
+  } catch {
+    // Ignore logging errors before app is ready
+  }
+}
+
 function resolveProjectRoot(): string {
   const candidate = path.resolve(__dirname, '..');
   if (existsSync(path.join(candidate, 'package.json'))) return candidate;
@@ -75,17 +92,27 @@ function resolveProjectRoot(): string {
 
 function resolveAppIconPath(): string | undefined {
   const projectRoot = resolveProjectRoot();
+  const unpackedDir = toUnpackedPath(__dirname);
+  const unpackedRoot = toUnpackedPath(projectRoot);
   const candidates =
     process.platform === 'win32'
       ? [
+          path.join(unpackedDir, 'icon.ico'),
+          path.join(unpackedRoot, 'assets', 'icon.ico'),
           path.join(__dirname, 'icon.ico'),
           path.join(projectRoot, 'assets', 'icon.ico'),
+          path.join(unpackedDir, 'icon.png'),
+          path.join(unpackedRoot, 'assets', 'icon.png'),
           path.join(__dirname, 'icon.png'),
           path.join(projectRoot, 'assets', 'icon.png'),
         ]
       : [
+          path.join(unpackedDir, 'icon.png'),
+          path.join(unpackedRoot, 'assets', 'icon.png'),
           path.join(__dirname, 'icon.png'),
           path.join(projectRoot, 'assets', 'icon.png'),
+          path.join(unpackedDir, 'icon.ico'),
+          path.join(unpackedRoot, 'assets', 'icon.ico'),
           path.join(__dirname, 'icon.ico'),
           path.join(projectRoot, 'assets', 'icon.ico'),
         ];
@@ -95,7 +122,7 @@ function resolveAppIconPath(): string | undefined {
 function showAndFocusMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
+  if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
 }
 
@@ -625,7 +652,9 @@ async function createOverlayWindow(): Promise<void> {
 }
 
 async function createMainWindow() {
+  logStartup('bootLocalEngine() starting');
   const engine = await bootLocalEngine();
+  logStartup(`bootLocalEngine() ready at ${engine.url}`);
   baseLoadUrl = process.env.MORPHO_DEV_URL || engine.url;
 
   const appIconPath = resolveAppIconPath();
@@ -651,6 +680,19 @@ async function createMainWindow() {
     mainWindow.setIcon(appIconPath);
   }
 
+  let revealed = false;
+  const revealMainWindow = (reason: string) => {
+    if (revealed || !mainWindow || mainWindow.isDestroyed()) return;
+    revealed = true;
+    logStartup(`revealing mainWindow (${reason})`);
+    showAndFocusMainWindow();
+  };
+
+  // Safety net: never leave the main window stuck hidden in Task Manager if ready-to-show is delayed
+  const revealFallbackTimer = setTimeout(() => {
+    revealMainWindow('fallback-timer');
+  }, 3500);
+
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('morpho:maximize-changed', true);
   });
@@ -658,9 +700,27 @@ async function createMainWindow() {
     mainWindow?.webContents.send('morpho:maximize-changed', false);
   });
   mainWindow.once('ready-to-show', () => {
-    mainWindow?.show();
+    clearTimeout(revealFallbackTimer);
+    revealMainWindow('ready-to-show');
+  });
+  mainWindow.webContents.once('did-finish-load', () => {
+    clearTimeout(revealFallbackTimer);
+    revealMainWindow('did-finish-load');
+  });
+  mainWindow.webContents.on('did-fail-load', (_ev, errorCode, errorDescription, validatedURL) => {
+    logStartup(`did-fail-load code=${errorCode} desc=${errorDescription} url=${validatedURL}`);
+    clearTimeout(revealFallbackTimer);
+    revealMainWindow('did-fail-load');
+  });
+  mainWindow.webContents.on('render-process-gone', (_ev, details) => {
+    logStartup(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`);
+    dialog.showErrorBox(
+      'Morpho 渲染进程异常',
+      `界面进程意外退出（${details.reason}，退出码 ${details.exitCode}）。\n请重新打开 Morpho，如持续出现请查看日志：${path.join(app.getPath('userData'), 'morpho-startup.log')}`
+    );
   });
   mainWindow.on('closed', () => {
+    clearTimeout(revealFallbackTimer);
     mainWindow = null;
     // Destroy companion overlay window so closing the main app exits cleanly
     if (overlayWindow && !overlayWindow.isDestroyed()) {
@@ -675,6 +735,85 @@ async function createMainWindow() {
   });
 
   await mainWindow.loadURL(baseLoadUrl);
+  revealMainWindow('post-loadURL');
+
+  // Optional CI packaged-GUI smoke hook (only active when MORPHO_SMOKE_PING_FILE env var is explicitly set)
+  const smokePingFile = process.env.MORPHO_SMOKE_PING_FILE;
+  if (smokePingFile && mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      const probe = (await mainWindow.webContents.executeJavaScript(`
+        (async () => {
+          for (let i = 0; i < 40; i++) {
+            const root = document.getElementById('root');
+            if (root && root.childElementCount > 0) break;
+            await new Promise((r) => setTimeout(r, 100));
+          }
+          const capResp = await fetch('/api/capabilities');
+          const caps = capResp.ok ? await capResp.json() : null;
+          const smpResp = await fetch('/api/sample/sample-poster-png', { method: 'POST' });
+          const smp = smpResp.ok ? await smpResp.json() : null;
+          let webpSize = 0;
+          let pdfSize = 0;
+          if (smp && smp.file && smp.file.id) {
+            const outDir = ${JSON.stringify(path.join(os.tmpdir(), 'morpho-gui-smoke-out'))};
+            const convResp = await fetch('/api/convert', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                uploadId: smp.file.id,
+                targetFormat: 'webp',
+                outputMode: 'custom',
+                customOutputDir: outDir,
+              }),
+            });
+            if (convResp.ok) {
+              const conv = await convResp.json();
+              webpSize = conv?.result?.outputSize || 0;
+            }
+            const pdfResp = await fetch('/api/convert', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                uploadId: smp.file.id,
+                targetFormat: 'pdf',
+                outputMode: 'custom',
+                customOutputDir: outDir,
+              }),
+            });
+            if (pdfResp.ok) {
+              const pdfConv = await pdfResp.json();
+              pdfSize = pdfConv?.result?.outputSize || 0;
+            }
+          }
+          return {
+            title: document.title,
+            rootChildren: document.getElementById('root')?.childElementCount || 0,
+            totalFormats: caps?.totalFormats || 0,
+            webpSize,
+            pdfSize,
+          };
+        })()
+      `)) as { title: string; rootChildren: number; totalFormats: number; webpSize: number; pdfSize: number };
+      const payload = {
+        pid: process.pid,
+        appVersion: app.getVersion(),
+        visible: mainWindow.isVisible(),
+        url: engine.url,
+        port: engine.port,
+        ...probe,
+      };
+      await fs.writeFile(smokePingFile, JSON.stringify(payload, null, 2), 'utf-8');
+      logStartup(`smoke ping written to ${smokePingFile}: ${JSON.stringify(payload)}`);
+      if (process.env.MORPHO_SMOKE_AUTO_QUIT === '1') {
+        setTimeout(() => {
+          mainWindow?.close();
+        }, 250);
+        return;
+      }
+    } catch (err) {
+      logStartup(`smoke probe error: ${err instanceof Error ? err.stack || err.message : String(err)}`);
+    }
+  }
 
   // Pre-warm transparent Explorer Quick-Convert overlay + resident Win32 bridge in background
   void createOverlayWindow().catch((err) => {
@@ -872,26 +1011,49 @@ ipcMain.on('morpho:quick-overlay-converted', (_ev, data) => {
 
 // ==================== App Lifecycle ====================
 
-app.whenReady()
-  .then(async () => {
-    await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
-    await loadQuickSettings();
-    await createMainWindow();
-    registerQuickShortcut();
-    createAppTray();
-
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) {
-        createMainWindow().catch((err) => {
-          console.error('[Morpho Main] Failed to recreate window:', err);
-        });
-      }
-    });
-  })
-  .catch((err) => {
-    console.error('[Morpho Main] Fatal startup error:', err);
-    app.exit(1);
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    logStartup('second-instance activated; focusing existing window');
+    showAndFocusMainWindow();
   });
+
+  app.whenReady()
+    .then(async () => {
+      logStartup(`app ready (v${app.getVersion()}, exec=${process.execPath}, root=${resolveProjectRoot()})`);
+      await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
+      await loadQuickSettings();
+      await createMainWindow();
+      registerQuickShortcut();
+      createAppTray();
+
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) {
+          createMainWindow().catch((err) => {
+            console.error('[Morpho Main] Failed to recreate window:', err);
+          });
+        }
+      });
+    })
+    .catch((err) => {
+      const detail = err instanceof Error ? err.stack || err.message : String(err);
+      logStartup(`FATAL startup error: ${detail}`);
+      console.error('[Morpho Main] Fatal startup error:', err);
+      if (!process.env.MORPHO_SMOKE_PING_FILE) {
+        try {
+          dialog.showErrorBox(
+            'Morpho 启动失败',
+            `本地转换引擎初始化失败：\n${err instanceof Error ? err.message : String(err)}\n\n诊断日志位置：${path.join(app.getPath('userData'), 'morpho-startup.log')}`
+          );
+        } catch {
+          // Ignore dialog error if Electron GUI is unavailable
+        }
+      }
+      app.exit(1);
+    });
+}
 
 app.on('will-quit', () => {
   stopKeyHoldWatcher();

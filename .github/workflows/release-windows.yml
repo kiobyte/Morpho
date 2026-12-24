@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.0.0)'
+        description: 'Release tag name (e.g. v2.0.1)'
         required: true
-        default: 'v2.0.0'
+        default: 'v2.0.1'
         type: string
 
 permissions:
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Build & Publish Windows Installer (.exe)
+    name: Build & Publish Windows Installer (.exe + .zip)
     runs-on: windows-latest
     timeout-minutes: 35
     env:
@@ -29,6 +29,7 @@ jobs:
       FORCE_COLOR: '1'
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
+      npm_config_node_linker: hoisted
 
     steps:
       - name: Checkout repository
@@ -92,29 +93,123 @@ jobs:
           }
           Add-Content -Path $env:GITHUB_PATH -Value $binDir
 
-      - name: Install hoisted dependencies (clean electron-builder bundling)
+      - name: Install hoisted dependencies (consistent across test & electron-builder)
         shell: pwsh
         run: |
-          pnpm install --frozen-lockfile --config.node-linker=hoisted
+          pnpm install --frozen-lockfile
 
       - name: Run full test suite before packaging
         run: pnpm test
 
-      - name: Build Windows NSIS Setup & Portable installers
+      - name: Build Windows NSIS Setup, Portable .exe & Portable .zip
         run: pnpm run dist:installer
 
-      - name: Smoke-test packaged resources/app runtime (bundled deps + sharp + pdf-lib)
+      - name: Inspect unpacked file count & verify ASAR + unpacked native assets
         shell: pwsh
         run: |
-          $appDir = (Resolve-Path 'release\win-unpacked\resources\app').Path
-          node scripts/smoke-packaged-app.mjs $appDir
+          $unpacked = (Resolve-Path 'release\win-unpacked').Path
+          $totalFiles = (Get-ChildItem -Path $unpacked -Recurse -File).Count
+          $asarFile = Join-Path $unpacked 'resources\app.asar'
+          $unpackedDir = Join-Path $unpacked 'resources\app.asar.unpacked'
+          if (-not (Test-Path $asarFile)) { throw "Missing app.asar at $asarFile" }
+          $asarMB = [Math]::Round((Get-Item $asarFile).Length / 1MB, 2)
+          $unpackedFiles = (Get-ChildItem -Path $unpackedDir -Recurse -File).Count
+          Write-Host "win-unpacked total files: $totalFiles (app.asar=$asarMB MB, app.asar.unpacked files=$unpackedFiles)"
+          if ($totalFiles -gt 400) {
+            throw "Too many loose files ($totalFiles) in win-unpacked — portable extraction would be slow!"
+          }
+          $requiredUnpacked = @(
+            'assets\icon.ico',
+            'dist-electron\explorer-helper.ps1',
+            'dist-server\server\engines\win-ocr.ps1',
+            'node_modules\sharp\package.json',
+            'node_modules\mupdf\package.json'
+          )
+          foreach ($rel in $requiredUnpacked) {
+            $full = Join-Path $unpackedDir $rel
+            if (-not (Test-Path $full)) { throw "Missing unpacked resource: $full" }
+          }
+
+      - name: E2E GUI Launch Test — Unpacked Morpho.exe & Portable .exe on real Windows
+        shell: pwsh
+        run: |
+          function Test-MorphoExecutable {
+            param(
+              [Parameter(Mandatory=$true)][string]$ExePath,
+              [Parameter(Mandatory=$true)][string]$Label,
+              [int]$TimeoutSeconds = 35
+            )
+            $pingFile = Join-Path $env:RUNNER_TEMP "morpho-smoke-$Label.json"
+            if (Test-Path $pingFile) { Remove-Item $pingFile -Force }
+
+            $env:MORPHO_SMOKE_PING_FILE = $pingFile
+            $env:MORPHO_SMOKE_AUTO_QUIT = '1'
+            Write-Host "=== Launching $Label`: $ExePath ==="
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $proc = Start-Process -FilePath $ExePath -PassThru
+
+            $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+            while (-not (Test-Path $pingFile) -and (Get-Date) -lt $deadline) {
+              Start-Sleep -Milliseconds 300
+              if ($proc.HasExited -and -not (Test-Path $pingFile)) {
+                Start-Sleep -Milliseconds 500
+                if (-not (Test-Path $pingFile)) {
+                  $logPath = Join-Path $env:APPDATA 'Morpho\morpho-startup.log'
+                  if (Test-Path $logPath) {
+                    Write-Host '--- morpho-startup.log ---'
+                    Get-Content $logPath | Write-Host
+                  }
+                  throw "$Label exited early (code $($proc.ExitCode)) without opening a visible window!"
+                }
+              }
+            }
+            $sw.Stop()
+
+            if (-not (Test-Path $pingFile)) {
+              Get-Process -Name 'Morpho*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+              $logPath = Join-Path $env:APPDATA 'Morpho\morpho-startup.log'
+              if (Test-Path $logPath) {
+                Write-Host '--- morpho-startup.log ---'
+                Get-Content $logPath | Write-Host
+              }
+              throw "$Label timed out after ${TimeoutSeconds}s without showing a visible window!"
+            }
+
+            $data = Get-Content -Path $pingFile -Raw | ConvertFrom-Json
+            $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
+            Write-Host "$Label PASSED in ${elapsedSec}s! visible=$($data.visible), title='$($data.title)', rootChildren=$($data.rootChildren), formats=$($data.totalFormats), webp=$($data.webpSize)B, pdf=$($data.pdfSize)B"
+
+            if (-not $data.visible) { throw "$Label main window was NOT visible!" }
+            if ($data.rootChildren -lt 1) { throw "$Label React #root did not render!" }
+            if ($data.totalFormats -lt 74) { throw "$Label expected >=74 formats, got $($data.totalFormats)" }
+            if ($data.webpSize -le 0) { throw "$Label sharp WebP conversion failed inside packaged app!" }
+            if ($data.pdfSize -le 0) { throw "$Label pdf-lib PDF conversion failed inside packaged app!" }
+
+            # Wait cleanly for graceful exit (or terminate leftover helper)
+            if (-not $proc.HasExited) {
+              $proc.WaitForExit(15000) | Out-Null
+            }
+            Get-Process -Name 'Morpho*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Remove-Item $pingFile -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 600
+          }
+
+          $unpackedExe = (Resolve-Path 'release\win-unpacked\Morpho.exe').Path
+          Test-MorphoExecutable -ExePath $unpackedExe -Label 'win-unpacked' -TimeoutSeconds 25
+
+          $portableExe = (Get-ChildItem -Path 'release' -Filter 'Morpho-Portable-*.exe' | Select-Object -First 1).FullName
+          if (-not $portableExe) { throw 'Missing Morpho-Portable-*.exe in release/' }
+          Test-MorphoExecutable -ExePath $portableExe -Label 'portable-exe' -TimeoutSeconds 35
+
+          Remove-Item Env:MORPHO_SMOKE_PING_FILE -ErrorAction SilentlyContinue
+          Remove-Item Env:MORPHO_SMOKE_AUTO_QUIT -ErrorAction SilentlyContinue
 
       - name: Compute SHA-256 checksums for release binaries
         shell: pwsh
         run: |
-          $files = Get-ChildItem -Path 'release' -Filter 'Morpho-*.exe' | Sort-Object Name
+          $files = Get-ChildItem -Path 'release' | Where-Object { $_.Name -match '^Morpho-.*\.(exe|zip)$' } | Sort-Object Name
           if ($files.Count -eq 0) {
-            throw 'No Morpho-*.exe installer artifacts found in release/'
+            throw 'No Morpho-*.exe/.zip release artifacts found in release/'
           }
           $lines = @()
           foreach ($f in $files) {
@@ -131,10 +226,11 @@ jobs:
           name: morpho-windows-installers
           path: |
             release/Morpho-*.exe
+            release/Morpho-*.zip
             release/SHA256SUMS.txt
           retention-days: 30
 
-      - name: Publish GitHub Release with direct .exe downloads
+      - name: Publish GitHub Release with direct downloads
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -146,10 +242,10 @@ jobs:
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           node scripts/generate-release-notes.mjs $tag release $notesFile
 
-          $assets = @(Get-ChildItem -Path 'release' -Filter 'Morpho-*.exe' | Sort-Object Name | ForEach-Object { $_.FullName })
+          $assets = @(Get-ChildItem -Path 'release' | Where-Object { $_.Name -match '^Morpho-.*\.(exe|zip)$' } | Sort-Object Name | ForEach-Object { $_.FullName })
           $assets += (Resolve-Path 'release\SHA256SUMS.txt').Path
-          if ($assets.Count -lt 2) {
-            throw "Expected installer .exe + SHA256SUMS.txt assets, got $($assets.Count)"
+          if ($assets.Count -lt 3) {
+            throw "Expected Setup .exe + Portable .exe + Portable .zip + SHA256SUMS.txt, got $($assets.Count)"
           }
 
           $ErrorActionPreference = 'Continue'

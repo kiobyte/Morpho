@@ -1,23 +1,28 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const [tag = 'v2.0.0', releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
+const [tag = 'v2.0.1', releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
 
 const resolvedReleaseDir = path.resolve(releaseDir);
 const entries = await fs.readdir(resolvedReleaseDir);
-const exeFiles = entries
-  .filter((name) => /^Morpho-.*\.exe$/i.test(name))
-  .sort((a, b) => a.localeCompare(b));
+const releaseFiles = entries
+  .filter((name) => /^Morpho-.*\.(exe|zip)$/i.test(name))
+  .sort((a, b) => {
+    const rank = (n) => (/Setup.*\.exe$/i.test(n) ? 0 : /Portable.*\.exe$/i.test(n) ? 1 : 2);
+    return rank(a) - rank(b) || a.localeCompare(b);
+  });
 
 const fileRows = [];
-for (const name of exeFiles) {
+for (const name of releaseFiles) {
   const stat = await fs.stat(path.join(resolvedReleaseDir, name));
   const sizeMB = (stat.size / (1024 * 1024)).toFixed(1);
-  const label = /Setup/i.test(name)
-    ? '标准安装版（推荐，支持自选目录 + 桌面/开始菜单快捷方式）'
-    : /Portable/i.test(name)
-      ? '绿色便携版（免安装，双击即用）'
-      : 'Windows x64 可执行文件';
+  const label = /Setup.*\.exe$/i.test(name)
+    ? '标准安装版（推荐，支持自选目录 + 桌面/开始菜单快捷方式，启动最快）'
+    : /Portable.*\.exe$/i.test(name)
+      ? '单文件便携版（免安装，已启用 ASAR 秒级启动，双击即开）'
+      : /\.zip$/i.test(name)
+        ? '绿色免安装压缩包（解压一次后双击 `Morpho.exe` 零等待秒开）'
+        : 'Windows x64 发布包';
   fileRows.push(`- **\`${name}\`**（${sizeMB} MB）— ${label}`);
 }
 
@@ -35,13 +40,18 @@ const markdown = `## Morpho ${tag} — Windows 桌面正式版安装包
 ### 下载说明（Windows 10 / 11 x64）
 ${fileRows.join('\n')}
 
+### 本次更新要点（${tag}）
+- **彻底修复绿色便携版双击无界面假死问题**：启用 \`app.asar\` 单文件打包 + 剔除前端已由 Vite 打包的 10,000+ 冗余散碎依赖，便携版需释放的文件数由约 18,000 个骤降至百个左右，大幅规避 Windows Defender 逐文件扫描阻塞，实现双击秒级弹出主窗口。
+- **启动稳定性与单实例保护加固**：新增 \`requestSingleInstanceLock()\` 重复双击自动唤起已有窗口、窗口可见性多重兜底防隐藏卡死、\`%APPDATA%\\Morpho\\morpho-startup.log\` 启动诊断日志与异常原生弹窗提示。
+- **新增绿色免安装 \`.zip\` 压缩包**：适合 U 盘或长期便携使用，解压一次即可零临时目录解压秒开。
+- **真实 Windows 桌面端到端实测通过**：CI 现直接双击运行打包产物 \`Morpho.exe\` 与 \`Morpho-Portable.exe\`，验证真实可见窗口弹出、前端渲染、74 种格式引擎、\`sharp\` 与 \`pdf-lib\` 转换全链路通过后才自动发布。
+
 ### 核心特性一览（v2.0 Studio）
-- **74 种跨模态格式全覆盖**：图片（PNG / JPG / WebP / AVIF / HEIC / SVG / GIF / ICO / BMP / TIFF）/ 视频 / 音频 / PDF / Office（\`DOCX / PPTX / DOC / ODT / RTF\`）/ 表格与数据（\`JSON / YAML / TOML / CSV / XLSX / SQL / TS\`）/ 字幕 / 压缩包（\`ZIP / TAR / TAR.GZ / GZ / 7Z / RAR\`）。
-- **可视化多步流水线（Pipeline Studio）**：10 类可执行步骤 + 5 套精选模板 + 动态光流节点画布，支持裁剪、水印、目标 KB 压缩、多图合 PDF、PDF 压缩、离线 OCR 与压缩包一键串联交付。
-- **自动监控文件夹（Watch Folder）**：新文件落入目录并写稳后静默后台转换，支持绑定个人预设、输出目录防死循环隔离与实时事件流。
-- **PDF 实用工具箱 & 离线 OCR**：多 PDF 合并、多图合单 PDF、按页范围拆分、MuPDF + MozJPEG 智能压缩；支持 Windows 原生零体积离线中英 OCR 与扫描件 PDF 自动识别。
-- **资源管理器 \`Alt+Q\` 悬浮径向快转 & 个人预设同步**：绕过 Win11 右键二级折叠，并支持个人预设一键固定到转盘。
-- **实时视听质检与命令行**：像素分割对比 + 残差热力图、AudioLab 双轨盲听频谱、独立 \`morpho-cli\`。
+- **74 种跨模态格式全覆盖**：图片 / 视频 / 音频 / PDF / Office（\`DOCX / PPTX / DOC / ODT / RTF\`）/ 表格与数据（\`JSON / YAML / TOML / CSV / XLSX / SQL / TS\`）/ 字幕 / 压缩包（\`ZIP / TAR / TAR.GZ / GZ / 7Z / RAR\`）。
+- **可视化多步流水线（Pipeline Studio）**：10 类可执行步骤 + 5 套精选模板 + 动态光流节点画布。
+- **自动监控文件夹（Watch Folder）**：新文件落入目录并写稳后静默后台转换，支持绑定个人预设与防死循环隔离。
+- **PDF 实用工具箱 & 离线 OCR**：多 PDF 合并、多图合单 PDF、按页拆分、MuPDF + MozJPEG 智能压缩、Windows 原生零体积离线中英 OCR。
+- **资源管理器 \`Alt+Q\` 悬浮径向快转 & 个人预设同步**：绕过 Win11 右键二级折叠。
 
 > **安装提示**：本安装包为开源社区未签名构建，Windows SmartScreen 首次运行时如出现「Windows 已保护你的电脑」提示，点击「更多信息」→「仍要运行」即可。音视频引擎 FFmpeg 与 7-Zip 支持在应用「保存与偏好」中一键自动下载配置。
 
@@ -52,4 +62,4 @@ ${checksums}
 `;
 
 await fs.writeFile(path.resolve(outputPath), markdown, 'utf-8');
-console.log(`[Morpho Release] Generated release notes at ${outputPath} (${exeFiles.length} installers)`);
+console.log(`[Morpho Release] Generated release notes at ${outputPath} (${releaseFiles.length} packages)`);

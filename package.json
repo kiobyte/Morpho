@@ -1,6 +1,6 @@
 {
   "name": "morpho-converter-factory",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "type": "module",
   "main": "dist-electron/main.js",
@@ -22,7 +22,16 @@
     "appId": "com.morpho.desktop",
     "productName": "Morpho",
     "icon": "assets/icon.ico",
-    "asar": false,
+    "asar": true,
+    "asarUnpack": [
+      "assets/**/*",
+      "dist-electron/icon.*",
+      "dist-electron/explorer-helper.ps1",
+      "dist-server/server/engines/win-ocr.ps1",
+      "node_modules/sharp/**/*",
+      "node_modules/@img/**/*",
+      "node_modules/mupdf/**/*"
+    ],
     "npmRebuild": false,
     "compression": "normal",
     "directories": {
@@ -35,10 +44,24 @@
       "assets/**/*",
       "package.json",
       "!dist-server/**/*.map",
-      "!dist-electron/**/*.map"
+      "!dist-electron/**/*.map",
+      "!node_modules/@phosphor-icons/**/*",
+      "!node_modules/@fontsource/**/*",
+      "!node_modules/react/**/*",
+      "!node_modules/react-dom/**/*",
+      "!node_modules/scheduler/**/*",
+      "!node_modules/motion/**/*",
+      "!node_modules/motion-dom/**/*",
+      "!node_modules/motion-utils/**/*",
+      "!node_modules/framer-motion/**/*",
+      "!node_modules/**/test/**/*",
+      "!node_modules/**/tests/**/*",
+      "!node_modules/**/*.d.ts",
+      "!node_modules/**/*.map"
     ],
     "win": {
       "icon": "assets/icon.ico",
+      "artifactName": "Morpho-Portable-${version}-win-x64.${ext}",
       "target": [
         {
           "target": "nsis",
@@ -48,6 +71,12 @@
         },
         {
           "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
           "arch": [
             "x64"
           ]
