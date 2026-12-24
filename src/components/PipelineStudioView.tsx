@@ -1094,7 +1094,20 @@ export function PipelineStudioView({
                       <option value="print">{lang === 'zh' ? '印刷高清 (220 DPI)' : 'Print (220 DPI)'}</option>
                     </select>
                   </label>
-                  <div className="flex items-end pb-2">
+                  <div className="flex flex-col justify-end gap-2 pb-1">
+                    <label className="flex items-center gap-2 text-[12.5px] text-[var(--ink)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedStep.options?.pdfCompressRasterize)}
+                        onChange={(e) =>
+                          updateStepOptions(selectedStep.id, { pdfCompressRasterize: e.target.checked })
+                        }
+                        className="accent-[var(--accent)]"
+                      />
+                      <span>
+                        {lang === 'zh' ? '整页转图片（体积最小，但文字不能再选中）' : 'Pages as pictures (smallest, text not selectable)'}
+                      </span>
+                    </label>
                     <label className="flex items-center gap-2 text-[12.5px] text-[var(--ink)] cursor-pointer">
                       <input
                         type="checkbox"
@@ -1104,7 +1117,7 @@ export function PipelineStudioView({
                         }
                         className="accent-[var(--accent)]"
                       />
-                      <span>{lang === 'zh' ? '灰度打印模式（进一步缩小体积）' : 'Grayscale scan compression'}</span>
+                      <span>{lang === 'zh' ? '图片转为灰度（进一步缩小体积）' : 'Pictures in grayscale'}</span>
                     </label>
                   </div>
                 </div>
@@ -1398,6 +1411,11 @@ export function PipelineStudioView({
                             </span>
                             {out.savedPath ? ` · ${out.savedPath}` : ''}
                           </p>
+                          {out.warnings?.map((warning) => (
+                            <p key={warning} className="mt-0.5 text-[12px] text-[var(--warning)]">
+                              {warning}
+                            </p>
+                          ))}
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1.5">

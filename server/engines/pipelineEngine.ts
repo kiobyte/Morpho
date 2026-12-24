@@ -60,6 +60,7 @@ interface PipelineArtifact {
   size: number;
   metadata?: FileMetadata;
   textPreview?: string;
+  warnings?: string[];
   engineUsed: string;
   /** Upload this came from (the first one for merged results); decides where the result is saved. */
   uploadId: string;
@@ -73,6 +74,7 @@ interface StepOutput {
   outputPath: string;
   metadata?: FileMetadata;
   textPreview?: string;
+  warnings?: string[];
   engineUsed: string;
 }
 
@@ -327,6 +329,7 @@ export class PipelineEngine {
                 size: (await fs.stat(res.outputPath)).size,
                 metadata: res.metadata,
                 textPreview: res.textPreview,
+                warnings: [...(art.warnings ?? []), ...(res.warnings ?? [])],
                 engineUsed: res.engineUsed,
                 uploadId: art.uploadId,
                 sourceSize: art.sourceSize,
@@ -351,6 +354,7 @@ export class PipelineEngine {
               format: 'pdf',
               size: (await fs.stat(res.outputPath)).size,
               metadata: res.metadata,
+              warnings: [...inputs.flatMap((a) => a.warnings ?? []), ...(res.warnings ?? [])],
               engineUsed: res.engineUsed,
               uploadId: first.uploadId,
               sourceSize: inputs.reduce((sum, a) => sum + a.sourceSize, 0),
@@ -427,6 +431,7 @@ export class PipelineEngine {
                   dpi: step.options?.pdfCompressDpi,
                   quality: step.options?.pdfCompressQuality,
                   grayscale: step.options?.pdfCompressGrayscale,
+                  rasterize: step.options?.pdfCompressRasterize,
                 })
             );
           } else if (step.type === 'ocr-extract') {
@@ -462,6 +467,7 @@ export class PipelineEngine {
             const usedNames = new Set<string>();
             const packed = {
               uploadId: artifacts[0].uploadId,
+              warnings: artifacts.flatMap((a) => a.warnings ?? []),
               sourceSize: artifacts.reduce((sum, a) => sum + a.sourceSize, 0),
               untouched: false,
             };
@@ -631,6 +637,7 @@ export class PipelineEngine {
           mimeType,
           metadata: art.metadata,
           textPreview: art.textPreview,
+          warnings: art.warnings?.length ? [...new Set(art.warnings)] : undefined,
           commandSummary: `pipeline [${steps.map((s) => s.type).join(' -> ')}]`,
         };
 

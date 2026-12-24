@@ -225,11 +225,12 @@ async function main(): Promise<void> {
 
       const destPath = await saveOutput(outRec.outputPath, result.outputName, outArg, [absIn], force);
 
-      const payload = { ok: true, outputPath: destPath, outputName: path.basename(destPath), outputSize: result.outputSize, durationMs: result.durationMs, engineUsed: result.engineUsed };
+      const payload = { ok: true, outputPath: destPath, outputName: path.basename(destPath), outputSize: result.outputSize, durationMs: result.durationMs, engineUsed: result.engineUsed, warnings: result.warnings };
       if (jsonOut) {
         console.log(JSON.stringify(payload, null, 2));
       } else {
         console.log(`OK  ${path.basename(absIn)} -> ${destPath} (${result.outputSize} bytes · ${result.durationMs} ms · ${result.engineUsed})`);
+        for (const warning of result.warnings ?? []) console.warn(`    注意：${warning}`);
       }
       return;
     }

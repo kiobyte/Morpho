@@ -25,6 +25,7 @@ export interface ArchiveConvertResult {
   metadata?: FileMetadata;
   textPreview?: string;
   archiveEntries?: ArchiveEntryInfo[];
+  warnings?: string[];
   commandSummary?: string;
 }
 

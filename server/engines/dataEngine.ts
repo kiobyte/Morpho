@@ -13,6 +13,7 @@ export interface DataConvertResult {
   engineUsed: string;
   metadata?: FileMetadata;
   textPreview?: string;
+  warnings?: string[];
   commandSummary?: string;
 }
 

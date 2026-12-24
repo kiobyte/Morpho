@@ -46,6 +46,7 @@ export interface DocConvertResult {
   engineUsed: string;
   metadata?: FileMetadata;
   textPreview?: string;
+  warnings?: string[];
   commandSummary?: string;
   /** Set when the artifact is not in the requested target format (e.g. one image per PDF page inside a ZIP). */
   outputFormat?: string;

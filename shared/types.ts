@@ -88,6 +88,7 @@ export interface ConversionOptions {
   pdfCompressDpi?: number;
   pdfCompressQuality?: number;
   pdfCompressGrayscale?: boolean;
+  pdfCompressRasterize?: boolean; // Turn pages into pictures: smallest, but text is no longer selectable
 
   // Offline OCR options (Images & Scanned PDFs -> TXT / MD / DOCX)
   ocrLanguage?: OcrLanguage;
@@ -201,6 +202,8 @@ export interface ConversionResult {
   metadata?: FileMetadata;
   textPreview?: string;
   archiveEntries?: ArchiveEntryInfo[];
+  /** Things the user has to know about a successful result, such as content the target format cannot hold. */
+  warnings?: string[];
   commandSummary?: string;
 }
 

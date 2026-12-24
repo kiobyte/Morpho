@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { nanoid } from 'nanoid';
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFObject, PDFRawStream, PDFRef, PDFStream } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import sharp from 'sharp';
 import JSZip from 'jszip';
 import type {
@@ -15,6 +15,8 @@ import type {
 } from '../../shared/types.js';
 import { parsePdfPageRange } from '../../shared/pdfRange.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
+import { compressImagesInPlace } from './pdfImageCompressor.js';
+import { PdfPageCollector, dropUnreachableObjects } from './pdfPageCopy.js';
 import { PdfPasswordRequiredError, withPdfDocument } from './pdfiumEngine.js';
 
 export interface PdfToolboxResult {
@@ -24,6 +26,7 @@ export interface PdfToolboxResult {
   engineUsed: string;
   metadata?: FileMetadata;
   archiveEntries?: ArchiveEntryInfo[];
+  warnings?: string[];
   commandSummary?: string;
 }
 
@@ -55,6 +58,8 @@ export interface CompressPdfOptions {
   dpi?: number;
   quality?: number;
   grayscale?: boolean;
+  /** Turn every page into one picture. Smallest for complex pages, but text can no longer be selected or searched. */
+  rasterize?: boolean;
 }
 
 const FFMPEG_DECODE_IMAGE_FORMATS = new Set(['bmp', 'ico', 'tga', 'ppm', 'heif', 'qoi', 'jp2']);
@@ -88,34 +93,11 @@ async function loadPdfForEditing(bytes: Uint8Array): Promise<PDFDocument> {
 }
 
 /** Lossless shrink: drops unreachable objects, deflates raw streams and packs objects into object streams. */
-async function rebuildPdfLossless(bytes: Uint8Array): Promise<Buffer> {
-  const doc = await loadPdfForEditing(bytes);
-  const { context } = doc;
-  const reachable = new Set<PDFRef>();
-  const pending: PDFObject[] = [context.trailerInfo.Root, context.trailerInfo.Info].filter(
-    (o): o is PDFObject => o !== undefined
-  );
-  while (pending.length > 0) {
-    const obj = pending.pop()!;
-    if (obj instanceof PDFRef) {
-      if (reachable.has(obj)) continue;
-      reachable.add(obj);
-      const target = context.lookup(obj);
-      if (target) pending.push(target);
-    } else if (obj instanceof PDFArray) {
-      pending.push(...obj.asArray());
-    } else if (obj instanceof PDFDict) {
-      pending.push(...obj.values());
-    } else if (obj instanceof PDFStream) {
-      pending.push(obj.dict);
-    }
-  }
-
+async function saveCompact(doc: PDFDocument): Promise<Buffer> {
+  dropUnreachableObjects(doc);
   const filterKey = PDFName.of('Filter');
-  for (const [ref, obj] of context.enumerateIndirectObjects()) {
-    if (!reachable.has(ref)) {
-      context.delete(ref);
-    } else if (
+  for (const [ref, obj] of doc.context.enumerateIndirectObjects()) {
+    if (
       obj instanceof PDFRawStream &&
       !obj.dict.has(filterKey) &&
       obj.dict.get(PDFName.of('Type')) !== PDFName.of('Metadata')
@@ -124,7 +106,7 @@ async function rebuildPdfLossless(bytes: Uint8Array): Promise<Buffer> {
       if (deflated.length < obj.contents.length) {
         obj.dict.set(filterKey, PDFName.of('FlateDecode'));
         obj.dict.delete(PDFName.of('DecodeParms'));
-        context.assign(ref, PDFRawStream.of(obj.dict, deflated));
+        doc.context.assign(ref, PDFRawStream.of(obj.dict, deflated));
       }
     }
   }
@@ -146,7 +128,7 @@ export async function mergePdfs(
   assertNotCancelled(signal);
   onProgress?.(10, `正在初始化合并管线 (${inputs.length} 份 PDF)`);
 
-  const mergedDoc = await PDFDocument.create();
+  const merged = await PdfPageCollector.create();
   let totalPages = 0;
 
   for (let i = 0; i < inputs.length; i++) {
@@ -157,20 +139,17 @@ export async function mergePdfs(
       throw err instanceof PdfPasswordRequiredError ? new PdfPasswordRequiredError(item.originalName) : err;
     });
     const indices = srcDoc.getPageIndices();
-    const copiedPages = await mergedDoc.copyPages(srcDoc, indices);
-    for (const page of copiedPages) {
-      mergedDoc.addPage(page);
-    }
-    totalPages += copiedPages.length;
+    merged.addPages(srcDoc, indices);
+    totalPages += indices.length;
     onProgress?.(
       12 + Math.round(((i + 1) / inputs.length) * 76),
-      `已合并第 ${i + 1}/${inputs.length} 份 (${item.originalName} · ${copiedPages.length} 页)`
+      `已合并第 ${i + 1}/${inputs.length} 份 (${item.originalName} · ${indices.length} 页)`
     );
   }
 
   assertNotCancelled(signal);
   onProgress?.(92, `正在写入合并后的 ${totalPages} 页 PDF`);
-  const outBytes = await mergedDoc.save({ useObjectStreams: true });
+  const outBytes = await merged.save();
   await fs.writeFile(outputPath, outBytes);
 
   onProgress?.(100, `PDF 合并完成 (${inputs.length} 份 → ${totalPages} 页)`);
@@ -337,12 +316,9 @@ export async function splitPdf(
   if (splitMode === 'extract') {
     assertNotCancelled(signal);
     onProgress?.(45, `正在提取 ${pages.length}/${totalPages} 页至新 PDF`);
-    const outDoc = await PDFDocument.create();
-    const copied = await outDoc.copyPages(srcDoc, zeroBasedIndices);
-    for (const page of copied) {
-      outDoc.addPage(page);
-    }
-    const outBytes = await outDoc.save({ useObjectStreams: true });
+    const extracted = await PdfPageCollector.create();
+    extracted.addPages(srcDoc, zeroBasedIndices);
+    const outBytes = await extracted.save();
     await fs.writeFile(outputPath, outBytes);
 
     onProgress?.(100, `已提取 ${pages.length} 页生成新 PDF`);
@@ -368,10 +344,9 @@ export async function splitPdf(
     for (let i = 0; i < pages.length; i++) {
       assertNotCancelled(signal);
       const pageNum = pages[i];
-      const singleDoc = await PDFDocument.create();
-      const [copiedPage] = await singleDoc.copyPages(srcDoc, [pageNum - 1]);
-      singleDoc.addPage(copiedPage);
-      const singleBytes = await singleDoc.save({ useObjectStreams: true });
+      const single = await PdfPageCollector.create();
+      single.addPages(srcDoc, [pageNum - 1]);
+      const singleBytes = await single.save();
       const entryName = `${stem}_page-${String(pageNum).padStart(padWidth, '0')}.pdf`;
       zip.file(entryName, singleBytes, { compression: 'DEFLATE', compressionOptions: { level: 6 } });
       archiveEntries.push({ name: entryName, size: singleBytes.length, isDir: false });
@@ -386,15 +361,12 @@ export async function splitPdf(
     for (let i = 0; i < segments.length; i++) {
       assertNotCancelled(signal);
       const seg = segments[i];
-      const partDoc = await PDFDocument.create();
-      const copiedPages = await partDoc.copyPages(
+      const part = await PdfPageCollector.create();
+      part.addPages(
         srcDoc,
         seg.pages.map((p) => p - 1)
       );
-      for (const page of copiedPages) {
-        partDoc.addPage(page);
-      }
-      const partBytes = await partDoc.save({ useObjectStreams: true });
+      const partBytes = await part.save();
       const entryName = `${stem}_part-${String(i + 1).padStart(padWidth, '0')}_${seg.label}.pdf`;
       zip.file(entryName, partBytes, { compression: 'DEFLATE', compressionOptions: { level: 6 } });
       archiveEntries.push({ name: entryName, size: partBytes.length, isDir: false });
@@ -427,8 +399,8 @@ export async function splitPdf(
 }
 
 /**
- * 4. Compress a PDF by re-rendering pages with PDFium + Sharp MozJPEG, automatically falling back to a
- * lossless structural rebuild when that is smaller, so tiny vector-only PDFs never bloat.
+ * 4. Compress a PDF. By default only the pictures inside it are recompressed, so text, links and forms stay usable;
+ * `rasterize` re-renders whole pages instead. A document that cannot be made smaller is returned unchanged.
  */
 export async function compressPdf(
   inputPath: string,
@@ -444,71 +416,77 @@ export async function compressPdf(
   const dpi = Math.min(300, Math.max(50, Math.round(options.dpi ?? presetDefaults.dpi)));
   const quality = Math.min(95, Math.max(15, Math.round(options.quality ?? presetDefaults.quality)));
   const grayscale = Boolean(options.grayscale);
+  const settings = `${dpi} DPI · Q${quality}${grayscale ? ' · Gray' : ''}`;
 
-  onProgress?.(10, `正在加载 PDF 进行压缩重采样 (${dpi} DPI · Q${quality})`);
-
+  onProgress?.(10, `正在加载 PDF (${settings})`);
   const srcBytes = await fs.readFile(inputPath);
-  const rasterOutDoc = await PDFDocument.create();
-  let losslessCandidate: Buffer | null = null;
+  const doc = await loadPdfForEditing(srcBytes);
+  const totalPages = doc.getPageCount();
+  if (totalPages < 1) throw new Error('源 PDF 不包含任何有效页面');
 
-  const totalPages = await withPdfDocument(srcBytes, async (doc) => {
-    if (doc.pageCount < 1) throw new Error('源 PDF 不包含任何有效页面');
+  const changedImages = await compressImagesInPlace(
+    doc,
+    { dpi, quality, grayscale },
+    (done, total) => onProgress?.(15 + Math.round((done / total) * (options.rasterize ? 30 : 75)), `正在压缩第 ${done + 1}/${total} 张图片`),
+    () => assertNotCancelled(signal)
+  );
+  let result = await saveCompact(doc);
+  let engineUsed = changedImages > 0 ? `Image Recompression (${settings})` : 'Lossless Structural Rebuild';
 
-    // Structural rebuild for size comparison (skipped when grayscale is explicitly requested)
-    if (!grayscale) losslessCandidate = await rebuildPdfLossless(srcBytes).catch(() => null);
-
-    const baseScale = dpi / 72;
-    for (let i = 0; i < doc.pageCount; i++) {
-      assertNotCancelled(signal);
-      const { width: pageW, height: pageH } = doc.getPageSize(i);
-
-      // Guard against extreme poster dimensions causing WASM OOM
-      const scale = Math.min(baseScale, MAX_RASTER_DIM / Math.max(pageW, pageH, 1));
-      const { data, width, height, channels } = doc.renderPage(i, scale, { grayscale });
-      const jpg = await sharp(data, { raw: { width, height, channels } })
-        .toColourspace(grayscale ? 'b-w' : 'srgb')
-        .jpeg({ quality, mozjpeg: true })
-        .toBuffer();
-
-      const embedded = await rasterOutDoc.embedJpg(jpg);
-      rasterOutDoc.addPage([pageW, pageH]).drawImage(embedded, { x: 0, y: 0, width: pageW, height: pageH });
-      onProgress?.(
-        15 + Math.round(((i + 1) / doc.pageCount) * 75),
-        `正在重采样压缩第 ${i + 1}/${doc.pageCount} 页 (${dpi} DPI)`
-      );
+  if (options.rasterize) {
+    const raster = await rasterizePages(srcBytes, { dpi, quality, grayscale }, onProgress, signal);
+    if (grayscale || raster.length < result.length) {
+      result = raster;
+      engineUsed = `PDFium + MozJPEG (${settings})`;
     }
-    return doc.pageCount;
-  });
+  }
 
   assertNotCancelled(signal);
-  onProgress?.(94, '正在封装压缩后的 PDF 文档');
-  const rasterBytes = Buffer.from(await rasterOutDoc.save({ useObjectStreams: true }));
-
-  // Keep whichever is smaller: re-rendered MozJPEG pages or the lossless structural rebuild
-  const lossless = losslessCandidate as Buffer | null;
-  const useLossless = lossless !== null && lossless.length < rasterBytes.length;
-  const finalBytes = useLossless ? lossless : rasterBytes;
-
-  await fs.writeFile(outputPath, finalBytes);
-
-  const strategyLabel = useLossless
-    ? 'Lossless Structural Rebuild'
-    : `PDFium + MozJPEG (${dpi} DPI · Q${quality}${grayscale ? ' · Gray' : ''})`;
+  onProgress?.(94, '正在校验并写入压缩后的 PDF');
+  const intact = await withPdfDocument(result, (check) => check.pageCount === totalPages).catch(() => false);
+  if (!intact) throw new Error('压缩后的 PDF 校验失败，源文件未改动');
+  const mustKeep = grayscale || result.length < srcBytes.length;
+  if (!mustKeep) engineUsed = 'Unchanged (already compact)';
+  await fs.writeFile(outputPath, mustKeep ? result : srcBytes);
 
   onProgress?.(100, `PDF 压缩完成 (${totalPages} 页)`);
   return {
     outputPath,
     outputFormat: 'pdf',
     mimeType: 'application/pdf',
-    engineUsed: strategyLabel,
+    engineUsed,
     metadata: {
       pages: totalPages,
       format: 'PDF',
     },
-    commandSummary: useLossless
-      ? `pdf-compress lossless pages=${totalPages}`
-      : `pdf-compress dpi=${dpi} q=${quality}${grayscale ? ' grayscale=1' : ''} pages=${totalPages}`,
+    warnings: mustKeep ? undefined : ['这份 PDF 已经足够紧凑，没有可压缩的空间，输出与源文件相同'],
+    commandSummary: `pdf-compress dpi=${dpi} q=${quality}${grayscale ? ' grayscale=1' : ''}${options.rasterize ? ' rasterize=1' : ''} images=${changedImages} pages=${totalPages}`,
   };
+}
+
+async function rasterizePages(
+  srcBytes: Uint8Array,
+  { dpi, quality, grayscale }: { dpi: number; quality: number; grayscale: boolean },
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
+): Promise<Buffer> {
+  const out = await PDFDocument.create();
+  await withPdfDocument(srcBytes, async (doc) => {
+    for (let i = 0; i < doc.pageCount; i++) {
+      assertNotCancelled(signal);
+      const { width: pageW, height: pageH } = doc.getPageSize(i);
+      // Guard against extreme poster dimensions causing WASM OOM
+      const scale = Math.min(dpi / 72, MAX_RASTER_DIM / Math.max(pageW, pageH, 1));
+      const { data, width, height, channels } = doc.renderPage(i, scale, { grayscale });
+      const jpg = await sharp(data, { raw: { width, height, channels } })
+        .toColourspace(grayscale ? 'b-w' : 'srgb')
+        .jpeg({ quality, mozjpeg: true })
+        .toBuffer();
+      out.addPage([pageW, pageH]).drawImage(await out.embedJpg(jpg), { x: 0, y: 0, width: pageW, height: pageH });
+      onProgress?.(45 + Math.round(((i + 1) / doc.pageCount) * 45), `正在重绘第 ${i + 1}/${doc.pageCount} 页 (${dpi} DPI)`);
+    }
+  });
+  return Buffer.from(await out.save({ useObjectStreams: true }));
 }
 
 export class RangeValidationError extends Error {

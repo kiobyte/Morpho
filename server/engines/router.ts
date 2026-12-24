@@ -263,6 +263,7 @@ export class ConversionManager {
           dpi: options.pdfCompressDpi,
           quality: options.pdfCompressQuality,
           grayscale: options.pdfCompressGrayscale,
+          rasterize: options.pdfCompressRasterize,
           namingTemplate: options.namingTemplate,
           batchSeq: options.batchSeq,
         },
@@ -300,6 +301,7 @@ export class ConversionManager {
       let textPreview: string | undefined;
       let archiveEntries: ArchiveEntryInfo[] | undefined;
       let commandSummary: string | undefined;
+      let warnings: string[] | undefined;
       let actualDef = targetDef;
 
       // Route 1: Universal Hash / Base64 / DataURI / Hex / CSS
@@ -321,6 +323,7 @@ export class ConversionManager {
         metadata = res.metadata;
         textPreview = res.textPreview;
         commandSummary = res.commandSummary;
+        warnings = res.warnings;
       }
       // Route 2: Archive-to-Archive OR Any-file-to-Archive
       else if (srcCat === 'archive') {
@@ -339,6 +342,7 @@ export class ConversionManager {
         textPreview = res.textPreview;
         archiveEntries = res.archiveEntries;
         commandSummary = res.commandSummary;
+        warnings = res.warnings;
       } else if (['zip', 'tar', 'targz', 'gz', '7z'].includes(targetFormat)) {
         const res = await packSingleFileToArchive(
           upload.filePath,
@@ -353,6 +357,7 @@ export class ConversionManager {
         metadata = res.metadata;
         archiveEntries = res.archiveEntries;
         commandSummary = res.commandSummary;
+        warnings = res.warnings;
       }
       // Route 3a: Image -> Offline OCR Document (TXT / MD / DOCX)
       else if (srcCat === 'image' && ['txt', 'md', 'docx'].includes(targetFormat)) {
@@ -370,6 +375,7 @@ export class ConversionManager {
         metadata = res.metadata;
         textPreview = res.textPreview;
         commandSummary = res.commandSummary;
+        warnings = res.warnings;
       }
       // Route 3b: Images
       else if (srcCat === 'image') {
@@ -386,6 +392,7 @@ export class ConversionManager {
         metadata = res.metadata;
         textPreview = res.textPreview;
         commandSummary = res.commandSummary;
+        warnings = res.warnings;
       }
       // Route 4: Video & Audio
       else if (srcCat === 'video' || srcCat === 'audio') {
@@ -402,6 +409,7 @@ export class ConversionManager {
         engineUsed = res.engineUsed;
         metadata = res.metadata;
         commandSummary = res.commandSummary;
+        warnings = res.warnings;
       }
       // Route 5: Structured Data & Spreadsheets
       else if (srcCat === 'data') {
@@ -418,6 +426,7 @@ export class ConversionManager {
         metadata = res.metadata;
         textPreview = res.textPreview;
         commandSummary = res.commandSummary;
+        warnings = res.warnings;
       }
       // Route 6: Documents & Subtitles
       else {
@@ -437,6 +446,7 @@ export class ConversionManager {
         textPreview = res.textPreview;
         archiveEntries = res.archiveEntries;
         commandSummary = res.commandSummary;
+        warnings = res.warnings;
         if (res.outputFormat && res.outputFormat !== targetFormat) {
           actualDef = FORMAT_BY_ID[res.outputFormat];
           const renamed = path.join(resolvedOutputsRoot, `${jobId}.${actualDef.ext}`);
@@ -483,6 +493,7 @@ export class ConversionManager {
         metadata,
         textPreview,
         archiveEntries,
+        warnings,
         commandSummary,
       };
 
@@ -606,6 +617,7 @@ export class ConversionManager {
         mimeType: res.mimeType,
         metadata: res.metadata,
         archiveEntries: res.archiveEntries,
+        warnings: res.warnings,
         commandSummary: res.commandSummary,
       };
 

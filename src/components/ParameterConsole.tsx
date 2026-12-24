@@ -1391,6 +1391,33 @@ export function ParameterConsole({
             <div className="space-y-3">
               <div className="space-y-1.5">
                 <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
+                  {lang === 'zh' ? '压缩方式' : 'Method'}
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <SegChip
+                    label={lang === 'zh' ? '保留文字（推荐）' : 'Keep text (recommended)'}
+                    active={!opts.pdfCompressRasterize}
+                    onClick={() => onUpdateOptions({ pdfCompressRasterize: false })}
+                  />
+                  <SegChip
+                    label={lang === 'zh' ? '整页转图片' : 'Pages as pictures'}
+                    active={Boolean(opts.pdfCompressRasterize)}
+                    onClick={() => onUpdateOptions({ pdfCompressRasterize: true })}
+                  />
+                </div>
+                <p className="text-[11px] text-[var(--ink-3)]">
+                  {opts.pdfCompressRasterize
+                    ? lang === 'zh'
+                      ? '每一页都会变成一张图片：文字不能再选中、搜索或复制，链接和表单也会失效。'
+                      : 'Every page becomes a picture: text, links and forms stop working.'
+                    : lang === 'zh'
+                      ? '只压缩文档里的图片，文字、链接和表单保持可用。'
+                      : 'Only pictures inside the document are compressed. Text, links and forms keep working.'}
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
                   {lang === 'zh' ? '压缩档位预设' : 'Compression Preset'}
                 </span>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -1449,9 +1476,13 @@ export function ParameterConsole({
 
               <ToggleChip
                 label={
-                  lang === 'zh'
-                    ? '转为黑白灰度（扫描文档/合同可进一步减小体积）'
-                    : 'Convert to Grayscale (smaller scanned documents)'
+                  opts.pdfCompressRasterize
+                    ? lang === 'zh'
+                      ? '转为黑白灰度（扫描文档/合同可进一步减小体积）'
+                      : 'Convert to Grayscale (smaller scanned documents)'
+                    : lang === 'zh'
+                      ? '图片转为黑白灰度（文字和线条颜色不变）'
+                      : 'Pictures in Grayscale (text and lines keep their colour)'
                 }
                 active={Boolean(opts.pdfCompressGrayscale)}
                 onClick={() => onUpdateOptions({ pdfCompressGrayscale: !opts.pdfCompressGrayscale })}

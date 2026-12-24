@@ -722,6 +722,7 @@ export function useConverter() {
                 dpi: item.options.pdfCompressDpi,
                 quality: item.options.pdfCompressQuality,
                 grayscale: item.options.pdfCompressGrayscale,
+                rasterize: item.options.pdfCompressRasterize,
                 namingTemplate: effectiveTemplate,
                 batchSeq,
                 jobId,

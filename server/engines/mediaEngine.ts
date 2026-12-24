@@ -14,6 +14,7 @@ export interface MediaConvertResult {
   outputPath: string;
   engineUsed: string;
   metadata?: FileMetadata;
+  warnings?: string[];
   commandSummary?: string;
 }
 

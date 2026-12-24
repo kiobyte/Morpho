@@ -29,6 +29,7 @@ export interface OcrConvertResult {
   engineUsed: string;
   metadata?: FileMetadata;
   textPreview?: string;
+  warnings?: string[];
   commandSummary?: string;
 }
 

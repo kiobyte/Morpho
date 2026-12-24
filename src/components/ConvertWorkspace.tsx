@@ -1046,6 +1046,14 @@ export function ConvertWorkspace({
                               <span>{item.error}</span>
                             </p>
                           )}
+
+                          {item.status === 'done' &&
+                            item.result?.warnings?.map((warning) => (
+                              <p key={warning} className="flex items-start gap-1.5 text-[12.5px] text-[var(--warning)]">
+                                <WarningCircle size={15} weight="fill" className="mt-0.5 shrink-0" />
+                                <span>{warning}</span>
+                              </p>
+                            ))}
                         </div>
                       </div>
 

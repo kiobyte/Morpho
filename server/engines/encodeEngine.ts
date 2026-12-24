@@ -8,6 +8,7 @@ export interface EncodeConvertResult {
   engineUsed: string;
   metadata?: FileMetadata;
   textPreview?: string;
+  warnings?: string[];
   commandSummary?: string;
 }
 

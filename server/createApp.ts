@@ -863,6 +863,7 @@ export async function startMorphoServer(options: {
         dpi,
         quality,
         grayscale,
+        rasterize,
         outputName,
         namingTemplate,
         batchSeq,
@@ -875,6 +876,7 @@ export async function startMorphoServer(options: {
         dpi?: number;
         quality?: number;
         grayscale?: boolean;
+        rasterize?: boolean;
         outputName?: string;
         namingTemplate?: string;
         batchSeq?: number;
@@ -897,7 +899,7 @@ export async function startMorphoServer(options: {
 
       const result = await manager.runPdfCompress(
         uploadId,
-        { preset, dpi, quality, grayscale, outputName, namingTemplate, batchSeq },
+        { preset, dpi, quality, grayscale, rasterize, outputName, namingTemplate, batchSeq },
         jobId
       );
       await persistOutputToDisk(result, uploadId, outputMode, customOutputDir);
