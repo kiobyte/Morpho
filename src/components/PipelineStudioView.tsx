@@ -20,6 +20,7 @@ import {
   WarningCircle,
   X,
 } from '@phosphor-icons/react';
+import { NumberField } from './NumberField';
 import type {
   ConversionResult,
   CropAspectPreset,
@@ -647,6 +648,7 @@ export function PipelineStudioView({
                 const isRunningStep = ev?.status === 'running';
                 const isDoneStep = ev?.status === 'done';
                 const isErrStep = ev?.status === 'error';
+                const isSkippedStep = ev?.status === 'skipped';
 
                 return (
                   <div key={step.id} className="flex shrink-0 items-center">
@@ -748,10 +750,19 @@ export function PipelineStudioView({
                               {ev.message}
                             </span>
                           </div>
+                        ) : isSkippedStep ? (
+                          <span className="truncate text-[11px] text-[var(--ink-3)]" title={ev.message}>
+                            {lang === 'zh' ? '已跳过：没有适用的文件' : 'Skipped: no matching files'}
+                          </span>
                         ) : isDoneStep ? (
-                          <div className="flex w-full items-center justify-between font-mono-tech text-[11px]">
+                          <div className="flex w-full items-center justify-between font-mono-tech text-[11px]" title={ev.message}>
                             <span className="text-[var(--success)] font-medium">
                               {ev.inputCount} → {ev.outputCount ?? 1}
+                              {ev.skippedFiles?.length
+                                ? lang === 'zh'
+                                  ? ` · 跳过 ${ev.skippedFiles.length}`
+                                  : ` · ${ev.skippedFiles.length} skipped`
+                                : ''}
                             </span>
                             <span className="text-[var(--ink-3)]">{ev.durationMs ?? 0}ms</span>
                           </div>
@@ -916,16 +927,12 @@ export function PipelineStudioView({
                     <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
                       {lang === 'zh' ? '等比缩放 (%)' : 'Scale (%)'}
                     </span>
-                    <input
-                      type="number"
+                    <NumberField
+                      key={selectedStep.id}
                       min={10}
                       max={200}
                       value={selectedStep.options?.resizePercent ?? 100}
-                      onChange={(e) =>
-                        updateStepOptions(selectedStep.id, {
-                          resizePercent: Math.max(10, Math.min(200, Number(e.target.value) || 100)),
-                        })
-                      }
+                      onCommit={(resizePercent) => updateStepOptions(selectedStep.id, { resizePercent })}
                       className="desk-input font-mono-tech h-9 w-full rounded-xl px-3 text-[12.5px]"
                     />
                   </label>
@@ -989,14 +996,12 @@ export function PipelineStudioView({
                     <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
                       {lang === 'zh' ? '画质 (10-100)' : 'Quality (10-100)'}
                     </span>
-                    <input
-                      type="number"
+                    <NumberField
+                      key={selectedStep.id}
                       min={10}
                       max={100}
                       value={selectedStep.options?.quality ?? 84}
-                      onChange={(e) =>
-                        updateStepOptions(selectedStep.id, { quality: Number(e.target.value) || 84 })
-                      }
+                      onCommit={(quality) => updateStepOptions(selectedStep.id, { quality })}
                       className="desk-input font-mono-tech h-9 w-full rounded-xl px-3 text-[12.5px]"
                     />
                   </label>
@@ -1005,16 +1010,13 @@ export function PipelineStudioView({
                     <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
                       {lang === 'zh' ? '目标体积上限 KB（留空不限）' : 'Target Size KB (Optional)'}
                     </span>
-                    <input
-                      type="number"
+                    <NumberField
+                      key={selectedStep.id}
                       min={10}
                       max={50000}
-                      value={selectedStep.options?.targetSizeKB ?? ''}
-                      onChange={(e) =>
-                        updateStepOptions(selectedStep.id, {
-                          targetSizeKB: e.target.value ? Number(e.target.value) : undefined,
-                        })
-                      }
+                      clearable
+                      value={selectedStep.options?.targetSizeKB}
+                      onCommit={(targetSizeKB) => updateStepOptions(selectedStep.id, { targetSizeKB })}
                       placeholder="200"
                       className="desk-input font-mono-tech h-9 w-full rounded-xl px-3 text-[12.5px]"
                     />
@@ -1059,14 +1061,12 @@ export function PipelineStudioView({
                     <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
                       {lang === 'zh' ? '嵌入质量' : 'Quality'}
                     </span>
-                    <input
-                      type="number"
+                    <NumberField
+                      key={selectedStep.id}
                       min={40}
                       max={100}
                       value={selectedStep.pdfImageQuality ?? 85}
-                      onChange={(e) =>
-                        updateStep(selectedStep.id, { pdfImageQuality: Number(e.target.value) || 85 })
-                      }
+                      onCommit={(pdfImageQuality) => updateStep(selectedStep.id, { pdfImageQuality })}
                       className="desk-input font-mono-tech h-9 w-full rounded-xl px-3 text-[12.5px]"
                     />
                   </label>
@@ -1299,14 +1299,12 @@ export function PipelineStudioView({
                     <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
                       {lang === 'zh' ? '压缩等级 (1-9)' : 'Compression Level (1-9)'}
                     </span>
-                    <input
-                      type="number"
+                    <NumberField
+                      key={selectedStep.id}
                       min={1}
                       max={9}
                       value={selectedStep.options?.compressionLevel ?? 6}
-                      onChange={(e) =>
-                        updateStepOptions(selectedStep.id, { compressionLevel: Number(e.target.value) || 6 })
-                      }
+                      onCommit={(compressionLevel) => updateStepOptions(selectedStep.id, { compressionLevel })}
                       className="desk-input font-mono-tech h-9 w-full rounded-xl px-3 text-[12.5px]"
                     />
                   </label>
@@ -1362,6 +1360,18 @@ export function PipelineStudioView({
                     {runResult.totalDurationMs} ms
                   </span>
                 </div>
+
+                {runResult.skippedFiles.length > 0 && (
+                  <p className="flex items-start gap-1.5 text-[12.5px] text-[var(--ink-2)]">
+                    <WarningCircle size={15} weight="fill" className="mt-0.5 shrink-0 text-[var(--accent)]" />
+                    <span className="break-all">
+                      {lang === 'zh'
+                        ? `以下 ${runResult.skippedFiles.length} 个文件没有适用的步骤，未处理：`
+                        : `No step applies to these ${runResult.skippedFiles.length} file(s), left as they are: `}
+                      {runResult.skippedFiles.join('、')}
+                    </span>
+                  </p>
+                )}
 
                 <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--bg-panel)]">
                   {runResult.outputs.map((out) => {

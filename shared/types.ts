@@ -404,10 +404,12 @@ export interface PipelineStepEvent {
   stepId: string;
   stepType: PipelineStepType;
   stepLabel: string;
-  status: 'running' | 'done' | 'error';
+  /** `skipped`: the step applied to none of the files, which move on unchanged. */
+  status: 'running' | 'done' | 'skipped' | 'error';
   inputCount: number;
   outputCount?: number;
   durationMs?: number;
+  skippedFiles?: string[];
   message: string;
   error?: string;
 }
@@ -423,6 +425,9 @@ export interface PipelineRunResult {
     inputCount: number;
     outputCount: number;
     durationMs: number;
+    skippedFiles: string[];
   }>;
   outputs: ConversionResult[];
+  /** Inputs that no step applied to; they are not part of `outputs`. */
+  skippedFiles: string[];
 }

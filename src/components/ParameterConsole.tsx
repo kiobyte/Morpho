@@ -11,6 +11,7 @@ import {
   Trash,
   X,
 } from '@phosphor-icons/react';
+import { NumberField } from './NumberField';
 import type {
   ConversionOptions,
   CropAspectPreset,
@@ -210,8 +211,7 @@ export function ParameterConsole({
   const origW = item.metadata?.width;
   const origH = item.metadata?.height;
 
-  const handleCustomWidth = (raw: string) => {
-    const w = raw ? Number(raw) : undefined;
+  const handleCustomWidth = (w: number | undefined) => {
     if (w && lockAspect && origW && origH) {
       onUpdateOptions({ width: w, height: Math.max(1, Math.round((w / origW) * origH)), resizePercent: undefined });
     } else {
@@ -219,8 +219,7 @@ export function ParameterConsole({
     }
   };
 
-  const handleCustomHeight = (raw: string) => {
-    const h = raw ? Number(raw) : undefined;
+  const handleCustomHeight = (h: number | undefined) => {
     if (h && lockAspect && origW && origH) {
       onUpdateOptions({ height: h, width: Math.max(1, Math.round((h / origH) * origW)), resizePercent: undefined });
     } else {
@@ -552,18 +551,13 @@ export function ParameterConsole({
                   />
                 ))}
                 <div className="inline-flex items-center gap-1">
-                  <input
-                    type="number"
+                  <NumberField
                     min={10}
                     max={51200}
+                    clearable
                     placeholder={lang === 'zh' ? '自定义 KB' : 'Custom KB'}
-                    value={opts.targetSizeKB ?? ''}
-                    onChange={(e) => {
-                      const raw = e.target.value;
-                      onUpdateOptions({
-                        targetSizeKB: raw === '' ? undefined : Math.max(10, Math.round(Number(raw))),
-                      });
-                    }}
+                    value={opts.targetSizeKB}
+                    onCommit={(targetSizeKB) => onUpdateOptions({ targetSizeKB })}
                     className="desk-input font-mono-tech h-7 w-24 rounded-md px-2 text-[11.5px]"
                   />
                   <span className="font-mono-tech text-[10.5px] text-[var(--ink-3)]">KB</span>
@@ -687,13 +681,13 @@ export function ParameterConsole({
                     <label className="mb-1 block text-[10.5px] text-[var(--ink-3)]">
                       {lang === 'zh' ? '宽 (px)' : 'Width'}
                     </label>
-                    <input
-                      type="number"
+                    <NumberField
                       min={16}
                       max={8192}
+                      clearable
                       placeholder={origW ? String(origW) : 'Auto'}
-                      value={opts.width ?? ''}
-                      onChange={(e) => handleCustomWidth(e.target.value)}
+                      value={opts.width}
+                      onCommit={handleCustomWidth}
                       className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
                     />
                   </div>
@@ -711,13 +705,13 @@ export function ParameterConsole({
                     <label className="mb-1 block text-[10.5px] text-[var(--ink-3)]">
                       {lang === 'zh' ? '高 (px)' : 'Height'}
                     </label>
-                    <input
-                      type="number"
+                    <NumberField
                       min={16}
                       max={8192}
+                      clearable
                       placeholder={origH ? String(origH) : 'Auto'}
-                      value={opts.height ?? ''}
-                      onChange={(e) => handleCustomHeight(e.target.value)}
+                      value={opts.height}
+                      onCommit={handleCustomHeight}
                       className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
                     />
                   </div>
@@ -974,16 +968,15 @@ export function ParameterConsole({
               </span>
             )}
           </div>
-          <input
-            type="number"
+          <NumberField
             min={0}
             max={item.metadata?.duration ?? 36000}
             step={0.1}
+            integer={false}
+            clearable
             placeholder={lang === 'zh' ? '默认自动取前 25% 关键帧' : 'Auto (25% into clip)'}
-            value={opts.frameTime ?? ''}
-            onChange={(e) =>
-              onUpdateOptions({ frameTime: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)) })
-            }
+            value={opts.frameTime}
+            onCommit={(frameTime) => onUpdateOptions({ frameTime })}
             className="desk-input font-mono-tech h-8 w-full rounded-md px-2.5 text-[12px]"
           />
         </div>
@@ -1150,23 +1143,21 @@ export function ParameterConsole({
               )}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
+              <NumberField
                 min={0}
                 step={0.1}
+                integer={false}
+                clearable
                 placeholder={lang === 'zh' ? '起始秒数 (0)' : 'Start (s)'}
-                value={opts.trimStart ?? ''}
-                onChange={(e) =>
-                  onUpdateOptions({
-                    trimStart: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
-                  })
-                }
+                value={opts.trimStart}
+                onCommit={(trimStart) => onUpdateOptions({ trimStart })}
                 className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
               />
-              <input
-                type="number"
+              <NumberField
                 min={0}
                 step={0.1}
+                integer={false}
+                clearable
                 placeholder={
                   item.metadata?.duration
                     ? `${lang === 'zh' ? '结束秒数' : 'End'} (${item.metadata.duration})`
@@ -1174,12 +1165,8 @@ export function ParameterConsole({
                       ? '结束秒数'
                       : 'End (s)'
                 }
-                value={opts.trimEnd ?? ''}
-                onChange={(e) =>
-                  onUpdateOptions({
-                    trimEnd: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
-                  })
-                }
+                value={opts.trimEnd}
+                onCommit={(trimEnd) => onUpdateOptions({ trimEnd })}
                 className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
               />
             </div>
@@ -1267,30 +1254,24 @@ export function ParameterConsole({
               )}
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
+              <NumberField
                 min={0}
                 step={0.1}
+                integer={false}
+                clearable
                 placeholder={lang === 'zh' ? '起始秒数 (0)' : 'Start (s)'}
-                value={opts.trimStart ?? ''}
-                onChange={(e) =>
-                  onUpdateOptions({
-                    trimStart: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
-                  })
-                }
+                value={opts.trimStart}
+                onCommit={(trimStart) => onUpdateOptions({ trimStart })}
                 className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
               />
-              <input
-                type="number"
+              <NumberField
                 min={0}
                 step={0.1}
+                integer={false}
+                clearable
                 placeholder={lang === 'zh' ? '结束秒数' : 'End (s)'}
-                value={opts.trimEnd ?? ''}
-                onChange={(e) =>
-                  onUpdateOptions({
-                    trimEnd: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
-                  })
-                }
+                value={opts.trimEnd}
+                onCommit={(trimEnd) => onUpdateOptions({ trimEnd })}
                 className="desk-input font-mono-tech h-7.5 w-full rounded-md px-2 text-[12px]"
               />
             </div>

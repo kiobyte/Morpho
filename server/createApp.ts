@@ -1134,7 +1134,7 @@ export async function startMorphoServer(options: {
 
     const listener = (ev: PipelineStepEvent) => {
       res.write(`data: ${JSON.stringify(ev)}\n\n`);
-      if (ev.status === 'error' || (ev.status === 'done' && ev.stepIndex >= ev.totalSteps - 1)) {
+      if (ev.status === 'error' || (ev.status !== 'running' && ev.stepIndex >= ev.totalSteps - 1)) {
         pipelineEngine.events.off(runId, listener);
         res.end();
       }
@@ -1188,7 +1188,8 @@ export async function startMorphoServer(options: {
       });
 
       for (const out of run.outputs) {
-        await persistOutputToDisk(out, uploadIds[0], outputMode, customOutputDir);
+        const sourceId = manager.outputs.get(out.jobId)?.uploadId ?? uploadIds[0];
+        await persistOutputToDisk(out, sourceId, outputMode, customOutputDir);
       }
 
       res.json({ run });

@@ -61,6 +61,26 @@ interface PipelineArtifact {
   metadata?: FileMetadata;
   textPreview?: string;
   engineUsed: string;
+  /** Upload this came from (the first one for merged results); decides where the result is saved. */
+  uploadId: string;
+  sourceSize: number;
+  /** Still exactly what the user put in: no step has applied to it so far. */
+  untouched: boolean;
+}
+
+/** What the engines return, as far as a pipeline is concerned. */
+interface StepOutput {
+  outputPath: string;
+  metadata?: FileMetadata;
+  textPreview?: string;
+  engineUsed: string;
+}
+
+const isImage = (a: PipelineArtifact): boolean => getCategoryForFormat(a.format) === 'image';
+const isPdf = (a: PipelineArtifact): boolean => a.format === 'pdf';
+
+function listNames(names: string[]): string {
+  return names.slice(0, 5).join('、') + (names.length > 5 ? ` 等 ${names.length} 个` : '');
 }
 
 function sanitizeSteps(raw: unknown): PipelineStep[] {
@@ -236,14 +256,10 @@ export class PipelineEngine {
     await fs.mkdir(workDir, { recursive: true });
 
     let artifacts: PipelineArtifact[] = [];
-    let primaryUploadId = '';
-    let totalSourceSize = 0;
 
     for (const id of params.uploadIds) {
       const rec = this.conversionManager.uploads.get(id);
       if (!rec) throw new PipelineValidationError(`找不到上传文件 (${id})`, 404);
-      if (!primaryUploadId) primaryUploadId = rec.id;
-      totalSourceSize += rec.size;
       artifacts.push({
         filePath: rec.filePath,
         originalName: rec.originalName,
@@ -251,6 +267,9 @@ export class PipelineEngine {
         size: rec.size,
         metadata: rec.metadata,
         engineUsed: 'Source',
+        uploadId: rec.id,
+        sourceSize: rec.size,
+        untouched: true,
       });
     }
 
@@ -283,274 +302,156 @@ export class PipelineEngine {
         await fs.mkdir(stepDir, { recursive: true });
 
         try {
-          const nextArtifacts: PipelineArtifact[] = [];
+          let nextArtifacts: PipelineArtifact[] = [];
+          const skippedFiles: string[] = [];
 
-          if (step.type === 'image-transform') {
-            for (let i = 0; i < artifacts.length; i++) {
-              const art = artifacts[i];
-              if (getCategoryForFormat(art.format) !== 'image') {
+          /** Converts every matching file; the others move on unchanged and are reported as skipped. */
+          const convertEach = async (
+            accepts: (art: PipelineArtifact) => boolean,
+            formatFor: (art: PipelineArtifact) => string,
+            run: (art: PipelineArtifact, targetFormat: string, outPath: string) => Promise<StepOutput>
+          ): Promise<void> => {
+            for (const art of artifacts) {
+              if (!accepts(art)) {
                 nextArtifacts.push(art);
+                skippedFiles.push(art.originalName);
                 continue;
               }
-              const outFmt = ['png', 'jpg', 'webp', 'avif', 'tiff'].includes(art.format) ? art.format : 'png';
-              const outPath = path.join(stepDir, `t-${i}-${nanoid(6)}.${outFmt}`);
-              const res = await convertImage(
-                art.filePath,
-                art.format,
-                outFmt,
-                outPath,
-                { quality: 92, ...(step.options || {}) },
-                stepDir
-              );
-              const st = await fs.stat(res.outputPath);
+              const format = formatFor(art);
+              const outPath = path.join(stepDir, `${nextArtifacts.length}-${nanoid(6)}.${FORMAT_BY_ID[format]?.ext || format}`);
+              const res = await run(art, format, outPath);
               nextArtifacts.push({
                 filePath: res.outputPath,
                 originalName: art.originalName,
-                format: outFmt,
-                size: st.size,
-                metadata: res.metadata,
-                engineUsed: res.engineUsed,
-              });
-            }
-          } else if (step.type === 'image-convert') {
-            const targetFmt = step.targetFormat || 'webp';
-            const ext = FORMAT_BY_ID[targetFmt]?.ext || targetFmt;
-            for (let i = 0; i < artifacts.length; i++) {
-              const art = artifacts[i];
-              if (getCategoryForFormat(art.format) !== 'image') {
-                nextArtifacts.push(art);
-                continue;
-              }
-              const outPath = path.join(stepDir, `c-${i}-${nanoid(6)}.${ext}`);
-              const res = await convertImage(
-                art.filePath,
-                art.format,
-                targetFmt,
-                outPath,
-                { quality: 84, ...(step.options || {}) },
-                stepDir
-              );
-              const st = await fs.stat(res.outputPath);
-              nextArtifacts.push({
-                filePath: res.outputPath,
-                originalName: art.originalName,
-                format: targetFmt,
-                size: st.size,
+                format,
+                size: (await fs.stat(res.outputPath)).size,
                 metadata: res.metadata,
                 textPreview: res.textPreview,
                 engineUsed: res.engineUsed,
+                uploadId: art.uploadId,
+                sourceSize: art.sourceSize,
+                untouched: false,
               });
             }
-          } else if (step.type === 'images-to-pdf') {
-            const imgArts = artifacts.filter((a) => getCategoryForFormat(a.format) === 'image');
-            if (imgArts.length === 0) {
-              throw new PipelineValidationError('「多图合 PDF」步骤未接收到任何图像输入', 400);
-            }
+          };
+
+          /** Combines all matching files into one that takes the place of the first; the others are skipped. */
+          const combine = async (
+            accepts: (art: PipelineArtifact) => boolean,
+            nameFor: (stem: string, count: number) => string,
+            run: (inputs: PipelineArtifact[], outPath: string) => Promise<StepOutput>
+          ): Promise<void> => {
+            const inputs = artifacts.filter(accepts);
+            const [first] = inputs;
             const outPath = path.join(stepDir, `combined-${nanoid(6)}.pdf`);
-            const res = await imagesToPdf(
-              imgArts.map((a) => ({
-                filePath: a.filePath,
-                originalName: a.originalName,
-                sourceFormat: a.format,
-              })),
-              outPath,
-              {
-                pageSize: step.pdfPageSize || 'A4',
-                imageEncoding: step.pdfImageEncoding || 'jpeg',
-                quality: step.pdfImageQuality ?? 85,
-              },
-              stepDir
-            );
-            const st = await fs.stat(res.outputPath);
-            const stem = imgArts[0].originalName.replace(/\.[^.]+$/, '') || 'images';
-            nextArtifacts.push({
+            const res = await run(inputs, outPath);
+            const combined: PipelineArtifact = {
               filePath: res.outputPath,
-              originalName: `${stem}-${imgArts.length}pages.pdf`,
+              originalName: nameFor(first.originalName.replace(/\.[^.]+$/, ''), inputs.length),
               format: 'pdf',
-              size: st.size,
+              size: (await fs.stat(res.outputPath)).size,
               metadata: res.metadata,
               engineUsed: res.engineUsed,
-            });
+              uploadId: first.uploadId,
+              sourceSize: inputs.reduce((sum, a) => sum + a.sourceSize, 0),
+              untouched: false,
+            };
+            nextArtifacts = artifacts.filter((a) => a === first || !accepts(a)).map((a) => (a === first ? combined : a));
+            skippedFiles.push(...artifacts.filter((a) => !accepts(a)).map((a) => a.originalName));
+          };
+
+          if (step.type === 'image-transform') {
+            await convertEach(
+              isImage,
+              (art) => (['png', 'jpg', 'webp', 'avif', 'tiff'].includes(art.format) ? art.format : 'png'),
+              (art, format, outPath) =>
+                convertImage(art.filePath, art.format, format, outPath, { quality: 92, ...(step.options || {}) }, stepDir)
+            );
+          } else if (step.type === 'image-convert') {
+            await convertEach(
+              isImage,
+              () => step.targetFormat || 'webp',
+              (art, format, outPath) =>
+                convertImage(art.filePath, art.format, format, outPath, { quality: 84, ...(step.options || {}) }, stepDir)
+            );
+          } else if (step.type === 'images-to-pdf') {
+            if (!artifacts.some(isImage)) {
+              throw new PipelineValidationError('「多图合 PDF」步骤未接收到任何图像输入', 400);
+            }
+            await combine(
+              isImage,
+              (stem, count) => `${stem || 'images'}-${count}pages.pdf`,
+              (inputs, outPath) =>
+                imagesToPdf(
+                  inputs.map((a) => ({ filePath: a.filePath, originalName: a.originalName, sourceFormat: a.format })),
+                  outPath,
+                  {
+                    pageSize: step.pdfPageSize || 'A4',
+                    imageEncoding: step.pdfImageEncoding || 'jpeg',
+                    quality: step.pdfImageQuality ?? 85,
+                  },
+                  stepDir
+                )
+            );
           } else if (step.type === 'pdf-merge') {
-            const pdfArts = artifacts.filter((a) => a.format === 'pdf');
-            if (pdfArts.length < 2) {
-              if (pdfArts.length === 1) {
-                nextArtifacts.push(pdfArts[0]);
-              } else {
-                throw new PipelineValidationError('「合并 PDF」步骤至少需要 1 个以上 PDF 输入', 400);
-              }
+            const pdfCount = artifacts.filter(isPdf).length;
+            if (pdfCount === 0) {
+              throw new PipelineValidationError('「合并 PDF」步骤未接收到任何 PDF 输入', 400);
+            }
+            if (pdfCount === 1) {
+              nextArtifacts = [...artifacts]; // nothing to merge with
+              skippedFiles.push(...artifacts.map((a) => a.originalName));
             } else {
-              const outPath = path.join(stepDir, `merged-${nanoid(6)}.pdf`);
-              const res = await mergePdfs(
-                pdfArts.map((a) => ({ filePath: a.filePath, originalName: a.originalName })),
-                outPath
+              await combine(
+                isPdf,
+                (stem) => `${stem || 'document'}-merged.pdf`,
+                (inputs, outPath) =>
+                  mergePdfs(inputs.map((a) => ({ filePath: a.filePath, originalName: a.originalName })), outPath)
               );
-              const st = await fs.stat(res.outputPath);
-              const stem = pdfArts[0].originalName.replace(/\.pdf$/i, '') || 'merged';
-              nextArtifacts.push({
-                filePath: res.outputPath,
-                originalName: `${stem}-merged.pdf`,
-                format: 'pdf',
-                size: st.size,
-                metadata: res.metadata,
-                engineUsed: res.engineUsed,
-              });
             }
           } else if (step.type === 'pdf-split') {
-            for (let i = 0; i < artifacts.length; i++) {
-              const art = artifacts[i];
-              if (art.format !== 'pdf') {
-                nextArtifacts.push(art);
-                continue;
-              }
-              const splitMode = step.options?.pdfSplitMode || 'extract';
-              const outExt = splitMode === 'extract' ? 'pdf' : 'zip';
-              const outPath = path.join(stepDir, `split-${i}-${nanoid(6)}.${outExt}`);
-              const res = await splitPdf(art.filePath, art.originalName, outPath, {
-                pageRange: step.options?.pdfPageRange,
-                splitMode,
-              });
-              const st = await fs.stat(res.outputPath);
-              nextArtifacts.push({
-                filePath: res.outputPath,
-                originalName: art.originalName,
-                format: outExt,
-                size: st.size,
-                metadata: res.metadata,
-                engineUsed: res.engineUsed,
-              });
-            }
+            const splitMode = step.options?.pdfSplitMode || 'extract';
+            await convertEach(
+              isPdf,
+              () => (splitMode === 'extract' ? 'pdf' : 'zip'),
+              (art, _format, outPath) =>
+                splitPdf(art.filePath, art.originalName, outPath, { pageRange: step.options?.pdfPageRange, splitMode })
+            );
           } else if (step.type === 'pdf-compress') {
-            for (let i = 0; i < artifacts.length; i++) {
-              const art = artifacts[i];
-              if (art.format !== 'pdf') {
-                nextArtifacts.push(art);
-                continue;
-              }
-              const outPath = path.join(stepDir, `slim-${i}-${nanoid(6)}.pdf`);
-              const res = await compressPdf(art.filePath, outPath, {
-                preset: step.options?.pdfCompressPreset || 'balanced',
-                dpi: step.options?.pdfCompressDpi,
-                quality: step.options?.pdfCompressQuality,
-                grayscale: step.options?.pdfCompressGrayscale,
-              });
-              const st = await fs.stat(res.outputPath);
-              nextArtifacts.push({
-                filePath: res.outputPath,
-                originalName: art.originalName,
-                format: 'pdf',
-                size: st.size,
-                metadata: res.metadata,
-                engineUsed: res.engineUsed,
-              });
-            }
+            await convertEach(
+              isPdf,
+              () => 'pdf',
+              (art, _format, outPath) =>
+                compressPdf(art.filePath, outPath, {
+                  preset: step.options?.pdfCompressPreset || 'balanced',
+                  dpi: step.options?.pdfCompressDpi,
+                  quality: step.options?.pdfCompressQuality,
+                  grayscale: step.options?.pdfCompressGrayscale,
+                })
+            );
           } else if (step.type === 'ocr-extract') {
-            const targetFmt = ['txt', 'md', 'docx'].includes(step.targetFormat || '')
-              ? step.targetFormat!
-              : 'md';
-            for (let i = 0; i < artifacts.length; i++) {
-              const art = artifacts[i];
-              const outPath = path.join(stepDir, `ocr-${i}-${nanoid(6)}.${targetFmt}`);
-              if (getCategoryForFormat(art.format) === 'image') {
-                const res = await ocrImageToDocument(
-                  art.filePath,
-                  art.format,
-                  targetFmt,
-                  outPath,
-                  step.options || {},
-                  stepDir
-                );
-                const st = await fs.stat(res.outputPath);
-                nextArtifacts.push({
-                  filePath: res.outputPath,
-                  originalName: art.originalName,
-                  format: targetFmt,
-                  size: st.size,
-                  metadata: res.metadata,
-                  textPreview: res.textPreview,
-                  engineUsed: res.engineUsed,
-                });
-              } else if (art.format === 'pdf') {
-                const res = await convertDocument(
-                  art.filePath,
-                  'pdf',
-                  targetFmt,
-                  outPath,
-                  { ocrMode: 'auto', ...(step.options || {}) },
-                  stepDir
-                );
-                const st = await fs.stat(res.outputPath);
-                nextArtifacts.push({
-                  filePath: res.outputPath,
-                  originalName: art.originalName,
-                  format: targetFmt,
-                  size: st.size,
-                  metadata: res.metadata,
-                  textPreview: res.textPreview,
-                  engineUsed: res.engineUsed,
-                });
-              } else {
-                nextArtifacts.push(art);
-              }
-            }
+            await convertEach(
+              (art) => isImage(art) || isPdf(art),
+              () => (['txt', 'md', 'docx'].includes(step.targetFormat || '') ? step.targetFormat! : 'md'),
+              (art, format, outPath) =>
+                isPdf(art)
+                  ? convertDocument(art.filePath, 'pdf', format, outPath, { ocrMode: 'auto', ...(step.options || {}) }, stepDir)
+                  : ocrImageToDocument(art.filePath, art.format, format, outPath, step.options || {}, stepDir)
+            );
           } else if (step.type === 'media-transcode') {
-            const targetFmt = step.targetFormat || 'mp4';
-            const ext = FORMAT_BY_ID[targetFmt]?.ext || targetFmt;
-            for (let i = 0; i < artifacts.length; i++) {
-              const art = artifacts[i];
-              const cat = getCategoryForFormat(art.format);
-              if (cat !== 'video' && cat !== 'audio') {
-                nextArtifacts.push(art);
-                continue;
-              }
-              const outPath = path.join(stepDir, `av-${i}-${nanoid(6)}.${ext}`);
-              const res = await convertMedia(
-                art.filePath,
-                art.format,
-                targetFmt,
-                outPath,
-                step.options || {},
-                stepDir
-              );
-              const st = await fs.stat(res.outputPath);
-              nextArtifacts.push({
-                filePath: res.outputPath,
-                originalName: art.originalName,
-                format: targetFmt,
-                size: st.size,
-                metadata: res.metadata,
-                engineUsed: res.engineUsed,
-              });
-            }
+            await convertEach(
+              (art) => ['video', 'audio'].includes(getCategoryForFormat(art.format)),
+              () => step.targetFormat || 'mp4',
+              (art, format, outPath) =>
+                convertMedia(art.filePath, art.format, format, outPath, step.options || {}, stepDir)
+            );
           } else if (step.type === 'data-convert') {
-            const targetFmt = step.targetFormat || 'json';
-            const ext = FORMAT_BY_ID[targetFmt]?.ext || targetFmt;
-            for (let i = 0; i < artifacts.length; i++) {
-              const art = artifacts[i];
-              if (getCategoryForFormat(art.format) !== 'data') {
-                nextArtifacts.push(art);
-                continue;
-              }
-              const outPath = path.join(stepDir, `data-${i}-${nanoid(6)}.${ext}`);
-              const res = await convertData(
-                art.filePath,
-                art.format,
-                targetFmt,
-                outPath,
-                step.options || {},
-                stepDir
-              );
-              const st = await fs.stat(res.outputPath);
-              nextArtifacts.push({
-                filePath: res.outputPath,
-                originalName: art.originalName,
-                format: targetFmt,
-                size: st.size,
-                metadata: res.metadata,
-                textPreview: res.textPreview,
-                engineUsed: res.engineUsed,
-              });
-            }
+            await convertEach(
+              (art) => getCategoryForFormat(art.format) === 'data',
+              () => step.targetFormat || 'json',
+              (art, format, outPath) =>
+                convertData(art.filePath, art.format, format, outPath, step.options || {}, stepDir)
+            );
           } else if (step.type === 'archive-pack') {
             const archFmt = step.archiveFormat || 'zip';
             const archBase = (step.archiveName || 'morpho-pipeline-bundle').replace(/[<>:"/\\|?*]/g, '_');
@@ -559,6 +460,11 @@ export class PipelineEngine {
             // Prepare uniquely named files for archive entries
             const namedEntries: Array<{ filePath: string; name: string }> = [];
             const usedNames = new Set<string>();
+            const packed = {
+              uploadId: artifacts[0].uploadId,
+              sourceSize: artifacts.reduce((sum, a) => sum + a.sourceSize, 0),
+              untouched: false,
+            };
             for (let i = 0; i < artifacts.length; i++) {
               const art = artifacts[i];
               const targetExt = FORMAT_BY_ID[art.format]?.ext || art.format;
@@ -593,6 +499,7 @@ export class PipelineEngine {
                 size: zipBuf.length,
                 metadata: { entries: namedEntries.length, format: 'ZIP' },
                 engineUsed: 'JSZip Pipeline Bundler',
+                ...packed,
               });
             } else if (archFmt === 'targz') {
               const stageDir = path.join(stepDir, `tgz-stage-${nanoid(5)}`);
@@ -613,6 +520,7 @@ export class PipelineEngine {
                 size: st.size,
                 metadata: { entries: namedEntries.length, format: 'TARGZ' },
                 engineUsed: 'node-tar + gzip',
+                ...packed,
               });
             } else {
               // 7z archive via buildBatchZip -> convertArchive('zip', '7z')
@@ -635,11 +543,13 @@ export class PipelineEngine {
                 size: st.size,
                 metadata: { entries: namedEntries.length, format: '7Z' },
                 engineUsed: res.engineUsed,
+                ...packed,
               });
             }
           }
 
           const stepDuration = Math.max(1, Date.now() - stepStarted);
+          const allSkipped = skippedFiles.length > 0 && skippedFiles.length === inputCount;
           artifacts = nextArtifacts;
           stepSummaries.push({
             stepId: step.id,
@@ -648,12 +558,17 @@ export class PipelineEngine {
             inputCount,
             outputCount: artifacts.length,
             durationMs: stepDuration,
+            skippedFiles,
           });
           emit({
-            status: 'done',
+            status: allSkipped ? 'skipped' : 'done',
             outputCount: artifacts.length,
             durationMs: stepDuration,
-            message: `${stepLabel} 完成 (${artifacts.length} 个产物 · ${stepDuration} ms)`,
+            skippedFiles,
+            message: allSkipped
+              ? `${stepLabel} 已跳过：没有适用的文件`
+              : `${stepLabel} 完成 (${artifacts.length} 个产物 · ${stepDuration} ms)` +
+                (skippedFiles.length > 0 ? `，跳过不适用的 ${listNames(skippedFiles)}` : ''),
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : '流水线步骤失败';
@@ -663,6 +578,13 @@ export class PipelineEngine {
       }
 
       // Register final pipeline outputs into ConversionManager so download/preview/inspect/disk-save work seamlessly
+      // Files no step applied to are not results: handing back copies of them would look like a successful conversion
+      const skippedFiles = artifacts.filter((a) => a.untouched).map((a) => a.originalName);
+      artifacts = artifacts.filter((a) => !a.untouched);
+      if (artifacts.length === 0) {
+        throw new PipelineValidationError(`流水线的步骤都不适用于这些文件：${listNames(skippedFiles)}`, 400);
+      }
+
       const finalOutputs: ConversionResult[] = [];
       const totalDurationMs = Math.max(1, Date.now() - runStart);
       const resolvedOutputsRoot = path.resolve(this.conversionManager.outputsDir);
@@ -687,7 +609,7 @@ export class PipelineEngine {
           seq: i + 1,
         });
 
-        const refSourceSize = artifacts.length === 1 ? totalSourceSize : art.size;
+        const refSourceSize = art.sourceSize;
         const sizeDeltaPercent =
           refSourceSize > 0
             ? Math.round(((art.size - refSourceSize) / refSourceSize) * 1000) / 10
@@ -714,7 +636,7 @@ export class PipelineEngine {
 
         this.conversionManager.outputs.set(jobId, {
           jobId,
-          uploadId: primaryUploadId,
+          uploadId: art.uploadId,
           outputPath: diskDest,
           outputName,
           outputFormat: art.format,
@@ -732,6 +654,7 @@ export class PipelineEngine {
         totalDurationMs,
         stepSummaries,
         outputs: finalOutputs,
+        skippedFiles,
       };
     } finally {
       await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
