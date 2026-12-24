@@ -43,13 +43,15 @@ const WIN_7ZIP_SETUP: PinnedDownload = {
   sha256: '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec',
 };
 
-/** Every mirror keeps old versions available, and the pinned hash makes it irrelevant which one answers. */
-function mirrorsFor(fileName: string): string[] {
-  return [
+/** These mirrors keep old versions available, and the pinned hash makes it irrelevant which one answers. */
+function mirrorsFor({ fileName }: PinnedDownload): string[] {
+  const mirrors = [
     `https://github.com/ip7z/7zip/releases/download/${SEVEN_ZIP_VERSION}/${fileName}`,
     `https://sourceforge.net/projects/sevenzip/files/7-Zip/${SEVEN_ZIP_VERSION}/${fileName}/download`,
-    `https://www.7-zip.org/a/${fileName}`,
   ];
+  // 7-zip.org serves whatever build is current under the plain name 7zr.exe, which can never match a pinned hash
+  if (fileName !== WIN_7ZR.fileName) mirrors.push(`https://www.7-zip.org/a/${fileName}`);
+  return mirrors;
 }
 
 const DOWNLOAD_TIMEOUT_MS = 90_000;
@@ -197,7 +199,7 @@ async function downloadPinned(
   onChunk?: (downloaded: number, total?: number) => void
 ): Promise<void> {
   const failures: string[] = [];
-  for (const url of mirrorsFor(file.fileName)) {
+  for (const url of mirrorsFor(file)) {
     try {
       const resp = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
       if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
