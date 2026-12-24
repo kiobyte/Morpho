@@ -9,6 +9,8 @@ import {
   resolveFfprobeCommand,
   type FfmpegSourceKind,
 } from './ffmpegLocator.js';
+import { fitAudioBitrate, fitSampleRate, videoCodecsFor } from '../../shared/mediaLimits.js';
+import { REMUX_TARGETS, canCopyVideo, hevcContainerArgs, planStreams, probeStreams } from './mediaStreams.js';
 
 export interface MediaConvertResult {
   outputPath: string;
@@ -351,6 +353,34 @@ function buildHwEncoderArgs(
   return ['-c:v', hw.encoder, '-rc', 'cqp', '-qp_i', String(crf), '-qp_p', String(crf + 2), '-pix_fmt', 'yuv420p'];
 }
 
+const LOSSY_48K_FORMATS = new Set(['mp3', 'mp2', 'ac3', 'wma']);
+const STEREO_FORMATS = new Set(['mp3', 'mp2', 'wma']);
+
+/** libopus refuses the "5.1(side)" layout that AC-3 and DTS tracks use. */
+const OPUS_LAYOUTS = 'aformat=channel_layouts=7.1|5.1|stereo|mono';
+
+/** Audio encoder settings of each video container, for one track or, without a number, for whatever FFmpeg picks. */
+function videoAudioArgs(target: string, track?: number): string[] {
+  const at = track === undefined ? '' : `:${track}`;
+  const encode = (codec: string, bitrate: string) => [`-c:a${at}`, codec, `-b:a${at}`, bitrate];
+  switch (target) {
+    case 'webm':
+      return [...encode('libopus', '128k'), `-filter:a${at}`, OPUS_LAYOUTS];
+    case 'avi':
+      return encode('libmp3lame', '192k');
+    case 'flv':
+      return [...encode('aac', '128k'), '-ar', '44100'];
+    case 'wmv':
+      return [...encode('wmav2', '128k'), '-ac', '2'];
+    case 'ogv':
+      return [`-c:a${at}`, 'libvorbis', `-q:a${at}`, '4'];
+    case '3gp':
+      return [...encode('aac', '96k'), '-ar', '44100', '-ac', '2'];
+    default:
+      return encode('aac', '160k');
+  }
+}
+
 export async function convertMedia(
   inputPath: string,
   sourceFormat: string,
@@ -363,8 +393,9 @@ export async function convertMedia(
 ): Promise<MediaConvertResult> {
   if (signal?.aborted) throw new ConversionCancelledError();
 
-  const meta = await probeMediaMetadata(inputPath);
+  const [meta, streams] = await Promise.all([probeMediaMetadata(inputPath), probeStreams(inputPath)]);
   const duration = meta?.duration;
+  const audioTracks = streams.filter((st) => st.type === 'audio').length;
 
   onProgress?.(10, `正在初始化 FFmpeg (${sourceFormat.toUpperCase()} -> ${targetFormat.toUpperCase()})`);
 
@@ -503,30 +534,38 @@ export async function convertMedia(
     if (options.tempo && options.tempo !== 1 && options.tempo >= 0.5 && options.tempo <= 2.0) {
       filters.push(`atempo=${options.tempo}`);
     }
+    if (targetFormat === 'opus') filters.push(OPUS_LAYOUTS);
     if (filters.length > 0) {
       args.push('-af', filters.join(','));
     }
 
+    const warnings: string[] = [];
+    let bitrate: string = options.audioBitrate ?? '192k';
     if (targetFormat === 'amr') {
       args.push('-ar', '8000', '-ac', '1');
-    } else if (targetFormat === 'opus') {
-      const opusRates = [8000, 12000, 16000, 24000, 48000];
-      const requested = options.sampleRate ?? 48000;
-      const safeRate = opusRates.includes(requested)
-        ? requested
-        : requested <= 24000
-          ? 24000
-          : 48000;
-      args.push('-ar', String(safeRate));
-      if (options.channels === 'mono') args.push('-ac', '1');
-      else if (options.channels === 'stereo') args.push('-ac', '2');
     } else {
-      if (options.sampleRate) args.push('-ar', String(options.sampleRate));
-      if (options.channels === 'mono') args.push('-ac', '1');
-      else if (options.channels === 'stereo') args.push('-ac', '2');
-    }
+      let rate = options.sampleRate ? fitSampleRate(targetFormat, options.sampleRate) : undefined;
+      if (options.sampleRate && rate !== options.sampleRate) {
+        warnings.push(`${targetFormat.toUpperCase()} 不支持 ${options.sampleRate / 1000} kHz，已改用 ${rate! / 1000} kHz`);
+      }
+      const sourceRate = meta?.sampleRate ?? 44100;
+      if (targetFormat === 'opus') rate = 48000;
+      else if (!rate && sourceRate > 48000 && LOSSY_48K_FORMATS.has(targetFormat)) rate = 48000;
+      if (rate) args.push('-ar', String(rate));
 
-    const bitrate = options.audioBitrate || '192k';
+      let channels = options.channels === 'mono' ? 1 : options.channels === 'stereo' ? 2 : undefined;
+      if (!channels && (meta?.channels ?? 2) > 2 && STEREO_FORMATS.has(targetFormat)) channels = 2;
+      if (channels) args.push('-ac', String(channels));
+
+      const fitted = fitAudioBitrate(targetFormat, options.audioBitrate, rate ?? sourceRate, channels ?? meta?.channels ?? 2);
+      if (fitted) {
+        if (options.audioBitrate && fitted !== options.audioBitrate) {
+          warnings.push(`这组采样率和声道下 ${targetFormat.toUpperCase()} 最高只支持 ${fitted}，已按 ${fitted} 输出`);
+        }
+        bitrate = fitted;
+      }
+    }
+    if (audioTracks > 1) warnings.push(`源文件有 ${audioTracks} 条音轨，只提取了 1 条`);
 
     switch (targetFormat) {
       case 'mp3':
@@ -575,77 +614,63 @@ export async function convertMedia(
       outputPath,
       engineUsed: `FFmpeg (${targetFormat.toUpperCase()})`,
       metadata: outMeta,
+      warnings,
       commandSummary: `ffmpeg -vn -b:a ${bitrate}${options.normalizeAudio ? ' loudnorm' : ''}${options.tempo && options.tempo !== 1 ? ` tempo=${options.tempo}x` : ''} -> ${targetFormat}`,
     };
   }
 
-  // Case 5a: Lossless Container Remux (-c:v copy) for instant zero-loss container rewrapping!
-  const REMUX_TARGETS = new Set(['mp4', 'mkv', 'mov', 'm4v', 'mpegts', 'flv']);
+  // Case 5a: lossless rewrapping. Pictures are never touched; only audio tracks the container cannot hold are converted
+  const warnings: string[] = [];
+  const isAppleContainer = ['mp4', 'mov', 'm4v'].includes(targetFormat);
+  const muxerArgs = [
+    ...(isAppleContainer ? ['-movflags', '+faststart'] : []),
+    ...(targetFormat === 'mpegts' ? ['-f', 'mpegts'] : []),
+  ];
   const hasVideoFilters =
     Boolean(resolutionHeight(options.resolution)) || Boolean(options.fps && options.fps > 0);
   if (options.remuxCopy && REMUX_TARGETS.has(targetFormat) && !hasVideoFilters) {
-    onProgress?.(35, `正在执行无损直转 Remux (-c:v copy -> ${targetFormat.toUpperCase()})`);
-    const remuxArgs: string[] = ['-y', ...inputTrimArgs, '-i', inputPath, '-c:v', 'copy'];
-    if (options.muteAudio) {
-      remuxArgs.push('-an');
-    } else {
-      remuxArgs.push('-c:a', 'copy');
-    }
-    if (targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'm4v') {
-      remuxArgs.push('-movflags', '+faststart');
-    } else if (targetFormat === 'mpegts') {
-      remuxArgs.push('-f', 'mpegts');
-    }
-    remuxArgs.push(outputPath);
-
-    try {
-      await runFfmpeg(remuxArgs, duration, onProgress, signal);
-      onProgress?.(100, `无损换封装完成 (${targetFormat.toUpperCase()})`);
-      const outMeta = await probeMediaMetadata(outputPath);
-      return {
-        outputPath,
-        engineUsed: `FFmpeg Remux (Stream Copy)`,
-        metadata: outMeta,
-        commandSummary: `ffmpeg -c:v copy ${options.muteAudio ? '-an' : '-c:a copy'} -> ${targetFormat}`,
-      };
-    } catch (remuxErr) {
-      if (remuxErr instanceof ConversionCancelledError) throw remuxErr;
-      // Retry video stream copy while transcoding incompatible audio track to AAC before falling back to full transcode
-      if (!options.muteAudio) {
-        try {
-          const hybridArgs: string[] = [
+    const videoCodec = streams.find((st) => st.type === 'video' && !st.isCover)?.codec;
+    if (canCopyVideo(streams, targetFormat)) {
+      onProgress?.(35, `正在执行无损直转 Remux (-c:v copy -> ${targetFormat.toUpperCase()})`);
+      const plan = planStreams(streams, targetFormat, {
+        mute: options.muteAudio,
+        copy: true,
+        audioArgs: (track) => videoAudioArgs(targetFormat, track),
+      });
+      try {
+        await runFfmpeg(
+          [
             '-y',
             ...inputTrimArgs,
             '-i',
             inputPath,
+            ...plan.args,
             '-c:v',
             'copy',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '160k',
-            ...(targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'm4v'
-              ? ['-movflags', '+faststart']
-              : []),
-            ...(targetFormat === 'mpegts' ? ['-f', 'mpegts'] : []),
+            ...(videoCodec === 'hevc' ? hevcContainerArgs(targetFormat) : []),
+            ...muxerArgs,
             outputPath,
-          ];
-          await runFfmpeg(hybridArgs, duration, onProgress, signal);
-          onProgress?.(100, `视频无损直拷完成 (${targetFormat.toUpperCase()})`);
-          const outMeta = await probeMediaMetadata(outputPath);
-          return {
-            outputPath,
-            engineUsed: `FFmpeg Remux (Video Copy + AAC)`,
-            metadata: outMeta,
-            commandSummary: `ffmpeg -c:v copy -c:a aac -> ${targetFormat}`,
-          };
-        } catch (hybridErr) {
-          if (hybridErr instanceof ConversionCancelledError) throw hybridErr;
-        }
+          ],
+          duration,
+          onProgress,
+          signal
+        );
+        onProgress?.(100, `无损换封装完成 (${targetFormat.toUpperCase()})`);
+        return {
+          outputPath,
+          engineUsed: 'FFmpeg Remux (Stream Copy)',
+          metadata: await probeMediaMetadata(outputPath),
+          warnings: plan.warnings,
+          commandSummary: `ffmpeg -c:v copy ${plan.args.join(' ')} -> ${targetFormat}`,
+        };
+      } catch (remuxErr) {
+        if (remuxErr instanceof ConversionCancelledError) throw remuxErr;
       }
-      // Graceful fallback to full re-encode when source codec is unsupported in target container
-      onProgress?.(20, '源编码与目标容器不兼容，已自动切换重编码模式');
     }
+    onProgress?.(20, '源编码与目标容器不兼容，已自动切换重编码模式');
+    warnings.push(
+      `${videoCodec ? `${videoCodec.toUpperCase()} 视频` : '源视频'}不能直接放进 ${targetFormat.toUpperCase()}，已重新编码，不是无损换封装`
+    );
   }
 
   // Case 5b: Video -> Video transcoding (with optional GPU Hardware Acceleration + automatic CPU fallback)
@@ -661,134 +686,98 @@ export async function convertMedia(
   }
 
   const crf = Math.min(35, Math.max(16, options.crf ?? 23));
+  let videoCodec = options.videoCodec ?? 'auto';
+  if (videoCodec !== 'auto' && videoCodecsFor(targetFormat).length > 0 && !videoCodecsFor(targetFormat).includes(videoCodec)) {
+    warnings.push(`${targetFormat.toUpperCase()} 不支持 ${videoCodec.toUpperCase()} 编码，已改用默认编码`);
+    videoCodec = 'auto';
+  }
+  const tracks = planStreams(streams, targetFormat, {
+    mute: options.muteAudio,
+    copy: false,
+    audioArgs: (track) => videoAudioArgs(targetFormat, track),
+  });
+  const defaultTracks = options.muteAudio ? ['-an'] : videoAudioArgs(targetFormat);
   const hwAvailable =
     options.hardwareAccel && options.hardwareAccel !== 'cpu'
       ? await detectHardwareEncoders()
       : [];
 
-  const buildVideoArgs = (useHw: boolean): { args: string[]; engineTag: string } => {
-    const args: string[] = ['-y', ...inputTrimArgs, '-i', inputPath];
-    if (vFilters.length > 0) args.push('-vf', vFilters.join(','));
+  const videoEncoder = (useHw: boolean): { args: string[]; engineTag: string } => {
+    const plainTag = `FFmpeg (${targetFormat.toUpperCase()})`;
+    const hardware = (codec: 'h264' | 'h265' | 'av1') =>
+      useHw ? selectHardwareEncoder(options.hardwareAccel, codec, hwAvailable) : null;
+    const av1 = () => {
+      const hw = hardware('av1');
+      return hw
+        ? { args: buildHwEncoderArgs(hw, crf), engineTag: `FFmpeg (${hw.label} AV1)` }
+        : {
+            args: ['-c:v', 'libaom-av1', '-crf', String(crf + 6), '-b:v', '0', '-cpu-used', '6', '-pix_fmt', 'yuv420p'],
+            engineTag: 'FFmpeg (AV1)',
+          };
+    };
+    const vp9 = {
+      args: ['-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4'],
+      engineTag: plainTag,
+    };
 
-    if (targetFormat === 'webm') {
-      if (options.videoCodec === 'av1') {
-        const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, 'av1', hwAvailable) : null;
-        if (hw) {
-          args.push(...buildHwEncoderArgs(hw, crf));
-          args.push(...(options.muteAudio ? ['-an'] : ['-c:a', 'libopus', '-b:a', '128k']), outputPath);
-          return { args, engineTag: `FFmpeg (${hw.label} AV1)` };
-        }
-        args.push('-c:v', 'libaom-av1', '-crf', String(crf + 6), '-b:v', '0', '-cpu-used', '6', '-pix_fmt', 'yuv420p');
-      } else {
-        args.push('-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4');
-      }
-      if (options.muteAudio) args.push('-an');
-      else args.push('-c:a', 'libopus', '-b:a', '128k');
-      args.push(outputPath);
-      return { args, engineTag: `FFmpeg (${targetFormat.toUpperCase()})` };
+    switch (targetFormat) {
+      case 'webm':
+        return videoCodec === 'av1' ? av1() : vp9;
+      case 'avi':
+        return { args: ['-c:v', 'mpeg4', '-q:v', '5'], engineTag: plainTag };
+      case 'wmv':
+        return { args: ['-c:v', 'wmv2', '-q:v', '5'], engineTag: plainTag };
+      case 'ogv':
+        return { args: ['-c:v', 'libtheora', '-q:v', '6'], engineTag: plainTag };
+      case '3gp':
+        return { args: ['-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf + 2), '-pix_fmt', 'yuv420p'], engineTag: plainTag };
     }
-
-    if (targetFormat === 'avi') {
-      args.push('-c:v', 'mpeg4', '-q:v', '5');
-      if (options.muteAudio) args.push('-an');
-      else args.push('-c:a', 'libmp3lame', '-b:a', '192k');
-      args.push(outputPath);
-      return { args, engineTag: 'FFmpeg (AVI)' };
-    }
-
-    if (targetFormat === 'flv') {
-      const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, 'h264', hwAvailable) : null;
-      if (hw) args.push(...buildHwEncoderArgs(hw, crf));
-      else args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
-      if (options.muteAudio) args.push('-an');
-      else args.push('-c:a', 'aac', '-ar', '44100', '-b:a', '128k');
-      args.push(outputPath);
-      return { args, engineTag: hw ? `FFmpeg (${hw.label})` : 'FFmpeg (FLV)' };
-    }
-
-    if (targetFormat === 'wmv') {
-      args.push('-c:v', 'wmv2', '-q:v', '5');
-      if (options.muteAudio) args.push('-an');
-      else args.push('-c:a', 'wmav2', '-b:a', '128k');
-      args.push(outputPath);
-      return { args, engineTag: 'FFmpeg (WMV)' };
-    }
-
-    if (targetFormat === 'ogv') {
-      args.push('-c:v', 'libtheora', '-q:v', '6');
-      if (options.muteAudio) args.push('-an');
-      else args.push('-c:a', 'libvorbis', '-q:a', '4');
-      args.push(outputPath);
-      return { args, engineTag: 'FFmpeg (OGV)' };
-    }
-
-    if (targetFormat === 'mpegts') {
-      const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, 'h264', hwAvailable) : null;
-      if (hw) args.push(...buildHwEncoderArgs(hw, crf));
-      else args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
-      args.push('-f', 'mpegts');
-      if (options.muteAudio) args.push('-an');
-      else args.push('-c:a', 'aac', '-b:a', '160k');
-      args.push(outputPath);
-      return { args, engineTag: hw ? `FFmpeg (${hw.label})` : 'FFmpeg (MPEGTS)' };
-    }
-
-    if (targetFormat === '3gp') {
-      args.push('-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf + 2), '-pix_fmt', 'yuv420p');
-      if (options.muteAudio) args.push('-an');
-      else args.push('-c:a', 'aac', '-ar', '44100', '-ac', '2', '-b:a', '96k');
-      args.push(outputPath);
-      return { args, engineTag: 'FFmpeg (3GP)' };
-    }
-
-    // mp4, mkv, mov, m4v
-    let engineTag = `FFmpeg (${targetFormat.toUpperCase()})`;
-    if (options.videoCodec === 'vp9') {
-      args.push('-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4');
-    } else if (options.videoCodec === 'av1') {
-      const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, 'av1', hwAvailable) : null;
-      if (hw) {
-        args.push(...buildHwEncoderArgs(hw, crf));
-        engineTag = `FFmpeg (${hw.label} AV1)`;
-      } else {
-        args.push('-c:v', 'libaom-av1', '-crf', String(crf + 6), '-b:v', '0', '-cpu-used', '6', '-pix_fmt', 'yuv420p');
-        engineTag = `FFmpeg (AV1)`;
-      }
-    } else {
-      const desired: 'h264' | 'h265' = options.videoCodec === 'h265' ? 'h265' : 'h264';
-      const hw = useHw ? selectHardwareEncoder(options.hardwareAccel, desired, hwAvailable) : null;
-      if (hw) {
-        args.push(...buildHwEncoderArgs(hw, crf));
-        engineTag = `FFmpeg (${hw.label} ${desired.toUpperCase()})`;
-      } else {
-        const swCodec = desired === 'h265' ? 'libx265' : 'libx264';
-        args.push('-c:v', swCodec, '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p');
-      }
-    }
-
-    if (targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'm4v') {
-      args.push('-movflags', '+faststart');
-    }
-    if (options.muteAudio) args.push('-an');
-    else args.push('-c:a', 'aac', '-b:a', '160k');
-    args.push(outputPath);
-    return { args, engineTag };
+    if (videoCodec === 'vp9') return vp9;
+    if (videoCodec === 'av1') return av1();
+    const codec = videoCodec === 'h265' ? 'h265' : 'h264';
+    const label = codec === 'h265' ? hevcContainerArgs(targetFormat) : [];
+    const hw = hardware(codec);
+    if (hw) return { args: [...buildHwEncoderArgs(hw, crf), ...label], engineTag: `FFmpeg (${hw.label} ${codec.toUpperCase()})` };
+    const software = codec === 'h265' ? 'libx265' : 'libx264';
+    return {
+      args: ['-c:v', software, '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p', ...label],
+      engineTag: plainTag,
+    };
   };
 
+  const encode = (encoder: { args: string[] }, trackArgs: string[]) =>
+    runFfmpeg(
+      ['-y', ...inputTrimArgs, '-i', inputPath, ...trackArgs, '-vf', vFilters.join(','), ...encoder.args, ...muxerArgs, outputPath],
+      duration,
+      onProgress,
+      signal
+    );
+
   const wantHw = Boolean(options.hardwareAccel && options.hardwareAccel !== 'cpu' && hwAvailable.length > 0);
-  let plan = buildVideoArgs(wantHw);
-  try {
-    await runFfmpeg(plan.args, duration, onProgress, signal);
-  } catch (err) {
-    if (err instanceof ConversionCancelledError) throw err;
-    if (wantHw) {
+  const trackArgs = tracks.args.length > 0 ? tracks.args : defaultTracks;
+  let plan = videoEncoder(wantHw);
+  let done = false;
+  if (wantHw) {
+    try {
+      await encode(plan, trackArgs);
+      done = true;
+    } catch (err) {
+      if (err instanceof ConversionCancelledError) throw err;
       onProgress?.(20, 'GPU 硬件编码不可用，正在无缝回退 CPU 软编码...');
-      plan = buildVideoArgs(false);
-      await runFfmpeg(plan.args, duration, onProgress, signal);
-    } else {
-      throw err;
+      plan = videoEncoder(false);
     }
   }
+  if (!done) {
+    try {
+      await encode(plan, trackArgs);
+      done = true;
+    } catch (err) {
+      // An odd extra track must not cost the user the whole video
+      if (err instanceof ConversionCancelledError || audioTracks + streams.filter((st) => st.type === 'subtitle').length < 2) throw err;
+      await encode(plan, defaultTracks);
+    }
+  }
+  warnings.push(...(done ? tracks.warnings : ['部分音轨或字幕无法转换，只保留了主要的视频和音频']));
 
   onProgress?.(100, `${targetFormat.toUpperCase()} 视频封装完成`);
   const outMeta = await probeMediaMetadata(outputPath);
@@ -797,6 +786,7 @@ export async function convertMedia(
     outputPath,
     engineUsed: plan.engineTag,
     metadata: outMeta,
-    commandSummary: `ffmpeg crf=${crf}${targetH ? ` ${targetH}p` : ''}${options.videoCodec && options.videoCodec !== 'auto' ? ` codec=${options.videoCodec}` : ''}${wantHw ? ` hw=${options.hardwareAccel}` : ''}${options.muteAudio ? ' muted' : ''}`,
+    warnings,
+    commandSummary: `ffmpeg crf=${crf}${targetH ? ` ${targetH}p` : ''}${videoCodec !== 'auto' ? ` codec=${videoCodec}` : ''}${wantHw ? ` hw=${options.hardwareAccel}` : ''}${options.muteAudio ? ' muted' : ''}`,
   };
 }

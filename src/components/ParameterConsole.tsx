@@ -24,6 +24,14 @@ import type {
   UserPreset,
   WatermarkPosition,
 } from '../../shared/types';
+import {
+  audioBitratesFor,
+  fitAudioBitrate,
+  fitSampleRate,
+  hasChannelChoice,
+  sampleRatesFor,
+  videoCodecsFor,
+} from '../../shared/mediaLimits';
 import { parsePdfPageRange } from '../../shared/pdfRange';
 import { STARTER_PRESET_TEMPLATES, summarizePresetOptions } from '../../shared/presets';
 import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
@@ -188,7 +196,12 @@ export function ParameterConsole({
   }, [isPdfToolboxTarget, opts.pdfOperation, opts.pdfPageRange, pdfTotalPages]);
 
   const supportsRemux = isVideoTarget && ['mp4', 'mkv', 'mov', 'm4v', 'mpegts', 'flv'].includes(target);
-  const supportsVideoCodec = isVideoTarget && ['mp4', 'mkv', 'mov', 'm4v', 'webm'].includes(target);
+  const videoCodecs = isVideoTarget ? videoCodecsFor(target) : [];
+  const videoCodec = videoCodecs.includes(opts.videoCodec ?? 'auto') ? (opts.videoCodec ?? 'auto') : 'auto';
+  const sampleRate = fitSampleRate(target, opts.sampleRate);
+  const audioChannels = opts.channels === 'mono' ? 1 : 2;
+  const audioBitrates = audioBitratesFor(target, sampleRate, audioChannels);
+  const audioBitrate = fitAudioBitrate(target, opts.audioBitrate, sampleRate, audioChannels);
   const supportsGpuHw =
     isVideoTarget &&
     ['mp4', 'mkv', 'mov', 'm4v', 'flv', 'mpegts', 'webm'].includes(target) &&
@@ -1023,16 +1036,13 @@ export function ParameterConsole({
                 />
               )}
 
-              {supportsVideoCodec && (
+              {videoCodecs.length > 0 && (
                 <div className="space-y-1.5">
                   <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
                     {lang === 'zh' ? '视频编码器' : 'Video Codec'}
                   </span>
                   <div className="flex flex-wrap gap-1.5">
-                    {(target === 'webm'
-                      ? (['auto', 'vp9', 'av1'] as const)
-                      : (['auto', 'h264', 'h265', 'vp9', 'av1'] as const)
-                    ).map((codec) => (
+                    {videoCodecs.map((codec) => (
                       <SegChip
                         key={codec}
                         label={
@@ -1044,7 +1054,7 @@ export function ParameterConsole({
                               ? 'H.265 (HEVC)'
                               : codec.toUpperCase()
                         }
-                        active={(opts.videoCodec ?? 'auto') === codec}
+                        active={videoCodec === codec}
                         onClick={() => onUpdateOptions({ videoCodec: codec })}
                       />
                     ))}
@@ -1177,17 +1187,17 @@ export function ParameterConsole({
       {/* AUDIO PARAMETERS */}
       {isAudioTarget && (
         <div className="space-y-3">
-          {!['wav', 'flac', 'aiff'].includes(target) && (
+          {audioBitrates.length > 0 && (
             <div className="space-y-1.5">
               <span className="block text-[11.5px] font-medium text-[var(--ink-2)]">
                 {lang === 'zh' ? '比特率' : 'Bitrate'}
               </span>
               <div className="flex flex-wrap gap-1.5">
-                {(['320k', '256k', '192k', '128k', '64k'] as const).map((br) => (
+                {audioBitrates.map((br) => (
                   <SegChip
                     key={br}
                     label={br}
-                    active={(opts.audioBitrate ?? '192k') === br}
+                    active={audioBitrate === br}
                     onClick={() => onUpdateOptions({ audioBitrate: br })}
                   />
                 ))}
@@ -1200,24 +1210,28 @@ export function ParameterConsole({
               {lang === 'zh' ? '采样率与声道' : 'Sample Rate & Channels'}
             </span>
             <div className="flex flex-wrap gap-1.5">
-              {(target === 'opus' ? ([48000] as const) : ([48000, 44100, 22050] as const)).map((sr) => (
+              {sampleRatesFor(target).map((sr) => (
                 <SegChip
                   key={sr}
                   label={`${sr / 1000}kHz`}
-                  active={(opts.sampleRate ?? (target === 'opus' ? 48000 : 44100)) === sr}
+                  active={sampleRate === sr}
                   onClick={() => onUpdateOptions({ sampleRate: sr })}
                 />
               ))}
-              <SegChip
-                label={lang === 'zh' ? '立体声' : 'Stereo'}
-                active={(opts.channels ?? 'stereo') === 'stereo'}
-                onClick={() => onUpdateOptions({ channels: 'stereo' })}
-              />
-              <SegChip
-                label={lang === 'zh' ? '单声道' : 'Mono'}
-                active={opts.channels === 'mono'}
-                onClick={() => onUpdateOptions({ channels: 'mono' })}
-              />
+              {hasChannelChoice(target) && (
+                <>
+                  <SegChip
+                    label={lang === 'zh' ? '立体声' : 'Stereo'}
+                    active={(opts.channels ?? 'stereo') === 'stereo'}
+                    onClick={() => onUpdateOptions({ channels: 'stereo' })}
+                  />
+                  <SegChip
+                    label={lang === 'zh' ? '单声道' : 'Mono'}
+                    active={opts.channels === 'mono'}
+                    onClick={() => onUpdateOptions({ channels: 'mono' })}
+                  />
+                </>
+              )}
               <SegChip
                 label={lang === 'zh' ? '响度均衡' : 'Loudnorm'}
                 active={Boolean(opts.normalizeAudio)}

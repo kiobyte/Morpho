@@ -1,0 +1,143 @@
+import { spawn } from 'node:child_process';
+import { resolveFfprobeCommand } from './ffmpegLocator.js';
+
+export interface MediaStream {
+  index: number;
+  type: string;
+  codec: string;
+  isCover: boolean;
+  isDefault: boolean;
+  label: string;
+}
+
+export async function probeStreams(filePath: string): Promise<MediaStream[]> {
+  const json = await new Promise<string>((resolve) => {
+    const proc = spawn(resolveFfprobeCommand(), ['-v', 'quiet', '-print_format', 'json', '-show_streams', filePath], {
+      windowsHide: true,
+    });
+    const chunks: Buffer[] = [];
+    proc.stdout.on('data', (d: Buffer) => chunks.push(d));
+    proc.on('error', () => resolve(''));
+    proc.on('close', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+  });
+  try {
+    const streams = (JSON.parse(json).streams ?? []) as Array<Record<string, any>>;
+    return streams.map((s) => {
+      const codec = String(s.codec_name ?? 'unknown');
+      const language = s.tags?.language && s.tags.language !== 'und' ? s.tags.language : '';
+      const codecLabel = codec === 'subrip' ? 'SRT' : codec.toUpperCase();
+      const name = [s.tags?.title, language].filter(Boolean).join(' ');
+      return {
+        index: Number(s.index),
+        type: String(s.codec_type ?? ''),
+        codec,
+        isCover: Boolean(s.disposition?.attached_pic),
+        isDefault: Boolean(s.disposition?.default),
+        label: name ? `${name} (${codecLabel})` : codecLabel,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+const TEXT_SUBTITLES = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
+const MP4_FAMILY = new Set(['mp4', 'mov', 'm4v']);
+
+/** Codecs a container takes as they are, and that its usual players understand. MKV takes everything. */
+const COPYABLE: Record<string, { video: string[]; audio: string[] }> = {
+  mp4: {
+    video: ['h264', 'hevc', 'av1', 'vp9', 'mpeg4', 'mpeg2video', 'mpeg1video'],
+    audio: ['aac', 'mp3', 'ac3', 'eac3', 'opus', 'flac', 'alac', 'mp2', 'dts'],
+  },
+  mov: {
+    video: ['h264', 'hevc', 'mpeg4', 'mpeg2video', 'mjpeg', 'prores', 'dnxhd', 'dvvideo', 'qtrle', 'cinepak'],
+    audio: ['aac', 'mp3', 'ac3', 'eac3', 'alac', 'pcm_s16le', 'pcm_s16be', 'pcm_s24le', 'pcm_s24be', 'pcm_s32le', 'pcm_f32le'],
+  },
+  m4v: { video: ['h264', 'hevc', 'mpeg4'], audio: ['aac', 'ac3', 'alac'] },
+  mpegts: { video: ['h264', 'hevc', 'mpeg2video', 'mpeg1video', 'mpeg4'], audio: ['aac', 'mp3', 'mp2', 'ac3', 'eac3', 'dts'] },
+  flv: { video: ['h264', 'flv1'], audio: ['aac', 'mp3'] },
+};
+
+const MULTI_AUDIO = new Set(['mp4', 'mov', 'm4v', 'mkv', 'webm', 'mpegts']);
+
+export const REMUX_TARGETS = new Set(['mkv', ...Object.keys(COPYABLE)]);
+
+export function canCopyVideo(streams: MediaStream[], target: string): boolean {
+  const video = streams.find((s) => s.type === 'video' && !s.isCover);
+  return Boolean(video && (target === 'mkv' || COPYABLE[target]?.video.includes(video.codec)));
+}
+
+/** Apple players only open HEVC that is labelled hvc1; the M4V muxer of FFmpeg knows no HEVC at all. */
+export function hevcContainerArgs(target: string): string[] {
+  if (!MP4_FAMILY.has(target)) return [];
+  return ['-tag:v:0', 'hvc1', ...(target === 'm4v' ? ['-f', 'mp4'] : [])];
+}
+
+function subtitleCodec(codec: string, target: string): string | null {
+  const isText = TEXT_SUBTITLES.has(codec);
+  if (target === 'mkv') return codec === 'mov_text' || codec === 'text' ? 'srt' : codec === 'eia_608' ? null : 'copy';
+  if (MP4_FAMILY.has(target)) return isText ? (codec === 'mov_text' ? 'copy' : 'mov_text') : null;
+  if (target === 'webm') return isText ? (codec === 'webvtt' ? 'copy' : 'webvtt') : null;
+  if (target === 'mpegts') return codec === 'dvb_subtitle' || codec === 'hdmv_pgs_subtitle' ? 'copy' : null;
+  return null;
+}
+
+export interface StreamPlan {
+  /** -map arguments plus the codec of every audio and subtitle track; the video codec is the caller's business. */
+  args: string[];
+  warnings: string[];
+}
+
+/**
+ * Decides which tracks of the source go into the target. Without this FFmpeg silently keeps one audio track and,
+ * depending on the container, no subtitles.
+ */
+export function planStreams(
+  streams: MediaStream[],
+  target: string,
+  options: { mute?: boolean; copy: boolean; audioArgs: (track: number) => string[] }
+): StreamPlan {
+  const args: string[] = [];
+  const warnings: string[] = [];
+  const videos = streams.filter((s) => s.type === 'video' && !s.isCover);
+  if (videos.length === 0) return { args, warnings };
+
+  const keepsAllVideo = options.copy && target !== 'flv';
+  const keptVideos = keepsAllVideo ? videos : [videos.find((s) => s.isDefault) ?? videos[0]];
+  for (const v of keptVideos) args.push('-map', `0:${v.index}`);
+  if (keptVideos.length < videos.length) warnings.push(`源文件有 ${videos.length} 条视频轨，只保留了 1 条`);
+
+  if (!options.mute) {
+    const tracks = streams.filter((s) => s.type === 'audio');
+    const kept = MULTI_AUDIO.has(target) ? tracks : tracks.length > 0 ? [tracks.find((s) => s.isDefault) ?? tracks[0]] : [];
+    const converted: string[] = [];
+    kept.forEach((track, i) => {
+      args.push('-map', `0:${track.index}`);
+      const copyable = options.copy && (target === 'mkv' || COPYABLE[target]?.audio.includes(track.codec));
+      if (copyable) args.push(`-c:a:${i}`, 'copy');
+      else {
+        args.push(...options.audioArgs(i));
+        if (options.copy) converted.push(track.label);
+      }
+    });
+    if (converted.length > 0) warnings.push(`${target.toUpperCase()} 不能直接存放这些音轨，已转为 AAC：${converted.join('、')}`);
+    if (kept.length < tracks.length) {
+      warnings.push(`${target.toUpperCase()} 只能放 1 条音轨，未保留：${tracks.filter((t) => !kept.includes(t)).map((t) => t.label).join('、')}`);
+    }
+  }
+
+  const droppedSubtitles: string[] = [];
+  let subtitleCount = 0;
+  for (const s of streams.filter((stream) => stream.type === 'subtitle')) {
+    const codec = subtitleCodec(s.codec, target);
+    if (codec) args.push('-map', `0:${s.index}`, `-c:s:${subtitleCount++}`, codec);
+    else droppedSubtitles.push(s.label);
+  }
+  if (droppedSubtitles.length > 0) {
+    warnings.push(`${target.toUpperCase()} 无法存放这些字幕，未保留：${droppedSubtitles.join('、')}；要全部保留请选 MKV`);
+  }
+  // Fonts that styled subtitles need
+  if (target === 'mkv' && streams.some((s) => s.type === 'attachment')) args.push('-map', '0:t', '-c:t', 'copy');
+  return { args, warnings };
+}

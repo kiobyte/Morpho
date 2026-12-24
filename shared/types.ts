@@ -63,7 +63,7 @@ export interface ConversionOptions {
   frameTime?: number; // timestamp seconds for frame extract
 
   // Audio options
-  audioBitrate?: '64k' | '128k' | '192k' | '256k' | '320k';
+  audioBitrate?: '64k' | '128k' | '160k' | '192k' | '256k' | '320k';
   sampleRate?: 22050 | 44100 | 48000;
   channels?: 'stereo' | 'mono';
   normalizeAudio?: boolean;

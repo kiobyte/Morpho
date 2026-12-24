@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ChartBar, Pause, Play, Waveform } from '@phosphor-icons/react';
+import { audioBitratesFor, fitAudioBitrate, fitSampleRate, hasChannelChoice } from '../../shared/mediaLimits';
 import type { ConversionOptions, FileMetadata } from '../../shared/types';
 import type { Lang } from '../i18n/strings';
 import { formatTimecode } from '../utils/formatUtils';
@@ -358,7 +359,11 @@ export function AudioLab({
     if (playing) startPlaybackAt(nextSec);
   };
 
-  const supportsBitrate = !['wav', 'flac', 'aiff'].includes(outputFormat);
+  const sampleRate = fitSampleRate(outputFormat, options.sampleRate);
+  const channelCount = options.channels === 'mono' ? 1 : 2;
+  const bitrates = [...audioBitratesFor(outputFormat, sampleRate, channelCount)].reverse();
+  const bitrate = fitAudioBitrate(outputFormat, options.audioBitrate, sampleRate, channelCount);
+  const supportsBitrate = bitrates.length > 0;
   const progressPct = duration > 0 ? Math.round((currentTime / duration) * 100) : 0;
 
   return (
@@ -557,8 +562,8 @@ export function AudioLab({
         <div className="flex flex-wrap items-center gap-2">
           {supportsBitrate && (
             <div className="inline-flex items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--bg-canvas)] p-0.5">
-              {(['64k', '128k', '192k', '256k', '320k'] as const).map((br) => {
-                const active = (options.audioBitrate ?? '192k') === br;
+              {bitrates.map((br) => {
+                const active = bitrate === br;
                 return (
                   <button
                     key={br}
@@ -581,28 +586,30 @@ export function AudioLab({
           {supportsBitrate && <span className="h-4 w-px bg-[var(--border-strong)]" />}
 
           {/* Explicit Stereo / Mono segmented switch synced to actual channel state */}
-          <div className="inline-flex items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--bg-canvas)] p-0.5">
-            {(['stereo', 'mono'] as const).map((ch) => {
-              const active = (options.channels ?? 'stereo') === ch;
-              return (
-                <button
-                  key={ch}
-                  type="button"
-                  disabled={reencoding}
-                  onClick={() => {
-                    if (!active) onReencode({ channels: ch });
-                  }}
-                  className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
-                      : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
-                  }`}
-                >
-                  {ch === 'stereo' ? (lang === 'zh' ? '立体声' : 'Stereo') : lang === 'zh' ? '单声道' : 'Mono'}
-                </button>
-              );
-            })}
-          </div>
+          {hasChannelChoice(outputFormat) && (
+            <div className="inline-flex items-center overflow-hidden rounded-md border border-[var(--border)] bg-[var(--bg-canvas)] p-0.5">
+              {(['stereo', 'mono'] as const).map((ch) => {
+                const active = (options.channels ?? 'stereo') === ch;
+                return (
+                  <button
+                    key={ch}
+                    type="button"
+                    disabled={reencoding}
+                    onClick={() => {
+                      if (!active) onReencode({ channels: ch });
+                    }}
+                    className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] font-semibold'
+                        : 'text-[var(--ink-2)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    {ch === 'stereo' ? (lang === 'zh' ? '立体声' : 'Stereo') : lang === 'zh' ? '单声道' : 'Mono'}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <span className="h-4 w-px bg-[var(--border-strong)]" />
 
