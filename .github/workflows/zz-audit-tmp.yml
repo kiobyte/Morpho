@@ -24,27 +24,6 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then brew install ffmpeg-full sevenzip tesseract; echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"; else sudo apt-get update -q; sudo apt-get install -y -q ffmpeg p7zip-full tesseract-ocr tesseract-ocr-chi-sim libreoffice-writer libavcodec-extra; fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
-  win-tests:
-    runs-on: windows-latest
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with: { version: 12 }
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: pnpm }
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
-      - run: node .audit-tmp/engines.mjs
-      - shell: pwsh
-        run: Add-Content $env:GITHUB_PATH (Resolve-Path .audit-bin).Path
-      - run: pnpm test
-      - name: LibreOffice
-        if: always()
-        shell: pwsh
-        run: |
-          choco install libreoffice-fresh -y --no-progress | Select-Object -Last 3
-          node .audit-tmp/office.mjs
   win-app:
     runs-on: windows-latest
     timeout-minutes: 35
