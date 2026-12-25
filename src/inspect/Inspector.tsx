@@ -24,6 +24,8 @@ interface InspectorProps {
   conv: Converter;
   /** Still in the list, so its settings can be changed and tried at once. */
   live: boolean;
+  /** Opened over the wing, and as dark as that. */
+  near?: boolean;
   onClose: () => void;
   onGoConvert: () => void;
 }
@@ -59,7 +61,7 @@ const IRIS: Variants = {
   open: (iris: Iris) => ({ clipPath: iris.open, transition: { duration: 0.48, ease: [0.3, 0.7, 0.2, 1] } }),
 };
 
-export function Inspector({ item, conv, live, onClose, onGoConvert }: InspectorProps) {
+export function Inspector({ item, conv, live, near, onClose, onGoConvert }: InspectorProps) {
   const done = item?.result ? (item as Done) : null;
   useEscape(done !== null, onClose);
   const box = useRef<HTMLDivElement>(null);
@@ -95,7 +97,7 @@ export function Inspector({ item, conv, live, onClose, onGoConvert }: InspectorP
           exit="folded"
           onAnimationComplete={(name) => stage.cover(name === 'open')}
           style={{ top: TOP }}
-          className="fixed inset-x-0 bottom-0 z-30 flex gap-3 bg-ground px-3 pb-3 outline-none"
+          className={`fixed inset-x-0 bottom-0 z-30 flex gap-3 px-3 pb-3 outline-none ${near ? 'near dark bg-[#06070d]' : 'bg-ground'}`}
         >
           <Viewer key={done.id} item={done} />
           <Side item={done} conv={conv} live={live} onClose={onClose} onGoConvert={onGoConvert} />

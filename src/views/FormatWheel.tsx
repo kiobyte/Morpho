@@ -28,7 +28,7 @@ const PITCH = 46;
 /** The chosen name stands here, as a share of the height. */
 const MIDDLE = 0.45;
 /** At this height everything has its full size. */
-const FULL = 300;
+const FULL = 330;
 /** How far a thrown wheel runs on: it loses this share of its speed each millisecond. */
 const GLIDE = 0.9955;
 /** How far the hand moves for one name. */

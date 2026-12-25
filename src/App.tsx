@@ -276,6 +276,8 @@ export function App() {
     }
   };
 
+  const near = page === 'convert' && Boolean(conv.capabilities);
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="relative isolate flex h-screen w-screen flex-col overflow-hidden">
@@ -285,7 +287,7 @@ export function App() {
           pages={pages}
           counts={{ convert: conv.items.length, watch: watching, pipeline: 0 }}
           dark={dark}
-          near={page === 'convert' && Boolean(conv.capabilities)}
+          near={near}
           onGo={setPage}
           onSearch={() => setSearching(true)}
           onToggleTheme={toggleTheme}
@@ -304,6 +306,7 @@ export function App() {
         item={openItem}
         conv={conv}
         live={Boolean(inspected && 'id' in inspected)}
+        near={near}
         onClose={() => setInspected(null)}
         onGoConvert={goConvert}
       />

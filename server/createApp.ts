@@ -816,7 +816,7 @@ export async function startMorphoServer(options: {
     const upload = manager.uploads.get(req.params.uploadId);
     const { targets, options } = (req.body ?? {}) as { targets?: unknown; options?: ConversionOptions };
     if (!upload || !existsSync(upload.filePath) || !Array.isArray(targets)) {
-      res.status(404).json({ error: '文件不存在或已过期' });
+      res.status(404).json({ error: '文件已过期或不存在' });
       return;
     }
     const wanted = targets.filter((t): t is string => typeof t === 'string').slice(0, 4);
