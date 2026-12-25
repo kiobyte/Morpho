@@ -1,0 +1,31 @@
+name: zz audit tmp
+on:
+  push:
+    branches: ['claude/eloquent-feynman-ii3hcj']
+permissions:
+  contents: read
+concurrency:
+  group: zz-audit
+  cancel-in-progress: true
+jobs:
+  wheel:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 12 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory .audit-pw | Out-Null
+          Set-Content .audit-pw/package.json '{"private":true}'
+          cd .audit-pw; npm install --ignore-scripts playwright@1.56.1
+      - timeout-minutes: 6
+        run: node .audit-tmp/wheel.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: shots, path: 'audit-*.png', if-no-files-found: ignore }
