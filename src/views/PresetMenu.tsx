@@ -87,7 +87,7 @@ export function PresetMenu({
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1 font-medium">
                   <span className="truncate">{preset.name}</span>
-                  {preset.pinToQuickOverlay && <Lightning size={13} weight="fill" className="shrink-0 text-blue-ink" aria-label={tr('在快转盘上', 'On the quick wheel')} />}
+                  {preset.pinToQuickOverlay && <Lightning size={13} weight="fill" className="shrink-0 text-hue-ink" aria-label={tr('在快转盘上', 'On the quick wheel')} />}
                 </span>
                 <span className="block truncate text-[13px] text-soft">{summarizePresetOptions(preset, getLang())}</span>
               </span>

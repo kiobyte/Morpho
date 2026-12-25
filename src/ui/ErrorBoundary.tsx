@@ -17,7 +17,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: s
     const { error } = this.state;
     if (!error) return this.props.children;
     return (
-      <section role="alert" className="mx-3 mb-3 grid h-[calc(100%-12px)] place-items-center rounded-[28px] bg-sheet p-8">
+      <section role="alert" className="panel relative z-10 mx-3 grid h-[calc(100%-12px)] place-items-center p-8">
         <div className="max-w-[60ch]">
           <h1 className="title">{tr('这一页出错了', 'This page ran into a problem')}</h1>
           <p className="mt-2 text-soft">{tr('文件和已经完成的转换都还在。可以重试，或者换到别的页面。', 'Your files and finished conversions are safe. Try again, or go to another page.')}</p>

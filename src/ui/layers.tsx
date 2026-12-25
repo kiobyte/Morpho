@@ -4,8 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { X } from '@phosphor-icons/react';
 import { tr } from '../i18n/lang';
 import { IconButton, isComposing } from './controls';
-
-const EASE = [0.23, 1, 0.32, 1] as const;
+import { SETTLE } from './motion';
 
 const focusable = 'button:not(:disabled), input:not(:disabled), select, textarea, a[href], [tabindex]:not([tabindex="-1"])';
 
@@ -66,7 +65,7 @@ export function Popover({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const [at, setAt] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
+  const [at, setAt] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number; transformOrigin: string } | null>(null);
   const box = useRef<HTMLDivElement>(null);
   useEscape(shown, onClose);
 
@@ -77,10 +76,12 @@ export function Popover({
       if (!rect) return;
       const wanted = align === 'end' ? rect.right - width : align === 'center' ? (rect.left + rect.right - width) / 2 : rect.left;
       const left = Math.max(10, Math.min(window.innerWidth - width - 10, wanted));
+      // Grows out of the middle of its button
+      const middle = `${rect.left + rect.width / 2 - left}px`;
       setAt(
         side === 'above'
-          ? { left, bottom: window.innerHeight - rect.top + 8, maxHeight: rect.top - 24 }
-          : { left, top: rect.bottom + 8, maxHeight: window.innerHeight - rect.bottom - 24 }
+          ? { left, bottom: window.innerHeight - rect.top + 8, maxHeight: rect.top - 24, transformOrigin: `${middle} calc(100% + 8px)` }
+          : { left, top: rect.bottom + 8, maxHeight: window.innerHeight - rect.bottom - 24, transformOrigin: `${middle} -8px` }
       );
     };
     place();
@@ -105,11 +106,11 @@ export function Popover({
             ref={box}
             role="dialog"
             aria-label={label}
-            initial={{ opacity: 0, scale: 0.95 }}
+            initial={{ opacity: 0, scale: 0.88 }}
             animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.1 } }}
-            transition={{ duration: 0.17, ease: EASE }}
-            style={{ ...at, width, transformOrigin: `${align === 'end' ? 'right' : align === 'center' ? 'center' : 'left'} ${side === 'above' ? 'bottom' : 'top'}` }}
+            exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.12 } }}
+            transition={{ ...SETTLE, visualDuration: 0.22, opacity: { duration: 0.12 } }}
+            style={{ ...at, width }}
             className="float no-drag fixed z-50 overflow-y-auto p-2"
           >
             {children}
@@ -149,7 +150,7 @@ export function Dialog({
     <AnimatePresence>
       {shown && (
         <motion.div
-          className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[rgb(12_14_34/0.45)] p-6"
+          className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[var(--veil)] p-6"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: { duration: 0.12 } }}
@@ -161,16 +162,16 @@ export function Dialog({
             role="dialog"
             aria-modal="true"
             aria-label={title}
-            initial={{ scale: 0.96, y: 10 }}
+            initial={{ scale: 0.94, y: 22 }}
             animate={{ scale: 1, y: 0 }}
-            exit={{ scale: 0.98 }}
-            transition={{ duration: 0.22, ease: EASE }}
+            exit={{ scale: 0.97, y: 8, transition: { duration: 0.12 } }}
+            transition={SETTLE}
             style={{ width: `min(${width}px, 100%)` }}
-            className="float rounded-[22px] p-6"
+            className="float rounded-[28px] p-7"
             onKeyDown={keepFocusInside}
           >
             <div className="mb-4 flex items-start justify-between gap-4">
-              <h2 className="text-[20px] font-bold leading-snug">{title}</h2>
+              <h2 className="text-[21px] font-extrabold leading-snug tracking-[-0.01em]">{title}</h2>
               <IconButton label={tr('关闭', 'Close')} onClick={onClose} className="-mr-1.5 -mt-1">
                 <X size={17} />
               </IconButton>

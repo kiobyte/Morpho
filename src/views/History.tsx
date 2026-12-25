@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowClockwise, ArrowsHorizontal, DownloadSimple, FolderOpen, MagnifyingGlass, Package, Trash, X } from '@phosphor-icons/react';
 import type { Converter, HistoryRecord } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
+import { StageSlot } from '../form/Stage';
 import { labelOf } from '../form/formats';
 import { getLang, plural, tr } from '../i18n/lang';
-import { IconButton } from '../ui/controls';
+import { CheckMark, IconButton } from '../ui/controls';
 import { Confirm } from '../ui/layers';
+import { Swap } from '../ui/motion';
 import { describeChange, formatBytes, formatRelativeTime } from '../utils/formatUtils';
 import { pictureOf } from './FileList';
 import { parentFolder } from './Saving';
@@ -69,11 +71,12 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
 
   if (history.length === 0) {
     return (
-      <section className="mx-3 mb-3 grid h-[calc(100%-12px)] place-items-center rounded-[28px] bg-sheet">
-        <div className="text-center">
-          <h1 className="title">{tr('还没有转换过文件', 'Nothing converted yet')}</h1>
-          <p className="mt-2 text-soft">{tr('转换完的结果会按日期排在这里，随时能找回。', 'Results are kept here by date, so you can find them again.')}</p>
-          <button type="button" className="btn btn-main mt-6 h-11 rounded-full px-6" onClick={onGoConvert}>
+      <section className="flex h-full flex-col items-center justify-center pb-[8vh]">
+        <StageSlot id="start" className="h-[46%] w-full" />
+        <div className="rise relative z-10 text-center" style={{ '--d': 2 } as React.CSSProperties}>
+          <h1 className="text-[clamp(32px,4vw,52px)] font-black leading-tight tracking-[-0.03em]">{tr('还没有转换过文件', 'Nothing converted yet')}</h1>
+          <p className="mt-3 text-[16px] text-soft">{tr('转换完的结果会按日期排在这里，随时能找回。', 'Results are kept here by date, so you can find them again.')}</p>
+          <button type="button" className="btn btn-main mt-7 h-[52px] rounded-full px-8 text-[16px]" onClick={onGoConvert}>
             {tr('去转换文件', 'Convert a file')}
           </button>
         </div>
@@ -82,8 +85,8 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
   }
 
   return (
-    <section className="mx-3 mb-3 flex h-[calc(100%-12px)] flex-col overflow-hidden rounded-[28px] bg-sheet">
-      <header className="flex shrink-0 items-center gap-3 px-8 pb-3 pt-6">
+    <section className="panel rise from-below relative z-10 mx-auto flex h-[calc(100%-12px)] w-[calc(100%-24px)] max-w-[1120px] flex-col overflow-hidden">
+      <header className="flex shrink-0 items-center gap-3 px-8 pb-2 pt-6">
         <h1 className="title mr-auto">{tr('记录', 'History')}</h1>
         {picked.size > 0 ? (
           <>
@@ -167,12 +170,10 @@ function Row({
   const change = describeChange(result.sourceSize, result.outputSize);
   const picture = state === 'ready' ? pictureOf(result.outputFormat, result.outputCategory, result.previewUrl) : null;
   return (
-    <li className="group flex items-center gap-4 rounded-2xl px-3 py-2 hover:bg-well">
+    <li className="group flex items-center gap-4 rounded-[14px] px-3 py-2 transition-colors duration-150 hover:bg-well">
       <button type="button" role="checkbox" aria-checked={picked} aria-label={tr(`选择 ${result.outputName}`, `Select ${result.outputName}`)} disabled={state !== 'ready'} onClick={onPick} className="disabled:opacity-30">
         <span className="tick">
-          <svg width="11" height="9" viewBox="0 0 11 9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="m1 4.5 3 3L10 1" />
-          </svg>
+          <CheckMark />
         </span>
       </button>
       <FormIcon format={result.outputFormat} category={result.outputCategory} size={42} picture={picture} muted={state === 'gone'} />

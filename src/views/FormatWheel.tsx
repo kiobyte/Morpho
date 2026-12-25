@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { FormatDefinition } from '../../shared/types';
 import { isComposing } from '../ui/controls';
 import { tr } from '../i18n/lang';
+import { calm } from '../form/stage';
 import { soundEngine } from '../utils/soundEngine';
 
 interface FormatWheelProps {
@@ -17,8 +18,10 @@ const SIZE = 46;
 const PITCH = 104;
 /** How wide the name in the middle is meant to be. */
 const FULL = 236;
-
-const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+/** In a wide page everything is larger by this. */
+const largerIn = (width: number) => Math.min(1.34, Math.max(1, width / 460));
+/** How far a thrown wheel runs on: it loses this share of its speed each millisecond. */
+const GLIDE = 0.9955;
 
 /** Widths of a name at the narrow and the wide end of the typeface. */
 const measured = new Map<string, [number, number]>();
@@ -55,12 +58,13 @@ export function FormatWheel({ formats, value, disabled, onChange, onTurn }: Form
     const { position } = state.current;
     const { formats } = latest.current;
     const width = box.current?.clientWidth ?? 600;
+    const k = largerIn(width);
     formats.forEach((format, i) => {
       const el = names.current[i];
       if (!el) return;
       const d = i - position;
       const far = Math.abs(d);
-      if (far * PITCH > width / 2 + PITCH) {
+      if (far * PITCH * k > width / 2 + PITCH) {
         el.style.visibility = 'hidden';
         return;
       }
@@ -73,10 +77,11 @@ export function FormatWheel({ formats, value, disabled, onChange, onTurn }: Form
       label.style.fontStretch = `${75 + (stretch - 75) * near}%`;
       label.style.fontWeight = String(Math.round(600 + 200 * near));
       el.style.visibility = 'visible';
-      el.style.transform = `translate(-50%, 0) translateX(${d * PITCH + push}px) scale(${scale})`;
-      el.style.opacity = String(Math.max(0.12, far < 1 ? 1 - far * 0.3 : 0.86 - far * 0.13));
+      el.style.transform = `translate(-50%, 0) translateX(${(d * PITCH + push) * k}px) scale(${scale * k})`;
+      el.style.opacity = String(Math.max(0.12, far < 1 ? 1 - far * 0.42 : 0.7 - far * 0.12));
     });
-    box.current?.style.setProperty('--turn', `${-position * PITCH}px`);
+    box.current?.style.setProperty('--turn', `${-position * PITCH * k}px`);
+    box.current?.style.setProperty('--pitch', `${(PITCH * k) / 8}px`);
   }, []);
 
   const run = useCallback(() => {
@@ -172,7 +177,7 @@ export function FormatWheel({ formats, value, disabled, onChange, onTurn }: Form
   }, [disabled, go]);
 
   const typed = useRef({ text: '', at: 0 });
-  const drag = useRef<{ x: number; position: number; moved: boolean; trail: Array<[number, number]> } | null>(null);
+  const drag = useRef<{ pitch: number; x: number; position: number; moved: boolean; trail: Array<[number, number]> } | null>(null);
   const current = formats.find((f) => f.id === value);
 
   return (
@@ -183,10 +188,13 @@ export function FormatWheel({ formats, value, disabled, onChange, onTurn }: Form
       aria-label={tr('转换成', 'Convert to')}
       aria-activedescendant={current && `wheel-${current.id}`}
       aria-disabled={disabled}
-      className={`relative h-[88px] w-full touch-none overflow-hidden rounded-2xl ${disabled ? 'pointer-events-none' : 'cursor-grab active:cursor-grabbing'}`}
+      className={`@container relative h-[100px] w-full touch-none overflow-hidden rounded-2xl [mask-image:linear-gradient(to_right,transparent,#000_16%,#000_84%,transparent)] ${disabled ? 'pointer-events-none' : 'cursor-grab active:cursor-grabbing'}`}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
-        drag.current = { x: e.clientX, position: state.current.position, moved: false, trail: [[e.clientX, e.timeStamp]] };
+        // Catches the wheel while it is still running
+        const s = state.current;
+        if (Math.abs(s.speed) > 0.6) s.goal = s.position;
+        drag.current = { pitch: PITCH * largerIn(e.currentTarget.clientWidth), x: e.clientX, position: s.position, moved: false, trail: [[e.clientX, e.timeStamp]] };
       }}
       onPointerMove={(e) => {
         const d = drag.current;
@@ -198,10 +206,11 @@ export function FormatWheel({ formats, value, disabled, onChange, onTurn }: Form
           state.current.held = true;
         }
         const last = formats.length - 1;
-        let position = d.position - (e.clientX - d.x) / PITCH;
-        // Gives way a little beyond the ends
-        if (position < 0) position *= 0.3;
-        if (position > last) position = last + (position - last) * 0.3;
+        let position = d.position - (e.clientX - d.x) / d.pitch;
+        // Beyond the ends it gives way less and less
+        const soften = (over: number) => (over * 0.55 * 3) / (3 + 0.55 * over);
+        if (position < 0) position = -soften(-position);
+        if (position > last) position = last + soften(position - last);
         state.current.position = position;
         d.trail = [...d.trail.filter(([, t]) => e.timeStamp - t < 90), [e.clientX, e.timeStamp]];
         run();
@@ -209,12 +218,15 @@ export function FormatWheel({ formats, value, disabled, onChange, onTurn }: Form
       onPointerUp={(e) => {
         const d = drag.current;
         drag.current = null;
-        if (!d?.moved) return;
         const s = state.current;
+        if (!d?.moved) {
+          if (s.goal !== Math.round(s.goal)) go(Math.round(s.goal));
+          return;
+        }
         s.held = false;
         const [x, t] = d.trail[0];
-        s.speed = -(e.clientX - x) / PITCH / Math.max(0.016, (e.timeStamp - t) / 1000);
-        go(Math.round(s.position + s.speed * 0.16));
+        s.speed = -(e.clientX - x) / d.pitch / Math.max(0.016, (e.timeStamp - t) / 1000);
+        go(Math.round(s.position + (s.speed / 1000) * (GLIDE / (1 - GLIDE))));
       }}
       onPointerCancel={() => {
         drag.current = null;
@@ -250,7 +262,7 @@ export function FormatWheel({ formats, value, disabled, onChange, onTurn }: Form
           aria-selected={format.id === value}
           tabIndex={-1}
           onClick={() => go(i)}
-          className="absolute left-1/2 top-3 whitespace-nowrap leading-none will-change-transform"
+          className="absolute left-1/2 top-[18px] whitespace-nowrap leading-none will-change-transform"
           style={{ transformOrigin: '50% 60%' }}
         >
           <span className="name block" style={{ fontSize: SIZE }}>
@@ -263,12 +275,12 @@ export function FormatWheel({ formats, value, disabled, onChange, onTurn }: Form
         className="absolute inset-x-0 bottom-1 h-[9px] opacity-45"
         style={{
           backgroundImage: 'linear-gradient(to right, var(--edge) 1.5px, transparent 1.5px)',
-          backgroundSize: `${PITCH / 8}px 100%`,
+          backgroundSize: 'var(--pitch) 100%',
           backgroundPositionX: 'calc(50% + var(--turn))',
           maskImage: 'linear-gradient(to right, transparent, #000 30%, #000 70%, transparent)',
         }}
       />
-      <span aria-hidden="true" className="absolute bottom-0 left-1/2 h-[16px] w-[3px] -translate-x-1/2 rounded-full bg-blue" />
+      <span aria-hidden="true" className="absolute bottom-0 left-1/2 h-[18px] w-[3px] -translate-x-1/2 rounded-full bg-hue transition-colors duration-300" />
     </div>
   );
 }

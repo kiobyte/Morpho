@@ -7,13 +7,14 @@ import type { Converter } from '../hooks/useConverter';
 import type { PresetStore } from '../hooks/usePresets';
 import type { ThemeMode } from '../hooks/useTheme';
 import { FormIcon } from '../form/FormIcon';
+import { StageSlot } from '../form/Stage';
 import { categoryOf } from '../form/formats';
 import { getLang, plural, said, tr, type Lang } from '../i18n/lang';
 import { Wheel } from '../overlay/Wheel';
-import { BrandMark } from '../ui/BrandMark';
 import { Choice, IconButton, Setting, SwitchLine, Toggle } from '../ui/controls';
 import { InstallTool } from '../ui/InstallTool';
 import { Confirm, useEscape } from '../ui/layers';
+import { SETTLE } from '../ui/motion';
 import { soundEngine } from '../utils/soundEngine';
 import { BackgroundSwitches } from './BackgroundSwitches';
 import { NamingChoice, SaveChoice } from './Saving';
@@ -47,9 +48,9 @@ export function Settings(props: SettingsProps) {
   ];
   const shown = parts.find(([id]) => id === part)!;
   return (
-    <div className="flex h-full pb-3 pr-3">
-      <nav aria-label={tr('设置', 'Settings')} className="w-[272px] shrink-0 pl-3">
-        <div className="flex h-14 items-center pl-2">
+    <div className="flex h-full gap-3 px-3 pb-3">
+      <nav aria-label={tr('设置', 'Settings')} className="panel rise from-left relative z-10 w-[264px] shrink-0 self-start p-2">
+        <div className="flex h-[50px] items-center pl-3">
           <h1 className="heading">{tr('设置', 'Settings')}</h1>
         </div>
         {parts.map(([id, label]) => (
@@ -61,19 +62,25 @@ export function Settings(props: SettingsProps) {
               soundEngine.playClick(560);
               setPart(id);
             }}
-            className={`relative block w-full rounded-l-2xl px-4 py-2.5 text-left font-medium -outline-offset-2 transition-colors ${id === part ? 'text-ink' : 'text-soft hover:text-ink'}`}
+            className={`relative block w-full rounded-[14px] px-3 py-2.5 text-left font-medium -outline-offset-2 transition-colors ${id === part ? 'text-ink' : 'text-soft hover:text-ink'}`}
           >
-            {id === part && <motion.span layoutId="settings-part" className="absolute inset-0 rounded-l-2xl bg-sheet" transition={{ type: 'spring', duration: 0.35, bounce: 0.12 }} />}
+            {id === part && <motion.span layoutId="settings-part" className="absolute inset-0 rounded-[14px] bg-well" transition={SETTLE} />}
             <span className="relative">{label}</span>
           </button>
         ))}
       </nav>
-      <section aria-label={shown[1]} className="min-w-0 flex-1 overflow-y-auto rounded-[28px] bg-sheet">
-        <div className="mx-auto max-w-[640px] px-8 pb-14 pt-9">
-          <h2 className="title mb-7">{shown[1]}</h2>
+      {part === 'about' ? (
+        <section aria-label={shown[1]} className="min-w-0 flex-1">
           {shown[2]}
-        </div>
-      </section>
+        </section>
+      ) : (
+        <section aria-label={shown[1]} className="panel rise from-below relative z-10 min-w-0 flex-1 overflow-y-auto" style={{ '--d': 1 } as React.CSSProperties}>
+          <div key={part} className="bloom mx-auto max-w-[640px] px-8 pb-14 pt-9">
+            <h2 className="title mb-7">{shown[1]}</h2>
+            {shown[2]}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -256,7 +263,7 @@ function Presets({ presets, quick }: SettingsProps) {
       </p>
       <ul className="-mx-2.5 mb-5">
         {list.map((p) => (
-          <li key={p.id} className="flex items-center gap-3 rounded-xl px-2.5 py-2 hover:bg-well">
+          <li key={p.id} className="flex items-center gap-3 rounded-[14px] px-2.5 py-2 transition-colors hover:bg-well">
             <FormIcon format={p.targetFormat} category={categoryOf(p.targetFormat)} size={36} />
             <div className="min-w-0 flex-1">
               <p className="truncate font-medium">{p.name}</p>
@@ -265,7 +272,7 @@ function Presets({ presets, quick }: SettingsProps) {
             <IconButton
               label={p.pinToQuickOverlay ? tr('从快转盘上拿掉', 'Take off the quick wheel') : tr('放到快转盘上', 'Put on the quick wheel')}
               aria-pressed={p.pinToQuickOverlay}
-              className={p.pinToQuickOverlay ? 'text-blue-ink' : ''}
+              className={p.pinToQuickOverlay ? 'text-hue-ink!' : ''}
               onClick={() => void presets.updatePreset(p.id, { pinToQuickOverlay: !p.pinToQuickOverlay }).catch((err: Error) => setMessage({ text: said(err.message), bad: true }))}
             >
               <Lightning size={18} weight={p.pinToQuickOverlay ? 'fill' : 'regular'} />
@@ -329,7 +336,7 @@ function Looks({ theme, onTheme, lang, onLang, sound, onSound }: SettingsProps) 
                 soundEngine.playClick(580);
                 onTheme(mode);
               }}
-              className={`rounded-[20px] border-[2.5px] p-1.5 text-left transition-colors ${theme === mode ? 'border-blue' : 'border-line hover:border-edge'}`}
+              className={`rounded-[20px] border-[2.5px] p-1.5 text-left transition-colors ${theme === mode ? 'border-hue' : 'border-line hover:border-edge'}`}
             >
               {/* The real colours of the other theme */}
               <span className={`${mode === 'dark' ? 'dark' : 'light'} flex h-28 items-end gap-2 rounded-[14px] bg-ground p-3 pb-0`}>
@@ -464,17 +471,13 @@ function About({ conv }: { conv: Converter }) {
   }, []);
   const caps = conv.capabilities!;
   return (
-    <div>
-      <div className="flex items-center gap-5">
-        <BrandMark size={88} />
-        <div>
-          <p className="name text-[34px] leading-tight" style={{ fontStretch: '125%', fontWeight: 800 }}>
-            Morpho
-          </p>
-          {version && <p className="copyable text-soft">{tr(`版本 ${version}`, `Version ${version}`)}</p>}
-        </div>
-      </div>
-      <div className="mt-7 max-w-[60ch] space-y-3">
+    <div className="flex h-full flex-col items-center pb-6 text-center">
+      <StageSlot id="start" className="min-h-0 w-full flex-1" />
+      <p className="name relative -z-10 -mt-[3vh] text-[clamp(56px,8.6vw,132px)] leading-none" style={{ fontStretch: '125%', fontWeight: 900 }}>
+        Morpho
+      </p>
+      {version && <p className="copyable relative z-10 mt-3 text-soft">{tr(`版本 ${version}`, `Version ${version}`)}</p>}
+      <div className="rise relative z-10 mt-5 max-w-[60ch] space-y-3" style={{ '--d': 2 } as React.CSSProperties}>
         <p>
           {tr(
             `名字来自大蓝闪蝶。它的翅膀没有蓝色素，颜色来自鳞片的结构。同一份内容，换个结构就是另一种样子，这里有 ${caps.totalFormats} 种。`,

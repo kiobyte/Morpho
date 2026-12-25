@@ -246,7 +246,7 @@ export function CompareAudio({ before, after }: { before: Track; after: Track })
             role="radio"
             aria-checked={side === which}
             onClick={() => hear(which)}
-            className={`flex items-center gap-3 rounded-[20px] border-[1.5px] px-4 py-3 text-left transition-colors ${side === which ? 'border-blue bg-tint' : 'border-line hover:border-edge'}`}
+            className={`flex items-center gap-3 rounded-[14px] px-4 py-3 text-left transition-[background-color,box-shadow,scale] duration-200 ease-out active:scale-[0.985] ${side === which ? 'bg-tint shadow-[inset_0_0_0_2px_var(--hue)]' : 'bg-well hover:bg-[color-mix(in_srgb,var(--ink)_7%,var(--well))]'}`}
           >
             <FormIcon format={track.format} category={track.category} size={40} muted={side !== which} />
             <span className="min-w-0 flex-1">
@@ -287,7 +287,7 @@ export function CompareAudio({ before, after }: { before: Track; after: Track })
           </p>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-4">
+      <div className="flex shrink-0 items-center gap-4 px-2 pb-2">
         <button type="button" className="btn btn-main size-12 rounded-full p-0" aria-label={isPlaying ? tr('暂停', 'Pause') : tr('播放', 'Play')} disabled={state !== 'ready'} onClick={toggle}>
           {isPlaying ? <Pause size={18} weight="fill" /> : <Play size={18} weight="fill" />}
         </button>

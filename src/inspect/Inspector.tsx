@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, motion, type Variants } from 'motion/react';
 import { ArrowClockwise, Check, Copy, DownloadSimple, File, Folder, FolderOpen, Warning, X } from '@phosphor-icons/react';
 import { audioBitratesFor, fitAudioBitrate, fitSampleRate, hasChannelChoice } from '../../shared/mediaLimits';
 import type { ConversionOptions, ConversionResult, FileMetadata, UploadedFileItem } from '../../shared/types';
 import type { Converter } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
 import { labelOf } from '../form/formats';
+import { calm, stage } from '../form/stage';
 import { plural, said, tr } from '../i18n/lang';
 import { Choice, IconButton, Ruler, Setting, SwitchLine } from '../ui/controls';
 import { keepFocusInside, useEscape } from '../ui/layers';
+import { Digits, SETTLE, Swap } from '../ui/motion';
 import { describeChange, formatBytes, formatDuration, seconds } from '../utils/formatUtils';
 import { soundEngine } from '../utils/soundEngine';
 import { CodePanes } from './CodePanes';
@@ -35,6 +37,28 @@ const visible = (format: string, previewUrl: string) => (DRAWN.includes(format) 
 const SOUNDS = ['mp3', 'wav', 'flac', 'ogg', 'opus', 'aac', 'm4a'];
 const FILMS = ['mp4', 'webm', 'mov', 'mkv', 'm4v'];
 
+/** Below the title bar, which stays in reach. */
+const TOP = 60;
+
+interface Iris {
+  folded: string;
+  open: string;
+}
+
+/** A circle around the form. In shares of the window, so that it still covers everything after a change of size. */
+function irisAt(at: { x: number; y: number } | null): Iris {
+  const x = at ? at.x / window.innerWidth : 0.5;
+  const y = at ? (at.y - TOP) / (window.innerHeight - TOP) : 0.5;
+  const circle = (radius: number) => `circle(${radius.toFixed(1)}% at ${(x * 100).toFixed(1)}% ${(y * 100).toFixed(1)}%)`;
+  const open = circle(142 * Math.max(x, 1 - x, y, 1 - y));
+  return { folded: calm() ? open : circle(0), open };
+}
+
+const IRIS: Variants = {
+  folded: (iris: Iris) => ({ clipPath: iris.folded, transition: { duration: 0.28, ease: [0.4, 0, 0.5, 1] } }),
+  open: (iris: Iris) => ({ clipPath: iris.open, transition: { duration: 0.48, ease: [0.3, 0.7, 0.2, 1] } }),
+};
+
 export function Inspector({ item, conv, live, onClose, onGoConvert }: InspectorProps) {
   const done = item?.result ? (item as Done) : null;
   useEscape(done !== null, onClose);
@@ -44,8 +68,14 @@ export function Inspector({ item, conv, live, onClose, onGoConvert }: InspectorP
     if (!shown) return;
     const before = document.activeElement as HTMLElement | null;
     box.current?.focus({ preventScroll: true });
-    return () => before?.focus?.({ preventScroll: true });
+    return () => {
+      stage.cover(false);
+      before?.focus?.({ preventScroll: true });
+    };
   }, [shown]);
+  // It unfolds out of the form, and folds up into it again
+  const iris = useRef<Iris>(null);
+  iris.current = shown ? (iris.current ?? irisAt(stage.where())) : null;
 
   return createPortal(
     <AnimatePresence>
@@ -58,16 +88,17 @@ export function Inspector({ item, conv, live, onClose, onGoConvert }: InspectorP
           aria-label={done.result.outputName}
           tabIndex={-1}
           onKeyDown={keepFocusInside}
-          initial={{ opacity: 0, scale: 0.975 }}
-          animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: 0.985, transition: { duration: 0.12 } }}
-          transition={{ duration: 0.24, ease: [0.23, 1, 0.32, 1] }}
-          className="fixed inset-x-0 bottom-0 top-[52px] z-30 bg-ground px-3 pb-3 outline-none"
+          custom={iris.current}
+          variants={IRIS}
+          initial="folded"
+          animate="open"
+          exit="folded"
+          onAnimationComplete={(name) => stage.cover(name === 'open')}
+          style={{ top: TOP }}
+          className="fixed inset-x-0 bottom-0 z-30 flex gap-3 bg-ground px-3 pb-3 outline-none"
         >
-          <div className="flex h-full overflow-hidden rounded-[28px] bg-sheet">
-            <Stage key={done.id} item={done} />
-            <Side item={done} conv={conv} live={live} onClose={onClose} onGoConvert={onGoConvert} />
-          </div>
+          <Viewer key={done.id} item={done} />
+          <Side item={done} conv={conv} live={live} onClose={onClose} onGoConvert={onGoConvert} />
         </motion.div>
       )}
     </AnimatePresence>,
@@ -75,7 +106,7 @@ export function Inspector({ item, conv, live, onClose, onGoConvert }: InspectorP
   );
 }
 
-function Stage({ item }: { item: Done }) {
+function Viewer({ item }: { item: Done }) {
   const { result } = item;
   const [source, setSource] = useState(false);
   const from = labelOf(item.sourceFormat);
@@ -94,25 +125,25 @@ function Stage({ item }: { item: Done }) {
       />
     );
   } else if (FILMS.includes(result.outputFormat)) {
-    body = <video key={result.previewUrl} src={result.previewUrl} controls autoPlay loop className="size-full rounded-[20px] bg-black" />;
+    body = <video key={result.previewUrl} src={result.previewUrl} controls autoPlay loop className="size-full rounded-[14px] bg-black" />;
   } else if (drawn) {
     body = (
-      <div className="checker size-full overflow-hidden rounded-[20px]">
+      <div className="checker size-full overflow-hidden rounded-[14px]">
         <img src={visible(result.outputFormat, result.previewUrl)} alt={result.outputName} className="size-full object-contain" />
       </div>
     );
   } else if (result.outputFormat === 'pdf') {
     body = <Pages jobId={result.jobId} name={result.outputName} />;
   } else if (page && !source) {
-    body = <iframe title={result.outputName} src={result.previewUrl} sandbox="allow-same-origin" className="size-full rounded-[20px] border-0 bg-white" />;
+    body = <iframe title={result.outputName} src={result.previewUrl} sandbox="allow-same-origin" className="size-full rounded-[14px] border-0 bg-white" />;
   } else if (result.archiveEntries?.length) {
     body = (
-      <div className="size-full overflow-y-auto rounded-[20px] bg-well p-3">
+      <div className="size-full overflow-y-auto rounded-[14px] bg-well p-3">
         <h3 className="heading px-2 pb-1.5 pt-1">{tr(`里面有 ${result.archiveEntries.length} 项`, `${plural(result.archiveEntries.length, 'entry', 'entries')} inside`)}</h3>
         <ul>
           {result.archiveEntries.map((entry) => (
             <li key={entry.name} className="flex items-center gap-2.5 rounded-lg px-2 py-1">
-              {entry.isDir ? <Folder size={17} weight="fill" className="shrink-0 text-blue-ink" /> : <File size={17} className="shrink-0 text-soft" />}
+              {entry.isDir ? <Folder size={17} weight="fill" className="shrink-0 text-hue-ink" /> : <File size={17} className="shrink-0 text-soft" />}
               <span className="copyable min-w-0 flex-1 truncate" title={entry.name}>
                 {entry.name}
               </span>
@@ -136,7 +167,7 @@ function Stage({ item }: { item: Done }) {
   }
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col p-4">
+    <div className="panel flex min-w-0 flex-1 flex-col rounded-[24px] p-2.5">
       {page && result.textPreview && (
         <div className="shrink-0 pb-3">
           <Choice
@@ -182,10 +213,10 @@ function Side({ item, conv, live, onClose, onGoConvert }: { item: Done; conv: Co
   const across = (size: number) => Math.max(14, Math.sqrt(size / largest) * 92);
 
   return (
-    <aside className="flex w-[312px] shrink-0 flex-col border-l border-line" aria-label={tr('关于这个结果', 'About this result')}>
-      <div className="flex shrink-0 items-start gap-2 pl-6 pr-4 pt-5">
+    <aside className="panel rise from-right flex max-h-full w-[304px] shrink-0 flex-col self-start" style={{ '--d': 2 } as React.CSSProperties} aria-label={tr('关于这个结果', 'About this result')}>
+      <div className="flex shrink-0 items-start gap-2 pl-5 pr-3 pt-4">
         <div className="min-w-0 flex-1">
-          <h2 className="copyable text-[17px] font-bold leading-snug [overflow-wrap:anywhere]">{result.outputName}</h2>
+          <h2 className="copyable pt-1 text-[17px] font-bold leading-snug [overflow-wrap:anywhere]">{result.outputName}</h2>
           <p className="mt-0.5 text-[13px] text-soft">
             {tr(
               `${labelOf(item.sourceFormat)} 变成 ${labelOf(result.outputFormat)}，用时 ${seconds(result.durationMs)}`,
@@ -197,21 +228,27 @@ function Side({ item, conv, live, onClose, onGoConvert }: { item: Done; conv: Co
           <X size={18} />
         </IconButton>
       </div>
-      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-6 pb-6 pt-5">
+      <div className="edge-fade min-h-0 flex-1 space-y-6 overflow-y-auto px-5 pb-6 pt-4">
         <div>
           <div className="grid grid-cols-2 items-end text-center">
             {([[item.sourceFormat, item.category, result.sourceSize], [result.outputFormat, result.outputCategory, result.outputSize]] as const).map(([format, category, size], i) => (
               <div key={i}>
                 <div className="grid h-24 place-items-center">
-                  <motion.span className="grid" animate={{ width: across(size), height: across(size) }} transition={{ type: 'spring', duration: 0.5, bounce: 0.2 }}>
+                  <motion.span className="grid" animate={{ width: across(size), height: across(size) }} transition={{ ...SETTLE, visualDuration: 0.5 }}>
                     <FormIcon format={format} category={category} size={24} className="size-full" />
                   </motion.span>
                 </div>
-                <p className="name mt-1 text-[17px]">{formatBytes(size)}</p>
+                <p className="mt-1 flex justify-center">
+                  <Digits value={formatBytes(size)} className="name text-[17px]" />
+                </p>
               </div>
             ))}
           </div>
-          {change.text && <p className={`mt-1 text-center font-medium ${change.smaller ? 'text-good' : 'text-soft'}`}>{change.text}</p>}
+          {change.text && (
+            <p className={`mt-1 text-center font-semibold ${change.smaller ? 'text-good' : 'text-soft'}`}>
+              <Swap id={change.text}>{change.text}</Swap>
+            </p>
+          )}
         </div>
 
         {result.warnings?.map((w) => (
@@ -260,8 +297,8 @@ function Side({ item, conv, live, onClose, onGoConvert }: { item: Done; conv: Co
           {result.commandSummary && <CopyButton text={result.commandSummary} label={tr('复制处理命令', 'Copy the command')} title={`${result.engineUsed}\n${result.commandSummary}`} />}
         </div>
       </div>
-      <div className="flex shrink-0 flex-col gap-2 border-t border-line p-4">
-        <button type="button" className="btn btn-main h-11 rounded-full" onClick={() => void conv.saveOrDownloadResult(result)}>
+      <div className="flex shrink-0 flex-col gap-1.5 border-t border-line p-3">
+        <button type="button" className="btn btn-main h-12 rounded-full text-[15px]" onClick={() => void conv.saveOrDownloadResult(result)}>
           <DownloadSimple size={17} />
           {window.morphoDesktop ? tr('另存一份', 'Save a copy') : tr('下载', 'Download')}
         </button>
@@ -305,8 +342,10 @@ function CopyButton({ text, label, title }: { text: string; label: string; title
         })
       }
     >
-      {copied ? <Check size={15} weight="bold" className="text-good" /> : <Copy size={15} />}
-      {copied ? tr('复制好了', 'Copied') : label}
+      <Swap id={String(copied)} className="gap-[7px]">
+        {copied ? <Check size={15} weight="bold" className="text-good" /> : <Copy size={15} />}
+        {copied ? tr('复制好了', 'Copied') : label}
+      </Swap>
     </button>
   );
 }

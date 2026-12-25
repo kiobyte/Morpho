@@ -1,5 +1,4 @@
-import { useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
-import { Check } from '@phosphor-icons/react';
+import { useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
 import { soundEngine } from '../utils/soundEngine';
 
 /** Pressing Enter to pick a word from an input method is not a command to the program. */
@@ -98,9 +97,29 @@ export function Choice<T extends string | number | undefined>({
   onChange: (value: T) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const lid = useRef<HTMLSpanElement>(null);
   const at = options.findIndex((o) => o.value === value);
+  const words = options.map((o) => o.label).join('|');
+
+  // The lid lies where the chosen one is, wherever the line happens to break
+  useLayoutEffect(() => {
+    const place = () => {
+      const chosen = box.current?.querySelector<HTMLElement>('[aria-checked="true"]');
+      const { style } = lid.current!;
+      style.opacity = chosen ? '1' : '0';
+      if (!chosen) return;
+      style.transform = `translate(${chosen.offsetLeft}px, ${chosen.offsetTop}px)`;
+      style.width = `${chosen.offsetWidth}px`;
+      style.height = `${chosen.offsetHeight}px`;
+    };
+    place();
+    const observer = new ResizeObserver(place);
+    observer.observe(box.current!);
+    return () => observer.disconnect();
+  }, [at, words]);
+
   const pick = (i: number) => {
-    soundEngine.playClick(560 + i * 24);
+    if (i !== at) soundEngine.playClick(560 + i * 24);
     onChange(options[i].value);
   };
   return (
@@ -108,7 +127,7 @@ export function Choice<T extends string | number | undefined>({
       ref={box}
       role="radiogroup"
       aria-label={label}
-      className="flex flex-wrap gap-1.5"
+      className="choice"
       onKeyDown={(e) => {
         const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
         if (!step) return;
@@ -116,9 +135,10 @@ export function Choice<T extends string | number | undefined>({
         e.stopPropagation();
         const next = (Math.max(0, at) + step + options.length) % options.length;
         pick(next);
-        (box.current?.children[next] as HTMLElement | undefined)?.focus();
+        box.current?.querySelectorAll<HTMLElement>('[role="radio"]')[next]?.focus();
       }}
     >
+      <span ref={lid} aria-hidden="true" className="lid" />
       {options.map((o, i) => (
         <button
           key={String(o.value)}
@@ -128,7 +148,6 @@ export function Choice<T extends string | number | undefined>({
           tabIndex={i === Math.max(0, at) ? 0 : -1}
           title={o.title}
           disabled={disabled}
-          className="chip"
           onClick={() => pick(i)}
         >
           {o.label}
@@ -169,6 +188,13 @@ export function Toggle({
   );
 }
 
+/** Drawn with one stroke when it is set. */
+export const CheckMark = () => (
+  <svg width="11" height="9" viewBox="0 0 11 9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="m1 4.5 3 3L10 1" />
+  </svg>
+);
+
 export function Tick({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
   return (
     <button
@@ -182,7 +208,7 @@ export function Tick({ label, checked, onChange }: { label: string; checked: boo
       }}
     >
       <span className="tick">
-        <Check size={13} weight="bold" />
+        <CheckMark />
       </span>
       {label}
     </button>
@@ -234,8 +260,9 @@ export function Ruler({
   const now = useRef(value);
   now.current = value;
   const [draft, setDraft] = useState<string | null>(null);
+  const [held, setHeld] = useState(false);
   const share = (v: number) => (v - min) / (max - min);
-  const lines = Math.min(60, max - min);
+  const lines = Math.min(44, max - min);
 
   const set = (v: number) => {
     const next = Math.min(max, Math.max(min, Math.round(v)));
@@ -277,7 +304,7 @@ export function Ruler({
             onBlur={finish}
             onKeyDown={(e) => e.key === 'Enter' && !isComposing(e) && finish()}
             style={{ width: `${Math.max(2, (draft ?? String(value)).length) + 0.6}ch` }}
-            className="name rounded-md bg-transparent text-right text-[19px] hover:bg-well"
+            className="name rounded-lg bg-transparent text-right text-[20px] transition-colors hover:bg-well"
           />
           {unit && <span className="text-[13px] text-soft">{unit}</span>}
         </span>
@@ -296,10 +323,12 @@ export function Ruler({
         onPointerDown={(e) => {
           if (disabled || e.button !== 0) return;
           e.currentTarget.setPointerCapture(e.pointerId);
+          setHeld(true);
           follow(e.clientX);
         }}
         onPointerMove={(e) => e.currentTarget.hasPointerCapture(e.pointerId) && follow(e.clientX)}
         onPointerUp={() => !disabled && onRelease?.(now.current)}
+        onLostPointerCapture={() => setHeld(false)}
         onKeyDown={(e) => {
           const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 10, PageDown: -10 }[e.key];
           const jump = e.key === 'Home' ? min : e.key === 'End' ? max : undefined;
@@ -310,30 +339,29 @@ export function Ruler({
         }}
         onKeyUp={(e) => e.key.startsWith('Arrow') && onRelease?.(now.current)}
       >
-        <svg width="100%" height="34" className="absolute inset-0 overflow-visible" aria-hidden="true">
-          {Array.from({ length: lines + 1 }, (_, i) => {
-            const past = i / lines <= share(value) + 0.0001;
-            return (
-              <line
-                key={i}
-                x1={`${(i / lines) * 100}%`}
-                x2={`${(i / lines) * 100}%`}
-                y1={i % 10 === 0 ? 9 : 13}
-                y2={i % 10 === 0 ? 25 : 21}
-                stroke={past ? 'var(--blue-ink)' : 'var(--edge)'}
-                strokeOpacity={past ? 1 : 0.55}
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
-            );
-          })}
-          {marks.map((m) => (
-            <circle key={m} cx={`${share(m) * 100}%`} cy="31" r="1.6" fill="var(--edge)" />
-          ))}
-        </svg>
+        {/* The lines stand up around the value like grass around a hand */}
+        {Array.from({ length: lines + 1 }, (_, i) => {
+          const at = i / lines;
+          const past = at <= share(value) + 0.0001;
+          const near = Math.exp(-(((at - share(value)) / (held ? 0.075 : 0.045)) ** 2));
+          const base = marks.some((m) => Math.abs(share(m) - at) < 0.5 / lines) ? 0.56 : 0.34;
+          return (
+            <i
+              key={i}
+              aria-hidden="true"
+              style={{
+                left: `${at * 100}%`,
+                transform: `scaleY(${base + (0.94 - base) * near * (held ? 1 : 0.72)})`,
+                background: past ? 'var(--hue)' : undefined,
+                opacity: past ? 0.35 + 0.65 * Math.max(near, at) : 0.42,
+              }}
+            />
+          );
+        })}
         <span
-          className="absolute top-1 h-[26px] w-[7px] -translate-x-1/2 rounded-full bg-blue ring-3 ring-sheet"
-          style={{ left: `${share(value) * 100}%` }}
+          aria-hidden="true"
+          className="absolute top-1/2 h-[30px] w-[8px] rounded-full bg-hue ring-3 ring-sheet transition-[scale,background-color] duration-200"
+          style={{ left: `${share(value) * 100}%`, translate: '-50% -50%', scale: held ? '1.15 1.1' : '1' }}
         />
       </div>
     </div>

@@ -3,9 +3,12 @@ import { MagnifyingGlass } from '@phosphor-icons/react';
 import type { FormatDefinition } from '../../shared/types';
 import type { Converter } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
-import { FormStage } from '../form/FormStage';
+import { StageSlot } from '../form/Stage';
 import { formatOf } from '../form/formats';
 import { CATEGORIES, categoryName, tr } from '../i18n/lang';
+import { useAccent } from '../ui/accent';
+import { Digits, Swap } from '../ui/motion';
+import { useLens } from '../ui/useLens';
 import type { Picked } from '../utils/readFiles';
 import { soundEngine } from '../utils/soundEngine';
 
@@ -29,6 +32,10 @@ export function Formats({ conv, reaching, dropRef, onBrowse, onGoConvert }: Form
   const reachable = useMemo(() => new Set(from ? caps.conversionMap[from] : []), [caps, from]);
   const source = from ? formatOf(from)! : null;
   const target = to ? formatOf(to)! : null;
+
+  useAccent(target?.category ?? source?.category);
+  const wall = useRef<HTMLDivElement>(null);
+  useLens(wall, query);
 
   const latest = useRef({ to, conv, onGoConvert });
   latest.current = { to, conv, onGoConvert };
@@ -58,28 +65,30 @@ export function Formats({ conv, reaching, dropRef, onBrowse, onGoConvert }: Form
   const q = query.trim().toLowerCase();
   const matches = (f: FormatDefinition) => !q || [f.id, f.label, f.ext, f.descriptionZh, f.descriptionEn, ...(f.aliases ?? [])].some((t) => t.toLowerCase().includes(q));
 
+  const asking = choosing === 'from' || !source;
+  const question = asking ? tr('你手上的是什么？', 'What do you have?') : tr(`${source.label} 能变成这些`, `What ${source.label} can become`);
   return (
-    <section className="mx-3 mb-3 flex h-[calc(100%-12px)] overflow-hidden rounded-[28px] bg-sheet">
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex shrink-0 items-center gap-4 px-8 pb-3 pt-6">
-          <div className="mr-auto">
-            <h1 className="title">{choosing === 'from' || !source ? tr('你手上的是什么？', 'What do you have?') : tr(`${source.label} 能变成这些`, `What ${source.label} can become`)}</h1>
-          </div>
-          <label className="relative block w-52">
+    <div className="flex h-full px-3 pb-3">
+      <section className="panel rise from-left relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="flex shrink-0 items-center gap-4 px-7 pb-2 pt-6">
+          <h1 className="title mr-auto">
+            <Swap id={question}>{question}</Swap>
+          </h1>
+          <label className="relative block w-52 shrink-0">
             <MagnifyingGlass size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-soft" />
             <input className="field pl-9" aria-label={tr('找格式', 'Find a format')} value={query} placeholder={tr('找格式', 'Find a format')} onChange={(e) => setQuery(e.target.value)} />
           </label>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-8">
+        <div ref={wall} className="edge-fade min-h-0 flex-1 overflow-y-auto px-5 pb-8">
           {CATEGORIES.map((category) => {
             const formats = caps.formats.filter((f) => f.category === category && matches(f));
             if (formats.length === 0) return null;
             return (
               <div key={category} className="pt-4">
                 <h2 className="heading px-2 pb-1">{categoryName(category)}</h2>
-                <div className="grid grid-cols-[repeat(auto-fill,minmax(82px,1fr))]">
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(80px,1fr))]">
                   {formats.map((f) => {
-                    const lit = choosing === 'from' || !source ? f.canInput : reachable.has(f.id) || f.id === from;
+                    const lit = asking ? f.canInput : reachable.has(f.id) || f.id === from;
                     const chosen = f.id === from ? 'from' : f.id === to ? 'to' : null;
                     return (
                       <button
@@ -88,12 +97,16 @@ export function Formats({ conv, reaching, dropRef, onBrowse, onGoConvert }: Form
                         aria-pressed={chosen !== null}
                         title={tr(f.descriptionZh, f.descriptionEn)}
                         onClick={() => pick(f)}
-                        className={`flex flex-col items-center gap-1 rounded-2xl py-2.5 transition-[background-color,transform] duration-150 active:scale-95 ${chosen ? 'bg-ink text-sheet' : 'hover:bg-well'}`}
+                        className={`relative flex flex-col items-center gap-1.5 rounded-[18px] py-2.5 transition-[background-color,color,scale] duration-200 ease-out active:scale-95 ${chosen ? (chosen === 'from' ? 'bg-ink text-sheet' : 'bg-tint text-hue-ink') : ''}`}
                       >
-                        <span className={`transition-[opacity,transform] duration-300 ease-out ${lit || chosen ? '' : 'scale-75 opacity-20'}`}>
-                          <FormIcon format={f.id} category={f.category} size={42} />
+                        <span data-lens="" className="will-change-transform">
+                          <span className={`block transition-[opacity,scale] duration-[420ms] ease-out ${lit || chosen ? '' : 'scale-[0.6] opacity-20'}`}>
+                            <FormIcon format={f.id} category={f.category} size={42} />
+                          </span>
                         </span>
-                        <span className={`name text-[13px] ${lit || chosen ? '' : 'text-soft'}`}>{f.label}</span>
+                        <span className={`name max-w-full truncate px-1 text-[13px] transition-colors duration-300 ${lit || chosen ? '' : 'text-soft'}`} style={{ fontStretch: f.label.length > 6 ? '72%' : undefined }}>
+                          {f.label}
+                        </span>
                       </button>
                     );
                   })}
@@ -102,69 +115,70 @@ export function Formats({ conv, reaching, dropRef, onBrowse, onGoConvert }: Form
             );
           })}
         </div>
-      </div>
-      <aside className="flex w-[336px] shrink-0 flex-col items-center border-l border-line px-7 pb-7 pt-5 text-center">
+      </section>
+      <aside className="flex w-[348px] shrink-0 flex-col items-center pb-3 pl-3 text-center">
+        <div className={`relative z-10 flex w-full gap-1.5 transition-[opacity,translate] duration-300 ease-out ${source ? '' : 'pointer-events-none -translate-y-2 opacity-0'}`} aria-hidden={!source}>
+          <Slot label={tr('从', 'From')} value={source?.label ?? ''} active={asking} disabled={!source} onClick={() => setChoosing('from')} />
+          <Slot label={tr('到', 'To')} value={target?.label ?? '?'} active={!asking} disabled={!source} onClick={() => setChoosing('to')} />
+        </div>
+        <StageSlot
+          id={source?.id ?? 'formats'}
+          from={source ? { format: source.id, category: source.category } : undefined}
+          to={target && { format: target.id, category: target.category }}
+          progress={target ? 1 : 0}
+          reaching={reaching}
+          className="mx-3 min-h-0 w-[calc(100%-24px)] flex-1"
+        />
         {source ? (
-          <>
-            <div className="flex w-full gap-1.5">
-              <Slot label={tr('从', 'From')} value={source.label} active={choosing === 'from'} onClick={() => setChoosing('from')} />
-              <Slot label={tr('到', 'To')} value={target?.label ?? '?'} active={choosing === 'to'} onClick={() => setChoosing('to')} />
+          <div className="relative z-10 w-full px-3">
+            <Swap id={to ?? source.id} block inner="flex min-h-[66px] items-start justify-center text-soft">
+              {target ? tr(target.descriptionZh, target.descriptionEn) : tr(`${source.descriptionZh}。它能变成 ${reachable.size} 种格式，点一个亮着的。`, `${source.descriptionEn}. It can become ${reachable.size} formats. Pick one that is lit.`)}
+            </Swap>
+            <div className={`flex w-full flex-col gap-2 transition-[opacity,translate] duration-300 ease-out ${target ? '' : 'pointer-events-none translate-y-3 opacity-0'}`} aria-hidden={!target}>
+              <button type="button" disabled={!target} className="btn btn-main h-[52px] rounded-full text-[15px]" onClick={() => onBrowse(target!.id, source)}>
+                {tr(`选择 ${source.label} 文件`, `Choose ${source.label} files`)}
+              </button>
+              <button
+                type="button"
+                disabled={!target}
+                className="btn btn-quiet"
+                onClick={() => {
+                  const item = conv.selectedItem;
+                  if (item && caps.conversionMap[item.sourceFormat]?.includes(target!.id)) conv.setTargetFormatForItem(item.id, target!.id);
+                  conv.setPreferredTargetOverride(target!.id);
+                  onGoConvert();
+                }}
+              >
+                {tr(`接下来都转成 ${target?.label ?? ''}`, `Turn what comes next into ${target?.label ?? ''}`)}
+              </button>
             </div>
-            <div className="relative min-h-0 w-full flex-1">
-              <FormStage
-                id={source.id}
-                from={{ format: source.id, category: source.category }}
-                to={target && { format: target.id, category: target.category }}
-                progress={target ? 1 : 0}
-                reaching={reaching}
-                size={360}
-                className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2"
-              />
-            </div>
-            <p className="relative min-h-16 text-soft">{target ? tr(target.descriptionZh, target.descriptionEn) : tr(`${source.descriptionZh}。它能变成 ${reachable.size} 种格式，点一个亮着的。`, `${source.descriptionEn}. It can become ${reachable.size} formats. Pick one that is lit.`)}</p>
-            {target && (
-              <div className="mt-4 flex w-full flex-col gap-2">
-                <button type="button" className="btn btn-main h-11 rounded-full" onClick={() => onBrowse(target.id, source)}>
-                  {tr(`选择 ${source.label} 文件`, `Choose ${source.label} files`)}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-quiet"
-                  onClick={() => {
-                    const item = conv.selectedItem;
-                    if (item && caps.conversionMap[item.sourceFormat]?.includes(target.id)) conv.setTargetFormatForItem(item.id, target.id);
-                    conv.setPreferredTargetOverride(target.id);
-                    onGoConvert();
-                  }}
-                >
-                  {tr(`接下来都转成 ${target.label}`, `Turn what comes next into ${target.label}`)}
-                </button>
-              </div>
-            )}
-          </>
+          </div>
         ) : (
-          <div className="my-auto">
-            <p className="name text-[64px] leading-none" style={{ fontStretch: '140%', fontWeight: 800 }}>
-              {caps.totalFormats}
+          <div className="rise relative z-10 pb-8" style={{ '--d': 2 } as React.CSSProperties}>
+            <p className="name text-[76px] leading-none" style={{ fontStretch: '140%', fontWeight: 800 }}>
+              <Digits value={String(caps.totalFormats)} />
             </p>
-            <p className="mt-2 text-soft">{tr(`种格式，${caps.totalPaths} 条转换路线，全部在这台电脑上完成。`, `formats and ${caps.totalPaths} ways between them, all on this computer.`)}</p>
+            <p className="mt-2 max-w-[24ch] text-soft">{tr(`种格式，${caps.totalPaths} 条转换路线，全部在这台电脑上完成。`, `formats and ${caps.totalPaths} ways between them, all on this computer.`)}</p>
           </div>
         )}
       </aside>
-    </section>
+    </div>
   );
 }
 
-function Slot({ label, value, active, onClick }: { label: string; value: string; active: boolean; onClick: () => void }) {
+function Slot({ label, value, active, disabled, onClick }: { label: string; value: string; active: boolean; disabled: boolean; onClick: () => void }) {
   return (
     <button
       type="button"
       aria-pressed={active}
+      disabled={disabled}
       onClick={onClick}
-      className={`min-w-0 flex-1 rounded-2xl border-[1.5px] px-4 py-2.5 text-left transition-colors ${active ? 'border-blue bg-tint' : 'border-line hover:border-edge'}`}
+      className={`relative min-w-0 flex-1 rounded-[18px] px-4 py-2.5 text-left transition-[background-color,box-shadow,scale] duration-200 ease-out active:scale-[0.97] ${active ? 'bg-sheet shadow-[0_0_0_2px_var(--hue)]' : 'bg-sheet shadow-[var(--raise)]'}`}
     >
       <span className="block text-[13px] text-soft">{label}</span>
-      <span className="name block truncate text-[19px]">{value}</span>
+      <Swap id={value} className="name text-[19px]">
+        {value}
+      </Swap>
     </button>
   );
 }

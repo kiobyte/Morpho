@@ -19,7 +19,7 @@ export function CodePanes({ panes }: { panes: Pane[] }) {
   return (
     <div className="grid h-full auto-cols-fr grid-flow-col gap-3">
       {panes.map((pane, i) => (
-        <section key={i} aria-label={pane.title} className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[20px] bg-well">
+        <section key={i} aria-label={pane.title} className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-[14px] bg-well">
           <h3 className="heading shrink-0 px-4 pb-1.5 pt-3">{pane.title}</h3>
           <div
             ref={(el) => void (boxes.current[i] = el)}
@@ -65,7 +65,7 @@ function paint(line: string) {
   return (
     <>
       {indent}
-      <span className="text-blue-ink">{key}</span>
+      <span className="text-hue-ink">{key}</span>
       <span className="text-soft">{sign}</span>
       <span className={LITERAL.test(value.trim()) ? 'text-good' : ''}>{value}</span>
     </>

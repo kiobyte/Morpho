@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import type { FormatCategory } from '../../shared/types';
 import { FormIcon, MorphIcon } from '../form/FormIcon';
@@ -50,6 +50,16 @@ export function Wheel({ radius, source, choices, onPick }: WheelProps) {
     const angle = Math.atan2(y, x) + Math.PI / 2 + slice / 2;
     return Math.floor((((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / slice);
   };
+  // The lit slice goes round to the next one the short way
+  const turn = useRef(0);
+  const seen = useRef(false);
+  if (aimed !== null) {
+    const step = (((aimed - turn.current) % n) + n) % n;
+    turn.current = seen.current ? turn.current + (step > n / 2 ? step - n : step) : aimed;
+  }
+  useEffect(() => {
+    seen.current = aimed !== null;
+  }, [aimed]);
   const goal = aimed === null ? null : choices[aimed];
   const shown = goal ?? source;
 
@@ -88,20 +98,19 @@ export function Wheel({ radius, source, choices, onPick }: WheelProps) {
         {choices.map((c, i) => (
           <path key={c.id} d={wedge} fill="var(--well)" transform={`rotate(${(i * 360) / n} ${radius} ${radius})`} />
         ))}
-        {goal && (
-          <motion.path
-            key={goal.id}
-            d={wedge}
-            fill="var(--tint)"
-            stroke="var(--blue)"
-            strokeWidth="2.5"
-            strokeLinejoin="round"
-            transform={`rotate(${(aimed! * 360) / n} ${radius} ${radius})`}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.08 }}
-          />
-        )}
+        <path
+          d={wedge}
+          fill="var(--tint)"
+          stroke="var(--hue)"
+          strokeWidth="2.5"
+          strokeLinejoin="round"
+          style={{
+            transformOrigin: `${radius}px ${radius}px`,
+            transform: `rotate(${(turn.current * 360) / n}deg)`,
+            opacity: goal ? 1 : 0,
+            transition: `${aimed === null || !seen.current ? '' : 'transform 220ms var(--ease-out), '}opacity 110ms`,
+          }}
+        />
       </svg>
       {choices.map((c, i) => {
         const angle = i * slice - Math.PI / 2;
@@ -117,7 +126,7 @@ export function Wheel({ radius, source, choices, onPick }: WheelProps) {
             title={c.hint}
             initial={{ x: 0, y: 0, opacity: 0, scale: 0.4 }}
             animate={{ x: Math.cos(angle) * reach, y: Math.sin(angle) * reach, opacity: 1, scale: i === aimed ? 1.1 : 1 }}
-            transition={{ type: 'spring', duration: 0.34, bounce: 0.2 }}
+            transition={{ type: 'spring', duration: 0.34, bounce: 0.2, delay: aimed === null ? i * 0.014 : 0 }}
             className="absolute flex w-[72px] flex-col items-center"
             style={{ left: radius - 36, top: radius - 27, height: 54 }}
             onFocus={() => aim(i)}

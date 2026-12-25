@@ -245,7 +245,7 @@ export function QuickOverlay() {
                     className="btn btn-quiet min-h-9 min-w-0 rounded-full px-3"
                     onClick={() => void convert({ format: p.targetFormat, category: payload.commonTargets.find((t) => t.id === p.targetFormat)?.category ?? files[0].category, label: p.name, options: p.options, namingTemplate: p.namingTemplate })}
                   >
-                    <Lightning size={14} weight="fill" className="shrink-0 text-blue-ink" />
+                    <Lightning size={14} weight="fill" className="shrink-0 text-hue-ink" />
                     <span className="max-w-32 truncate">{p.name}</span>
                   </button>
                 ))}
@@ -294,7 +294,7 @@ function Progress({ run, files }: { run: Run; files: QuickInspectFile[] }) {
           cy={size / 2}
           r={r}
           fill="none"
-          stroke={failed ? 'var(--bad)' : run.failed.length > 0 ? 'var(--warn)' : 'var(--blue)'}
+          stroke={failed ? 'var(--bad)' : run.failed.length > 0 ? 'var(--warn)' : 'var(--hue)'}
           strokeWidth="5"
           strokeLinecap="round"
           pathLength={1}

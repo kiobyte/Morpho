@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, screen, session, shell, Tray } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync, renameSync } from 'node:fs';
@@ -777,7 +777,7 @@ async function createMainWindow() {
     icon: appIconPath,
     frame: false,
     titleBarStyle: 'hidden',
-    backgroundColor: '#ffffff',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#050506' : '#eceef2',
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -804,6 +804,9 @@ async function createMainWindow() {
     revealMainWindow('fallback-timer');
   }, 3500);
 
+  mainWindow.webContents.on('did-change-theme-color', (_event, color) => {
+    if (color && mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(color);
+  });
   mainWindow.on('maximize', () => {
     mainWindow?.webContents.send('morpho:maximize-changed', true);
   });

@@ -582,7 +582,7 @@ export function useConverter() {
                 progress: 8,
                 activeJobId: jobId,
                 paramsDirty: false,
-                stageMessage: tr('正在开始', 'Starting'),
+                stageMessage: tr('正在转换', 'Converting'),
                 error: undefined,
               }
             : it

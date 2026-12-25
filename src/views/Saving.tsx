@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { CaretDown, Check, FolderOpen } from '@phosphor-icons/react';
+import { CaretUpDown, Check, FolderOpen } from '@phosphor-icons/react';
 import type { UploadedFileItem } from '../../shared/types';
 import { DEFAULT_NAMING_TEMPLATE, NAMING_TEMPLATE_PRESETS, formatOutputFilename } from '../../shared/namingTemplate';
 import type { Converter, OutputMode } from '../hooks/useConverter';
@@ -32,7 +32,7 @@ export function SaveChoice({ conv, onDone }: { conv: Converter; onDone?: () => v
             onDone?.();
           }}
         >
-          <Check size={16} weight="bold" className={outputMode === mode ? 'text-blue-ink' : 'invisible'} />
+          <Check size={16} weight="bold" className={outputMode === mode ? 'text-hue-ink' : 'invisible'} />
           <span className="min-w-0 flex-1">
             <span className="block font-medium">{label}</span>
             <span className="block truncate text-[13px] text-soft" title={hint}>
@@ -86,7 +86,7 @@ export function NamingChoice({ conv, sample }: { conv: Converter; sample?: Uploa
             className="menu-item"
             onClick={() => conv.setNamingTemplate(preset.template)}
           >
-            <Check size={16} weight="bold" className={template === preset.template ? 'text-blue-ink' : 'invisible'} />
+            <Check size={16} weight="bold" className={template === preset.template ? 'text-hue-ink' : 'invisible'} />
             <span className="min-w-0 truncate">{example(preset.template)}</span>
           </button>
         ))}
@@ -109,26 +109,32 @@ export function NamingChoice({ conv, sample }: { conv: Converter; sample?: Uploa
   );
 }
 
-function BarMenu({ label, value, width, children }: { label: string; value: string; width: number; children: (close: () => void) => React.ReactNode }) {
+function Row({ label, value, width, children }: { label: string; value: string; width: number; children: (close: () => void) => React.ReactNode }) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
   return (
     <>
-      <button ref={button} type="button" aria-expanded={open} className="btn btn-quiet min-w-0 shrink px-2.5 font-medium" onClick={() => setOpen(!open)}>
-        <span className="text-soft">{label}</span>
-        <span className="max-w-36 truncate">{value}</span>
-        <CaretDown size={12} weight="bold" className="shrink-0 text-soft" />
+      <button
+        ref={button}
+        type="button"
+        aria-expanded={open}
+        className={`flex min-h-9 w-full items-center gap-2 rounded-xl px-2.5 text-left transition-colors hover:bg-well ${open ? 'bg-well' : ''}`}
+        onClick={() => setOpen(!open)}
+      >
+        <span className="shrink-0 text-soft">{label}</span>
+        <span className="min-w-0 flex-1 truncate text-right font-medium">{value}</span>
+        <CaretUpDown size={14} weight="bold" className="shrink-0 text-soft" />
       </button>
-      <Popover anchor={button} open={open} side="above" width={width} label={label} onClose={close}>
+      <Popover anchor={button} open={open} side="above" align="end" width={width} label={label} onClose={close}>
         {children(close)}
       </Popover>
     </>
   );
 }
 
-/** Where results go and what they are called, for the bar at the bottom. */
-export function SavingBar({ conv, sample, naming = true }: { conv: Converter; sample?: UploadedFileItem | null; naming?: boolean }) {
+/** Where results go and what they are called, at the foot of the settings. */
+export function SavingRows({ conv, sample, naming = true }: { conv: Converter; sample?: UploadedFileItem | null; naming?: boolean }) {
   const template = conv.namingTemplate.trim() || DEFAULT_NAMING_TEMPLATE;
   const preset = NAMING_TEMPLATE_PRESETS.find((p) => p.template === template);
   const where =
@@ -137,17 +143,18 @@ export function SavingBar({ conv, sample, naming = true }: { conv: Converter; sa
       : conv.outputMode === 'custom'
         ? folderName(conv.customOutputDir)
         : tr('Morpho 文件夹', 'Morpho folder');
+  if (!window.morphoDesktop && !naming) return null;
   return (
-    <div className="flex min-w-0 items-center">
+    <div className="shrink-0 border-t border-line p-2.5">
       {window.morphoDesktop && (
-        <BarMenu label={tr('保存到', 'Save to')} value={where} width={320}>
+        <Row label={tr('保存到', 'Save to')} value={where} width={320}>
           {(close) => <SaveChoice conv={conv} onDone={close} />}
-        </BarMenu>
+        </Row>
       )}
       {naming && (
-        <BarMenu label={tr('命名', 'Name')} value={preset ? tr(preset.labelZh, preset.labelEn) : template} width={340}>
+        <Row label={tr('命名', 'Name')} value={preset ? tr(preset.labelZh, preset.labelEn) : template} width={340}>
           {() => <NamingChoice conv={conv} sample={sample} />}
-        </BarMenu>
+        </Row>
       )}
     </div>
   );

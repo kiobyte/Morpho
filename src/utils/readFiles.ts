@@ -20,8 +20,11 @@ export interface ReadResult {
 /** The server takes at most 100 files per upload. */
 const UPLOAD_BATCH = 50;
 
+/** What the file dialog is limited to: one format, or several under one name. */
+export type Only = Pick<FormatDefinition, 'label' | 'ext' | 'aliases'>;
+
 /** Opens the system's file dialog; null if it was closed without choosing. */
-export async function pickFiles(only?: FormatDefinition): Promise<Picked | null> {
+export async function pickFiles(only?: Only): Promise<Picked | null> {
   const extensions = only && [only.ext, ...(only.aliases ?? [])];
   if (window.morphoDesktop) {
     const paths = await window.morphoDesktop.openFiles(extensions && [{ name: only!.label, extensions }]);

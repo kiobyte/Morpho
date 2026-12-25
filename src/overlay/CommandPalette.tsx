@@ -39,11 +39,11 @@ export function CommandPalette({ open, conv, dark, pages, onClose, onGo, onAdd, 
     <AnimatePresence>
       {open && (
         <motion.div
-          className="fixed inset-0 z-50 flex justify-center bg-[rgb(12_14_34/0.38)] px-6 pt-[12vh]"
+          className="fixed inset-0 z-50 flex justify-center bg-[var(--veil)] px-6 pt-[12vh]"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: { duration: 0.1 } }}
-          transition={{ duration: 0.12 }}
+          transition={{ duration: 0.09 }}
           onPointerDown={(e) => e.target === e.currentTarget && onClose()}
         >
           <Palette {...{ conv, dark, pages, onClose, onGo, onAdd, onPaste, onToggleTheme }} />
@@ -71,7 +71,7 @@ function Palette({ conv, dark, pages, onClose, onGo, onAdd, onPaste, onToggleThe
     all.push({ id: 'paste', group: actions, title: tr('粘贴文字或代码', 'Paste text or code'), icon: <ClipboardText size={18} />, run: onPaste });
     if (done > 1) all.push({ id: 'zip', group: actions, title: tr(`把 ${done} 个结果打包成 ZIP`, `Pack ${done} results into a ZIP`), icon: <Package size={18} />, run: () => void conv.downloadBatchZip() });
     if (item) all.push({ id: 'clear', group: actions, title: tr('清空文件列表', 'Clear the list of files'), icon: <Trash size={18} />, run: conv.clearQueue });
-    all.push({ id: 'theme', group: actions, title: dark ? tr('换成浅色', 'Switch to light') : tr('换成深色', 'Switch to dark'), icon: dark ? <Sun size={18} /> : <Moon size={18} />, run: onToggleTheme });
+    all.push({ id: 'theme', group: actions, title: dark ? tr('换成浅色', 'Switch to light') : tr('换成深色', 'Switch to dark'), icon: dark ? <Sun size={18} /> : <Moon size={18} />, run: () => onToggleTheme() });
 
     const targets = caps?.formats.filter((f) => (item ? caps.conversionMap[item.sourceFormat]?.includes(f.id) : f.canOutput)) ?? [];
     for (const f of targets) {
@@ -135,14 +135,10 @@ function Palette({ conv, dark, pages, onClose, onGo, onAdd, onPaste, onToggleThe
   };
 
   return (
-    <motion.div
+    <div
       role="dialog"
       aria-label={tr('搜索', 'Search')}
-      initial={{ scale: 0.97, y: -8 }}
-      animate={{ scale: 1, y: 0 }}
-      exit={{ scale: 0.98 }}
-      transition={{ duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
-      className="float flex h-fit max-h-[64vh] w-full max-w-[600px] flex-col overflow-hidden rounded-[22px]"
+      className="float flex h-fit max-h-[64vh] w-full max-w-[620px] flex-col overflow-hidden rounded-[24px]"
     >
       <div className="flex items-center gap-3 border-b border-line px-5">
         <MagnifyingGlass size={19} className="shrink-0 text-soft" />
@@ -197,6 +193,6 @@ function Palette({ conv, dark, pages, onClose, onGo, onAdd, onPaste, onToggleThe
         ))}
         {entries.length === 0 && <p className="px-3 py-10 text-center text-soft">{tr('没有找到，换个说法试试', 'Nothing found. Try another word')}</p>}
       </div>
-    </motion.div>
+    </div>
   );
 }

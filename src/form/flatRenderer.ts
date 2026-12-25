@@ -1,15 +1,13 @@
-import { OUTLINE_POINTS } from './shapes';
-import type { Side, StageFrame, StageRendering } from './stageRenderer';
+import { SCALES } from './layouts';
+import type { ScaleRendering, Scene } from './scaleRenderer';
 import { SPECTRUM } from './structure';
-
-const ZOOM = 1.42;
-const SCALE = 0.135;
-const ROWS = 1.9;
-const TAU = Math.PI * 2;
+import { STRIDE } from './swarm';
 
 type Rgb = [number, number, number];
 const RAINBOW = SPECTRUM.map(([nm, hex]) => [nm, [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255) ** 2.2) as Rgb] as const);
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
+/** Size of a picture on the form, in units. */
+const REACH = 0.42;
 
 function spectral(wave: number): Rgb {
   const next = RAINBOW.findIndex(([nm]) => nm > wave);
@@ -21,134 +19,97 @@ function spectral(wave: number): Rgb {
   return [0, 1, 2].map((i) => from[i] + (to[i] - from[i]) * share) as Rgb;
 }
 
-/** The same number between 0 and 1 for a scale every time. */
-function chance(column: number, row: number, salt: number): number {
-  const v = Math.sin(column * 127.1 + row * 311.7 + salt * 74.7) * 43758.5453;
-  return v - Math.floor(v);
-}
-
 const css = (c: Rgb) => `rgb(${c.map((v) => Math.round(255 * clamp(v) ** (1 / 2.2))).join(' ')})`;
 
 /** Draws the scales one by one, for computers on which WebGL does not run. Every scale has one colour here instead of a sheen. */
-export class FlatRenderer implements StageRendering {
+export class FlatRenderer implements ScaleRendering {
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly pictures: Record<Side, HTMLCanvasElement | null> = { A: null, B: null };
-  private readonly patterns: Record<Side, { size: number; pattern: CanvasPattern } | null> = { A: null, B: null };
+  private readonly pictures: Array<ImageBitmap | null> = [null, null, null, null];
+  private readonly order = Array.from({ length: SCALES }, (_, i) => i);
+  private readonly height = new Float32Array(SCALES);
+  private data: Float32Array | null = null;
+  private density = 1;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(private readonly canvas: HTMLCanvasElement, private readonly tone: Float32Array) {
     this.ctx = canvas.getContext('2d')!;
   }
 
-  setPicture(side: Side, image: ImageBitmap | null): void {
-    this.patterns[side] = null;
-    this.pictures[side] = null;
-    if (!image) return;
-    const copy = document.createElement('canvas');
-    [copy.width, copy.height] = [image.width, image.height];
-    copy.getContext('2d')!.drawImage(image, 0, 0);
-    this.pictures[side] = copy;
+  setPicture(content: number, image: ImageBitmap | null): void {
+    this.pictures[content] = image;
   }
 
-  /** The picture as a paint that fills the whole canvas. */
-  private paint(side: Side, size: number): CanvasPattern | null {
-    const picture = this.pictures[side];
-    if (!picture) return null;
-    if (this.patterns[side]?.size !== size) {
-      const sheet = document.createElement('canvas');
-      sheet.width = sheet.height = size;
-      const cover = (size / (0.42 * 2 * ZOOM)) / Math.min(picture.width, picture.height); // fills the form like the shader does
-      const [w, h] = [picture.width * cover, picture.height * cover];
-      const ctx = sheet.getContext('2d')!;
-      ctx.fillStyle = '#777';
-      ctx.fillRect(0, 0, size, size);
-      ctx.drawImage(picture, (size - w) / 2, (size - h) / 2, w, h);
-      this.patterns[side] = { size, pattern: ctx.createPattern(sheet, 'no-repeat')! };
-    }
-    return this.patterns[side]!.pattern;
+  resize(width: number, height: number, density: number): void {
+    this.density = density;
+    this.canvas.width = Math.max(1, Math.round(width * density));
+    this.canvas.height = Math.max(1, Math.round(height * density));
   }
 
-  draw({ outline, shift, light, waveA, waveB, turn, ripple }: StageFrame): void {
-    const { ctx, canvas } = this;
-    const size = canvas.width;
-    const unit = size / 2 / ZOOM;
-    const [cx, cy] = [size / 2 + shift[0] * unit, size / 2 - shift[1] * unit];
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, size, size);
-    ctx.save();
+  clear(): void {
+    this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
 
-    const point = (i: number): [number, number] => {
-      const k = (i + OUTLINE_POINTS) % OUTLINE_POINTS;
-      const a = (k / OUTLINE_POINTS) * TAU;
-      return [cx + Math.cos(a) * outline[k] * unit, cy - Math.sin(a) * outline[k] * unit];
+  dispose(): void {}
+
+  draw(scene: Scene, data: Float32Array | null): void {
+    this.data = data ?? this.data;
+    const d = this.data;
+    if (!d) return;
+    const { ctx, height, order } = this;
+    this.clear();
+    ctx.scale(this.density, this.density);
+
+    const glow = ctx.createRadialGradient(scene.x, scene.y + scene.unit * 0.16, scene.unit * 0.5, scene.x, scene.y + scene.unit * 0.16, scene.unit * 1.4);
+    const [r, g, b] = spectral(scene.contents[scene.main].wave).map((v) => Math.round(255 * v ** (1 / 2.2) * (scene.dark ? 1 : 0.4)));
+    glow.addColorStop(0, `rgb(${r} ${g} ${b} / ${0.3 * scene.presence})`);
+    glow.addColorStop(1, `rgb(${r} ${g} ${b} / 0)`);
+    ctx.fillStyle = glow;
+    ctx.fillRect(scene.x - scene.unit * 1.6, scene.y - scene.unit * 1.5, scene.unit * 3.2, scene.unit * 3.4);
+
+    for (let i = 0; i < SCALES; i++) height[i] = d[i * STRIDE + 2] - 0.0001 * Math.hypot(d[i * STRIDE], d[i * STRIDE + 1]);
+    order.sort((p, q) => height[p] - height[q]);
+    const tilt = Math.cos(scene.pose[0]);
+    const [cos, sin] = [Math.cos(scene.pose[2]), Math.sin(scene.pose[2])];
+    const place = (x: number, y: number, wing: number): [number, number] => {
+      const flat = wing > 0 ? x * Math.cos(scene.flap * wing) : x;
+      return [scene.x + (flat * cos - y * sin) * scene.unit, scene.y - (flat * sin + y * cos) * tilt * scene.unit];
     };
-    ctx.beginPath();
-    ctx.moveTo(...point(0));
-    for (let i = 0; i < OUTLINE_POINTS; i++) {
-      const [a, b, c, d] = [point(i - 1), point(i), point(i + 1), point(i + 2)];
-      ctx.bezierCurveTo(b[0] + (c[0] - a[0]) / 6, b[1] + (c[1] - a[1]) / 6, c[0] - (d[0] - b[0]) / 6, c[1] - (d[1] - b[1]) / 6, c[0], c[1]);
+    const paints = this.pictures.map((picture, i) => (scene.contents[i].shown > 0.5 && picture ? ctx.createPattern(picture, 'no-repeat') : null));
+    this.pictures.forEach((picture, i) => {
+      if (!paints[i] || !picture) return;
+      const scale = scene.unit / (REACH * Math.min(picture.width, picture.height));
+      paints[i].setTransform(new DOMMatrix([scale, 0, 0, scale, scene.x - (picture.width * scale) / 2, scene.y - (picture.height * scale) / 2]));
+    });
+
+    for (const i of order) {
+      const k = i * STRIDE;
+      const size = d[k + 6];
+      if (size < 0.004) continue;
+      const [x, y, dir, pitch, wing] = [d[k], d[k + 1], d[k + 3], d[k + 4], d[k + 11]];
+      const turned = Math.cos(d[k + 5]);
+      const face = turned >= 0 ? d[k + 10] % 8 : Math.floor(d[k + 10] / 8);
+      const long = size * Math.cos(pitch);
+      const wide = size * d[k + 7] * Math.max(0.06, Math.abs(turned));
+      const [ux, uy] = [Math.cos(dir), Math.sin(dir)];
+      const base = place(x, y, wing);
+      const left = place(x + ux * long * 0.5 - uy * wide, y + uy * long * 0.5 + ux * wide, wing);
+      const right = place(x + ux * long * 0.5 + uy * wide, y + uy * long * 0.5 - ux * wide, wing);
+      const tip = place(x + ux * long * 1.06, y + uy * long * 1.06, wing);
+
+      const content = scene.contents[face];
+      const chance = Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1;
+      const lit = clamp(0.62 + 0.3 * (scene.light[0] * ux + scene.light[1] * uy) * -Math.sin(pitch) + 0.2 * Math.cos(pitch));
+      const hue = spectral(content.wave - (1 - lit) * 40 + (chance - 0.5) * 16);
+      const shine = (0.3 + 0.95 * lit * lit) * (0.86 + 0.28 * chance);
+      const tone = content.winged ? this.tone[i] : 0;
+      const colour = tone > 1.5 ? ([0.75, 0.8, 0.9] as Rgb) : (hue.map((v) => v * shine * (1 - 0.94 * Math.min(1, tone)) + 0.006) as Rgb);
+
+      ctx.beginPath();
+      ctx.moveTo(base[0], base[1]);
+      ctx.quadraticCurveTo(left[0], left[1], tip[0], tip[1]);
+      ctx.quadraticCurveTo(right[0], right[1], base[0], base[1]);
+      ctx.fillStyle = (Math.abs(turned) > 0.8 && paints[face]) || css(colour);
+      ctx.fill();
     }
-    ctx.closePath();
-    ctx.clip();
-
-    const paints = { A: this.paint('A', size), B: this.paint('B', size) };
-    ctx.fillStyle = css(spectral(waveA).map((v) => v * 0.12) as Rgb);
-    ctx.fillRect(0, 0, size, size);
-
-    const radius = SCALE * 0.5 * unit;
-    const rows = Math.ceil((ZOOM / SCALE) * ROWS);
-    // Every row lies on top of the one below it
-    for (let row = -rows; row <= rows; row++) {
-      const offset = 0.5 * (((row % 2) + 2) % 2);
-      const y = (row / ROWS) * SCALE;
-      const top = cy - (y + 0.9 * SCALE) * unit;
-      const shadow = ctx.createLinearGradient(0, top, 0, top + 1.4 * SCALE * unit);
-      shadow.addColorStop(0.05, 'rgb(0 0 0 / 0.5)');
-      shadow.addColorStop(0.62, 'rgb(0 0 0 / 0)');
-      for (let column = -Math.ceil(ZOOM / SCALE); column <= ZOOM / SCALE; column++) {
-        const x = (column + offset) * SCALE;
-        const far = Math.hypot(x, y);
-        const at = ((Math.atan2(y, x) / TAU + 1) % 1) * OUTLINE_POINTS;
-        const inside = outline[Math.floor(at) % OUTLINE_POINTS] - far;
-        if (inside < -1.2 * SCALE) continue;
-
-        const start = clamp(0.5 + (0.5 * (x * 0.917 - y * 0.399)) / 1.2) * 0.84 + chance(column, row, 0) * 0.07;
-        const phase = clamp((turn * 1.02 - start) / 0.09);
-        const wave = ripple * Math.exp(-Math.abs(far - (1 - ripple) * 1.8) * 6);
-        const squash = Math.max(0.05, Math.abs(Math.cos(phase * Math.PI + wave * 1.2)));
-        const turned = phase >= 0.5;
-
-        // Lit like a dome: it bends away over the last stretch before the edge
-        const bend = 0.62 * (1 - clamp(inside / 0.8)) ** 1.5;
-        const away = far > 0.001 ? bend / far : 0;
-        const n = [x * away + (chance(column, row, 3) - 0.5) * 0.34, y * away + (chance(column, row, 7) - 0.5) * 0.34 - 0.05, 1];
-        const length = Math.hypot(n[0], n[1], 1);
-        const to = [light[0] - x, light[1] - y, light[2] - 0.4];
-        const distance = Math.hypot(to[0], to[1], to[2]);
-        const lit = clamp((n[0] * to[0] + n[1] * to[1] + to[2]) / length / distance);
-        const half = [to[0] / distance, to[1] / distance, to[2] / distance + 1];
-        const facing = clamp((n[0] * half[0] + n[1] * half[1] + half[2]) / length / Math.hypot(half[0], half[1], half[2]));
-        const hue = spectral((turned ? waveB : waveA) * Math.sqrt(1 - (1 - facing * facing) / 7.5) + 8);
-        const gloss = facing ** 46 * 0.38;
-        const uneven = 0.86 + 0.28 * chance(column, row, 2);
-        const wing = hue.map((v) => (v * (0.62 + 0.72 * lit * lit) + (v * 0.5 + 0.5) * gloss) * uneven) as Rgb;
-
-        const px = cx + x * unit;
-        const py = top + 0.9 * SCALE * unit * squash;
-        ctx.beginPath();
-        ctx.moveTo(px - radius, top);
-        ctx.lineTo(px - radius, py);
-        ctx.ellipse(px, py, radius, radius * squash, 0, Math.PI, 0, true);
-        ctx.lineTo(px + radius, top);
-        ctx.closePath();
-        const paint = squash > 0.8 ? paints[turned ? 'B' : 'A'] : null;
-        ctx.fillStyle = paint ?? css(wing);
-        ctx.fill();
-        ctx.globalAlpha = paint ? 0.25 : 1;
-        ctx.fillStyle = shadow;
-        ctx.fill();
-        ctx.globalAlpha = 1;
-      }
-    }
-    ctx.restore();
   }
 }

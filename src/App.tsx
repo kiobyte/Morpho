@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CheckCircle, Info, WarningCircle, X } from '@phosphor-icons/react';
-import type { FormatCategory, FormatDefinition, QuickConvertSettings, UploadedFileItem } from '../shared/types';
+import type { FormatCategory, QuickConvertSettings, UploadedFileItem } from '../shared/types';
 import { useTheme } from './hooks/useTheme';
 import { useConverter, type HistoryRecord } from './hooks/useConverter';
 import { usePipeline } from './hooks/usePipeline';
 import { usePresets } from './hooks/usePresets';
+import { StageCanvas } from './form/Stage';
 import { rememberFormats } from './form/formats';
 import { applyLang, getLang, said, saveLang, tr, type Lang } from './i18n/lang';
 import { Inspector } from './inspect/Inspector';
@@ -15,6 +16,7 @@ import { ErrorBoundary } from './ui/ErrorBoundary';
 import { TitleBar, type Page } from './ui/TitleBar';
 import { IconButton, isComposing, isTyping } from './ui/controls';
 import { layerOpen } from './ui/layers';
+import { TOSS } from './ui/motion';
 import { Convert } from './views/Convert';
 import { Empty } from './views/Empty';
 import { isBusy } from './views/FileList';
@@ -23,7 +25,7 @@ import { History } from './views/History';
 import { Pipeline } from './views/Pipeline';
 import { Settings } from './views/Settings';
 import { Watch } from './views/Watch';
-import { fromFiles, pickFiles, type Picked } from './utils/readFiles';
+import { fromFiles, pickFiles, type Only, type Picked } from './utils/readFiles';
 import { soundEngine } from './utils/soundEngine';
 
 /** The system names the type of a dragged file, but not its name. */
@@ -62,7 +64,7 @@ export function App() {
   latest.current = { conv, page };
   const dropRef = useRef<((picked: Picked) => void) | null>(null);
 
-  const browse = useCallback(async (target?: string, only?: FormatDefinition) => {
+  const browse = useCallback(async (target?: string, only?: Only) => {
     const picked = await pickFiles(only);
     if (!picked) return;
     setPage('convert');
@@ -200,7 +202,7 @@ export function App() {
     setSoundState(on);
     soundEngine.playClick(640);
   };
-  const toggleTheme = () => setTheme(dark ? 'light' : 'dark');
+  const toggleTheme = (x?: number, y?: number) => setTheme(dark ? 'light' : 'dark', { x: x ?? window.innerWidth / 2, y: y ?? 0 });
   const goConvert = useCallback(() => setPage('convert'), []);
 
   const pages: Array<[Page, string]> = [
@@ -216,8 +218,8 @@ export function App() {
   const body = () => {
     if (!conv.capabilities) {
       return conv.loadingCaps ? null : (
-        <section role="alert" className="mx-3 mb-3 grid h-[calc(100%-12px)] place-items-center rounded-[28px] bg-sheet">
-          <div className="text-center">
+        <section role="alert" className="grid h-full place-items-center pb-16">
+          <div className="rise text-center">
             <h1 className="title">{tr('转换引擎没有响应', 'The converter is not answering')}</h1>
             <button type="button" className="btn btn-main mt-6 h-11 rounded-full px-6" onClick={() => void conv.refreshCapabilities()}>
               {tr('再试一次', 'Try again')}
@@ -269,14 +271,15 @@ export function App() {
             onMade={inspectRecord}
           />
         ) : (
-          <Empty conv={conv} dragged={dragged} onAdd={() => void browse()} onPaste={() => setPasting(true)} />
+          <Empty conv={conv} dragged={dragged} onAdd={(only) => void browse(undefined, only)} onPaste={() => setPasting(true)} />
         );
     }
   };
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-screen w-screen flex-col overflow-hidden">
+      <div className="relative isolate flex h-screen w-screen flex-col overflow-hidden">
+        <StageCanvas />
         <TitleBar
           page={page}
           pages={pages}
@@ -289,7 +292,7 @@ export function App() {
         <Notices list={conv.capabilities?.notices ?? []} />
         <main className="relative min-h-0 flex-1">
           <ErrorBoundary resetKey={page}>
-            <div key={page} className="page h-full">
+            <div key={page} className="h-full">
               {body()}
             </div>
           </ErrorBoundary>
@@ -332,7 +335,7 @@ function Notices({ list }: { list: string[] }) {
   const [closed, setClosed] = useState(false);
   if (closed || list.length === 0) return null;
   return (
-    <div role="alert" className="mx-3 mb-2 flex items-start gap-3 rounded-2xl bg-sheet py-2.5 pl-5 pr-2">
+    <div role="alert" className="panel relative z-20 mx-3 mb-3 flex items-start gap-3 rounded-2xl py-2.5 pl-5 pr-2">
       <WarningCircle size={18} weight="fill" className="mt-1.5 shrink-0 text-warn" />
       <div className="copyable flex-1 self-center">
         {list.map((text) => (
@@ -349,20 +352,20 @@ function Notices({ list }: { list: string[] }) {
 function Toast({ toast, onClose }: { toast: { message: string; tone: 'info' | 'success' | 'error' } | null; onClose: () => void }) {
   const Symbol = toast?.tone === 'success' ? CheckCircle : toast?.tone === 'error' ? WarningCircle : Info;
   return (
-    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[58px] z-[60] flex justify-center px-6">
+    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[66px] z-[60] flex justify-center px-6">
       <AnimatePresence mode="popLayout">
         {toast && (
           <motion.div
             key={toast.message}
-            initial={{ opacity: 0, y: -14, scale: 0.96 }}
+            initial={{ opacity: 0, y: -34, scale: 0.86 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
-            transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
-            className="pointer-events-auto flex max-w-[640px] items-center gap-2.5 rounded-2xl bg-ink py-2.5 pl-4 pr-2 text-sheet shadow-[var(--lift)]"
+            exit={{ opacity: 0, y: -20, scale: 0.92, transition: { duration: 0.15 } }}
+            transition={{ ...TOSS, opacity: { duration: 0.14 } }}
+            className="pointer-events-auto flex max-w-[640px] items-center gap-2.5 rounded-[22px] bg-ink py-2.5 pl-4 pr-2 text-sheet shadow-[var(--lift)]"
           >
             <Symbol size={18} weight="fill" className="shrink-0" />
             <span className="copyable">{toast.message}</span>
-            <button type="button" aria-label={tr('关闭', 'Close')} onClick={onClose} className="grid size-7 shrink-0 place-items-center rounded-lg opacity-70 hover:opacity-100">
+            <button type="button" aria-label={tr('关闭', 'Close')} onClick={onClose} className="grid size-7 shrink-0 place-items-center rounded-full opacity-70 transition-opacity hover:opacity-100">
               <X size={14} weight="bold" />
             </button>
           </motion.div>

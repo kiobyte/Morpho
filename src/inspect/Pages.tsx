@@ -21,7 +21,7 @@ export function Pages({ jobId, name }: { jobId: string; name: string }) {
   }, [base]);
 
   return (
-    <div className="size-full overflow-y-auto rounded-[20px] bg-well p-6" tabIndex={0} aria-label={name}>
+    <div className="size-full overflow-y-auto rounded-[14px] bg-well p-6" tabIndex={0} aria-label={name}>
       {error && <p className="grid h-full place-content-center text-soft">{tr('这份 PDF 在这里打不开', 'This PDF cannot be shown here')}</p>}
       <div className={`mx-auto space-y-5 ${wide ? 'max-w-none' : 'max-w-[620px]'}`}>
         {pages?.map((page, i) => (

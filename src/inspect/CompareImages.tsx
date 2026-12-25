@@ -23,12 +23,19 @@ const BOOST = 8;
  */
 export function CompareImages({ before, after, beforeLabel, afterLabel, busy }: CompareImagesProps) {
   const box = useRef<HTMLDivElement>(null);
-  const [split, setSplit] = useState(0.5);
+  const [split, setSplit] = useState(1);
+  /** Under the hand it follows at once, otherwise it glides. */
+  const [held, setHeld] = useState(false);
+  const glide = (parts: string[], ms: number) => (held ? undefined : parts.map((part) => `${part} ${ms}ms cubic-bezier(0.22, 1, 0.36, 1)`).join());
   const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
   const [differences, setDifferences] = useState(false);
   const [holding, setHolding] = useState(false);
   const drag = useRef<{ what: 'split' | 'picture'; x: number; y: number } | null>(null);
 
+  const release = () => {
+    drag.current = null;
+    setHeld(false);
+  };
   const moveSplit = (clientX: number) => {
     const rect = box.current!.getBoundingClientRect();
     let next = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
@@ -92,14 +99,20 @@ export function CompareImages({ before, after, beforeLabel, afterLabel, busy }: 
   const place = natural
     ? { width: natural.width * fit, height: natural.height * fit, left: (room.width - natural.width * fit) / 2, top: (room.height - natural.height * fit) / 2 }
     : { inset: 0, opacity: 0 };
-  const frame = { ...place, transform, imageRendering: view.zoom >= 4 ? ('pixelated' as const) : undefined };
+  const frame = { ...place, transform, transition: glide(['transform'], 260), imageRendering: view.zoom >= 4 ? ('pixelated' as const) : undefined };
+  // The new picture is drawn over the original once, then the edge stays in the middle
+  useEffect(() => {
+    if (!natural) return;
+    const t = window.setTimeout(() => setSplit(0.5), 260);
+    return () => window.clearTimeout(t);
+  }, [natural === null]); // eslint-disable-line react-hooks/exhaustive-deps
   const edge = holding ? 1 : split;
 
   return (
     <div className="flex h-full flex-col">
       <div
         ref={box}
-        className={`relative min-h-0 flex-1 touch-none overflow-hidden rounded-[20px] bg-well ${view.zoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-ew-resize'}`}
+        className={`relative min-h-0 flex-1 touch-none overflow-hidden rounded-[14px] bg-well ${view.zoom > 1 ? 'cursor-grab active:cursor-grabbing' : 'cursor-ew-resize'}`}
         onDoubleClick={() => {
           setSplit(0.5);
           setView({ zoom: 1, x: 0, y: 0 });
@@ -110,11 +123,16 @@ export function CompareImages({ before, after, beforeLabel, afterLabel, busy }: 
           const rect = e.currentTarget.getBoundingClientRect();
           const near = Math.abs(e.clientX - rect.left - split * rect.width) < 26;
           drag.current = { what: view.zoom > 1 && !near ? 'picture' : 'split', x: e.clientX, y: e.clientY };
+          // Pressed away from the edge, the edge comes to the hand
           if (drag.current.what === 'split') moveSplit(e.clientX);
         }}
         onPointerMove={(e) => {
           const from = drag.current;
           if (!from) return;
+          if (!held) {
+            if (Math.hypot(e.clientX - from.x, e.clientY - from.y) < 3) return;
+            setHeld(true);
+          }
           if (from.what === 'split') return moveSplit(e.clientX);
           const dx = e.clientX - from.x;
           const dy = e.clientY - from.y;
@@ -122,19 +140,19 @@ export function CompareImages({ before, after, beforeLabel, afterLabel, busy }: 
           from.y = e.clientY;
           setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
         }}
-        onPointerUp={() => (drag.current = null)}
-        onPointerCancel={() => (drag.current = null)}
+        onPointerUp={release}
+        onPointerCancel={release}
       >
         {differences ? (
           <Differences before={before} after={after} className="absolute" style={frame} />
         ) : (
           <>
-            <div className="absolute inset-0" style={{ clipPath: `inset(0 0 0 ${edge * 100}%)` }}>
+            <div className="absolute inset-0" style={{ clipPath: `inset(0 0 0 ${edge * 100}%)`, transition: glide(['clip-path'], 640) }}>
               <div className="checker absolute" style={frame}>
                 <img src={after} alt={afterLabel} draggable={false} className={`size-full object-contain transition-opacity duration-200 ${busy ? 'opacity-50' : ''}`} />
               </div>
             </div>
-            <div className="absolute inset-0" style={{ clipPath: `inset(0 ${(1 - edge) * 100}% 0 0)` }}>
+            <div className="absolute inset-0" style={{ clipPath: `inset(0 ${(1 - edge) * 100}% 0 0)`, transition: glide(['clip-path'], 640) }}>
               <div className="checker absolute" style={frame}>
                 <img src={before} alt={beforeLabel} draggable={false} className="size-full object-contain" onLoad={(e) => setNatural({ width: e.currentTarget.naturalWidth || 800, height: e.currentTarget.naturalHeight || 600 })} />
               </div>
@@ -153,10 +171,10 @@ export function CompareImages({ before, after, beforeLabel, afterLabel, busy }: 
                   e.preventDefault();
                   setSplit((v) => Math.min(1, Math.max(0, v + step)));
                 }}
-                className="absolute inset-y-0 w-[3px] -translate-x-1/2 cursor-ew-resize bg-white shadow-[0_0_0_1px_rgb(20_23_43/0.35)]"
-                style={{ left: `${split * 100}%` }}
+                className="absolute inset-y-0 w-[3px] -translate-x-1/2 cursor-ew-resize bg-white shadow-[0_0_0_1px_rgb(0_0_0/0.28)]"
+                style={{ left: `${split * 100}%`, transition: glide(['left'], 640) }}
               >
-                <span className="absolute left-1/2 top-1/2 grid h-11 w-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-white text-[#14172b] shadow-[0_0_0_1px_rgb(20_23_43/0.35)]">
+                <span className="absolute left-1/2 top-1/2 grid h-11 w-8 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-white text-black shadow-[0_0_0_1px_rgb(0_0_0/0.2),0_6px_16px_rgb(0_0_0/0.25)] transition-[scale] duration-200 ease-out active:scale-90">
                   <ArrowsHorizontal size={17} weight="bold" />
                 </span>
               </div>
@@ -170,7 +188,7 @@ export function CompareImages({ before, after, beforeLabel, afterLabel, busy }: 
           </>
         )}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 pt-3">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 px-1 pt-2.5">
         <Choice
           label={tr('放大', 'Zoom')}
           value={ZOOMS.find((z) => Math.abs(z - view.zoom) < 0.05)}
@@ -178,7 +196,7 @@ export function CompareImages({ before, after, beforeLabel, afterLabel, busy }: 
           onChange={(zoom) => zoomTo(zoom ?? 1)}
         />
         <Toggle label={tr('只看差别', 'Differences only')} title={tr('变了的地方会亮起来，越亮差得越多', 'Lights up what changed, brighter for more')} on={differences} onChange={setDifferences} />
-        <p className="ml-auto text-[13px] text-soft">
+        <p className="ml-auto pr-2 text-[13px] text-soft">
           {differences
             ? tr('越亮的地方差得越多，全黑就是一模一样', 'Brighter means more different. Black means the same')
             : tr('按住空格看原图，滚轮放大', 'Hold space for the original, scroll to zoom')}
@@ -190,7 +208,7 @@ export function CompareImages({ before, after, beforeLabel, afterLabel, busy }: 
 
 function Tag({ side, shown, children }: { side: 'left' | 'right'; shown: boolean; children: string }) {
   return (
-    <span className={`pointer-events-none absolute top-3 rounded-lg bg-[#14172b] px-2.5 py-1 text-[13px] font-medium text-white transition-opacity duration-150 ${side === 'left' ? 'left-3' : 'right-3'} ${shown ? '' : 'opacity-0'}`}>
+    <span className={`pointer-events-none absolute top-3 rounded-full bg-black px-3 py-1 text-[13px] font-medium text-white transition-opacity duration-150 ${side === 'left' ? 'left-3' : 'right-3'} ${shown ? '' : 'opacity-0'}`}>
       {children}
     </span>
   );
@@ -241,5 +259,5 @@ function Differences({ before, after, className, style }: { before: string; afte
       current = false;
     };
   }, [before, after]);
-  return <canvas ref={canvas} role="img" aria-label={tr('两张图的差别', 'Differences between the pictures')} className={`${className} bg-[#050714]`} style={style} />;
+  return <canvas ref={canvas} role="img" aria-label={tr('两张图的差别', 'Differences between the pictures')} className={`${className} bg-black`} style={style} />;
 }

@@ -1,18 +1,21 @@
 import { useRef, useState } from 'react';
-import { Reorder } from 'motion/react';
+import { AnimatePresence, Reorder, motion } from 'motion/react';
 import { FilePdf, Plus, Trash, X } from '@phosphor-icons/react';
 import type { PdfImagePageSize, UploadedFileItem } from '../../shared/types';
 import type { Converter, HistoryRecord } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
 import { categoryOf, labelOf } from '../form/formats';
 import { plural, tr } from '../i18n/lang';
-import { Choice, IconButton, Setting } from '../ui/controls';
+import { CheckMark, Choice, IconButton, Setting } from '../ui/controls';
 import { Popover } from '../ui/layers';
+import { Digits, EASE, SETTLE } from '../ui/motion';
 import { describeChange, formatBytes } from '../utils/formatUtils';
 
 interface FileListProps {
   conv: Converter;
   selected: UploadedFileItem;
+  /** Files are being dragged over the window. */
+  reaching: boolean;
   onAdd: () => void;
   onMade: (record: HistoryRecord) => void;
 }
@@ -24,7 +27,7 @@ export const isBusy = (item: UploadedFileItem) => item.status === 'converting' |
 export const pictureOf = (format: string, category: string, previewUrl: string | undefined): string | null =>
   previewUrl && (category === 'image' || category === 'video' || format === 'pdf') ? previewUrl.replace('/api/preview/', '/api/picture/') : null;
 
-export function FileList({ conv, selected, onAdd, onMade }: FileListProps) {
+export function FileList({ conv, selected, reaching, onAdd, onMade }: FileListProps) {
   const { items } = conv;
   const list = useRef<HTMLUListElement>(null);
   const ids = items.map((i) => i.id);
@@ -32,13 +35,13 @@ export function FileList({ conv, selected, onAdd, onMade }: FileListProps) {
   const focusRow = (id: string) => requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-file="${id}"]`)?.focus());
 
   return (
-    <div className="flex w-[272px] shrink-0 flex-col pb-9">
-      <div className="flex h-14 shrink-0 items-center gap-1 pl-5 pr-3">
+    <div className="panel rise from-left relative z-10 flex max-h-full w-[264px] shrink-0 flex-col self-start">
+      <div className="flex h-[60px] shrink-0 items-center gap-0.5 pl-5 pr-2.5">
         <h2 className="heading flex-1">{tr(`${items.length} 个文件`, plural(items.length, 'file'))}</h2>
         <IconButton label={tr('清空列表', 'Clear the list')} onClick={conv.clearQueue}>
           <Trash size={17} />
         </IconButton>
-        <button type="button" className="btn btn-quiet min-h-[34px] px-2.5" onClick={onAdd}>
+        <button type="button" className="btn btn-quiet min-h-[34px] rounded-[11px] px-2.5" onClick={onAdd}>
           <Plus size={15} weight="bold" />
           {tr('添加', 'Add')}
         </button>
@@ -51,7 +54,7 @@ export function FileList({ conv, selected, onAdd, onMade }: FileListProps) {
         onReorder={conv.reorderItems}
         role="listbox"
         aria-label={tr('文件', 'Files')}
-        className="min-h-0 flex-1 space-y-0.5 overflow-y-auto py-1 pl-3 [scrollbar-width:none]"
+        className="edge-fade relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-2 [scrollbar-width:none]"
         onKeyDown={(e) => {
           const at = ids.indexOf(selected.id);
           const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
@@ -78,17 +81,31 @@ export function FileList({ conv, selected, onAdd, onMade }: FileListProps) {
           }
         }}
       >
-        {items.map((item) => (
-          <FileRow key={item.id} item={item} selected={item.id === selected.id} movable={items.length > 1} conv={conv} />
-        ))}
+        <AnimatePresence initial={false} mode="popLayout">
+          {items.map((item, i) => (
+            <FileRow key={item.id} item={item} place={i} selected={item.id === selected.id} movable={items.length > 1} conv={conv} />
+          ))}
+        </AnimatePresence>
       </Reorder.Group>
+      <AnimatePresence>
+        {reaching && (
+          <motion.p
+            initial={{ opacity: 0, y: 16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
+            transition={SETTLE}
+            className="absolute inset-x-2 bottom-2 z-10 grid h-24 max-h-[calc(100%-68px)] place-items-center rounded-[14px] bg-hue font-semibold text-on-hue"
+          >
+            {tr('松手就加进来', 'Let go to add them')}
+          </motion.p>
+        )}
+      </AnimatePresence>
       <CombineButton conv={conv} onMade={onMade} />
-      {items.length > 1 && <p className="px-5 pt-2 text-[13px] text-soft">{tr('拖动可以调整顺序', 'Drag to change the order')}</p>}
     </div>
   );
 }
 
-function FileRow({ item, selected, movable, conv }: { item: UploadedFileItem; selected: boolean; movable: boolean; conv: Converter }) {
+function FileRow({ item, place, selected, movable, conv }: { item: UploadedFileItem; place: number; selected: boolean; movable: boolean; conv: Converter }) {
   const target = { format: item.targetFormat, category: categoryOf(item.targetFormat) };
   const done = item.status === 'done' && !item.paramsDirty;
   const share = done ? 100 : item.status === 'converting' ? item.progress : 0;
@@ -106,10 +123,16 @@ function FileRow({ item, selected, movable, conv }: { item: UploadedFileItem; se
       data-file={item.id}
       onPointerDown={() => conv.setSelectedId(item.id)}
       onFocus={(e) => e.target === e.currentTarget && conv.setSelectedId(item.id)}
-      whileDrag={{ scale: 1.02 }}
-      transition={{ type: 'spring', duration: 0.35, bounce: 0.15 }}
-      className={`group relative flex items-center gap-3 rounded-l-2xl py-2 pl-2 pr-3 -outline-offset-2 ${selected ? 'bg-sheet' : 'hover:bg-[color-mix(in_srgb,var(--sheet)_45%,transparent)]'}`}
+      title={movable ? tr('拖动可以调整顺序', 'Drag to change the order') : undefined}
+      initial={{ opacity: 0, x: -28 }}
+      animate={{ opacity: 1, x: 0, transition: { duration: 0.42, ease: EASE, delay: Math.min(place, 12) * 0.035 } }}
+      exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.14 } }}
+      whileDrag={{ scale: 1.03, zIndex: 2 }}
+      transition={SETTLE}
+      className="group relative flex items-center gap-3 rounded-[14px] py-2 pl-2 pr-3 -outline-offset-2"
     >
+      {selected && <motion.span layoutId="chosen file" transition={SETTLE} className="absolute inset-0 rounded-[14px] bg-well" />}
+      <span className="absolute inset-0 rounded-[14px] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-aria-[selected=false]:bg-[color-mix(in_srgb,var(--well)_60%,transparent)]" />
       <span className="relative size-11 shrink-0">
         <FormIcon format={item.sourceFormat} category={item.category} size={44} picture={picture} className={share > 0 && share < 100 ? 'opacity-45' : ''} />
         <span
@@ -119,7 +142,7 @@ function FileRow({ item, selected, movable, conv }: { item: UploadedFileItem; se
           <FormIcon {...target} size={44} picture={done && item.result ? pictureOf(target.format, target.category, item.result.previewUrl) : null} />
         </span>
       </span>
-      <span className="min-w-0 flex-1">
+      <span className="relative min-w-0 flex-1">
         <span className="block truncate font-medium" title={item.nativePath ?? item.originalName}>
           {item.originalName}
         </span>
@@ -129,7 +152,9 @@ function FileRow({ item, selected, movable, conv }: { item: UploadedFileItem; se
           </span>
           <span className="shrink-0">
             {item.status === 'converting' ? (
-              `${Math.round(item.progress)}%`
+              <span className="font-semibold">
+                <Digits value={`${Math.round(item.progress)}%`} />
+              </span>
             ) : item.status === 'queued' ? (
               <span className="text-soft">{tr('排队中', 'Waiting')}</span>
             ) : item.status === 'error' ? (
@@ -149,7 +174,7 @@ function FileRow({ item, selected, movable, conv }: { item: UploadedFileItem; se
         title={tr('移除', 'Remove')}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={() => conv.removeItem(item.id)}
-        className="absolute right-2 top-1.5 grid size-6 place-items-center rounded-lg bg-well text-soft opacity-0 hover:text-ink group-hover:opacity-100"
+        className="absolute right-2 top-1.5 grid size-6 place-items-center rounded-lg bg-sheet text-soft opacity-0 shadow-[var(--lid-shadow)] transition-[opacity,color,scale] duration-150 hover:text-ink active:scale-90 group-hover:opacity-100"
       >
         <X size={12} weight="bold" />
       </button>
@@ -186,8 +211,8 @@ function CombineButton({ conv, onMade }: { conv: Converter; onMade: (record: His
   };
 
   return (
-    <div className="px-3 pt-3">
-      <button ref={button} type="button" aria-expanded={open} className="btn w-full bg-sheet hover:bg-well" onClick={() => setOpen(!open)}>
+    <div className="shrink-0 border-t border-line p-2.5">
+      <button ref={button} type="button" aria-expanded={open} className="btn btn-quiet w-full" onClick={() => setOpen(!open)}>
         <FilePdf size={17} />
         {both
           ? tr('合成一个 PDF', 'Combine into one PDF')
@@ -225,9 +250,7 @@ function CombineButton({ conv, onMade }: { conv: Converter; onMade: (record: His
                 }
               >
                 <span className="tick">
-                  <svg width="11" height="9" viewBox="0 0 11 9" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="m1 4.5 3 3L10 1" />
-                  </svg>
+                  <CheckMark />
                 </span>
                 <span className="min-w-0 truncate">{f.originalName}</span>
               </button>

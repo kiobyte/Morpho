@@ -4,10 +4,13 @@ import { ArrowsClockwise, Check, DotsThree, FolderOpen, Plus, Trash, Warning } f
 import type { EngineCapabilities, FormatCategory, FormatDefinition, UserPreset, WatchActivityEvent, WatchRule } from '../../shared/types';
 import type { Converter } from '../hooks/useConverter';
 import { FormIcon, MorphIcon } from '../form/FormIcon';
+import { StageSlot } from '../form/Stage';
 import { categoryOf, labelOf } from '../form/formats';
 import { CATEGORIES, categoryName, getLang, plural, said, tr } from '../i18n/lang';
 import { Choice, IconButton, Switch, SwitchLine, Tick, isComposing } from '../ui/controls';
+import { useAccent } from '../ui/accent';
 import { Confirm, Popover } from '../ui/layers';
+import { Digits, SETTLE } from '../ui/motion';
 import { formatRelativeTime } from '../utils/formatUtils';
 import { soundEngine } from '../utils/soundEngine';
 import { BackgroundSwitches } from './BackgroundSwitches';
@@ -121,95 +124,139 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
     showToast(done > 0 ? tr(`转换了 ${done} 个文件`, `Converted ${plural(done, 'file')}`) : tr('没有新的文件', 'Nothing new in the folder'), done > 0 ? 'success' : 'info');
   };
 
+  const shown = draft ?? NEW_RULE;
+  const target = presets.find((p) => p.id === shown.presetId)?.targetFormat ?? shown.targetFormat;
+  useAccent(rules?.length === 0 || draft ? categoryOf(target) : null);
+
   const total = rules?.reduce((sum, r) => sum + r.processedCount, 0) ?? 0;
 
   return (
-    <section className="mx-3 mb-3 flex h-[calc(100%-12px)] overflow-hidden rounded-[28px] bg-sheet">
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex shrink-0 items-start gap-4 px-9 pb-2 pt-7">
-          <div className="mr-auto">
-            <h1 className="title">{tr('放进文件夹，就转好了', 'Drop it in a folder, and it is done')}</h1>
-            {total > 0 && <p className="mt-1 text-soft">{tr(`到现在自动转换了 ${total} 个文件`, `${plural(total, 'file')} converted so far`)}</p>}
+    <>
+      {rules?.length === 0 ? (
+        <section className="flex h-full flex-col items-center overflow-y-auto px-6 pb-6 text-center">
+          <Demonstration from={sourceOf(shown, caps)} to={target} />
+          <div className="relative z-10 flex max-w-[760px] flex-col items-center">
+            <h1 className="rise text-[clamp(30px,3.7vw,50px)] font-black leading-tight tracking-[-0.03em]" style={{ '--d': 1 } as React.CSSProperties}>
+              {tr('放进文件夹，就转好了', 'Drop it in a folder, and it is done')}
+            </h1>
+            <div className="rise mt-2" style={{ '--d': 2 } as React.CSSProperties}>
+              <Sentence caps={caps} presets={presets} rule={shown} big onChange={(patch) => setDraft({ ...shown, ...patch })} />
+            </div>
+            <div className="rise mt-5 flex flex-col items-center gap-2.5" style={{ '--d': 3 } as React.CSSProperties}>
+              <button type="button" className="btn btn-main h-[52px] rounded-full px-8 text-[16px]" disabled={!draft?.watchDir || saving} onClick={() => void create()}>
+                {tr('开始监控', 'Start watching')}
+              </button>
+              <p className="text-soft">
+                {draft?.watchDir
+                  ? tr('新文件写完整以后才会开始转，不会碰到下载了一半的文件。', 'A new file is converted once it is written completely, so half a download is never touched.')
+                  : tr('点带下划线的字来改，先选一个文件夹', 'Click the underlined words to change them. Start with a folder')}
+              </p>
+            </div>
+            <div className="rise from-below mt-5 flex flex-wrap justify-center gap-1.5" style={{ '--d': 5 } as React.CSSProperties}>
+              {IDEAS.map((idea) => (
+                <button
+                  key={idea.zh}
+                  type="button"
+                  className="btn btn-raised gap-2 rounded-full pl-2.5 pr-4 font-medium"
+                  onClick={() => {
+                    soundEngine.playSnap();
+                    setDraft({ ...shown, ...idea.draft });
+                  }}
+                >
+                  <span className="flex gap-0.5">
+                    <FormIcon format={idea.from} category={categoryOf(idea.from)} size={20} />
+                    <FormIcon format={idea.draft.targetFormat!} category={categoryOf(idea.draft.targetFormat!)} size={20} />
+                  </span>
+                  {tr(idea.zh, idea.en)}
+                </button>
+              ))}
+            </div>
           </div>
-          {!draft && Boolean(rules?.length) && (
-            <button type="button" className="btn btn-main" onClick={() => setDraft(NEW_RULE)}>
-              <Plus size={15} weight="bold" />
-              {tr('加一条', 'Add a rule')}
-            </button>
-          )}
-        </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8 pt-3">
-          <AnimatePresence initial={false}>
-            {(draft || rules?.length === 0) && (
-              <motion.div key="new" initial={{ opacity: 0, scale: 0.98 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, transition: { duration: 0.1 } }} transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }} className="mb-3 rounded-[22px] bg-well px-5 py-6">
-                <Sentence caps={caps} presets={presets} rule={draft ?? NEW_RULE} big onChange={(patch) => setDraft({ ...(draft ?? NEW_RULE), ...patch })} />
-                <div className="mt-6 flex items-center gap-2">
-                  <button type="button" className="btn btn-main h-11 rounded-full px-6" disabled={!draft?.watchDir || saving} onClick={() => void create()}>
-                    {tr('开始监控', 'Start watching')}
-                  </button>
-                  {Boolean(rules?.length) && (
-                    <button type="button" className="btn btn-quiet" onClick={() => setDraft(null)}>
-                      {tr('取消', 'Cancel')}
-                    </button>
+        </section>
+      ) : (
+        rules && (
+          <div className="flex h-full gap-3 px-3 pb-3">
+            <section className="panel rise from-below relative z-10 flex min-w-0 flex-1 flex-col overflow-hidden">
+              <header className="flex shrink-0 items-start gap-4 px-8 pb-2 pt-6">
+                <div className="mr-auto">
+                  <h1 className="title">{tr('放进文件夹，就转好了', 'Drop it in a folder, and it is done')}</h1>
+                  {total > 0 && (
+                    <p className="mt-1 flex items-baseline gap-[0.3em] text-soft">
+                      {tr('到现在自动转换了', '')}
+                      <Digits value={String(total)} className="font-semibold text-ink" />
+                      {tr('个文件', total === 1 ? 'file converted so far' : 'files converted so far')}
+                    </p>
                   )}
-                  {!draft?.watchDir && <p className="ml-1 text-soft">{tr('点蓝色的字来改，先选一个文件夹', 'Click the blue words to change them. Start with a folder')}</p>}
                 </div>
-                {rules?.length === 0 && (
-                  <div className="mt-7 flex flex-wrap gap-1.5 border-t border-line pt-5">
-                    {IDEAS.map((idea) => (
-                      <button
-                        key={idea.zh}
-                        type="button"
-                        className="btn btn-quiet gap-2 px-2.5"
-                        onClick={() => {
-                          soundEngine.playSnap();
-                          setDraft({ ...(draft ?? NEW_RULE), ...idea.draft });
-                        }}
-                      >
-                        <span className="flex">
-                          <FormIcon format={idea.from} category={categoryOf(idea.from)} size={22} />
-                          <FormIcon format={idea.draft.targetFormat!} category={categoryOf(idea.draft.targetFormat!)} size={22} className="-ml-1.5" />
-                        </span>
-                        {tr(idea.zh, idea.en)}
-                      </button>
-                    ))}
-                  </div>
+                <button type="button" className={`btn btn-main transition-[opacity,scale] ${draft ? 'pointer-events-none scale-95 opacity-0' : ''}`} disabled={draft !== null} onClick={() => setDraft(NEW_RULE)}>
+                  <Plus size={15} weight="bold" />
+                  {tr('加一条', 'Add a rule')}
+                </button>
+              </header>
+              <div className="edge-fade min-h-0 flex-1 overflow-y-auto px-4 pb-8 pt-2">
+                <AnimatePresence initial={false} mode="popLayout">
+                  {draft && (
+                    <motion.div
+                      key="new"
+                      layout="position"
+                      initial={{ opacity: 0, scale: 0.96, y: -10 }}
+                      animate={{ opacity: 1, scale: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
+                      transition={SETTLE}
+                      className="mb-3 rounded-[18px] bg-well px-5 py-5"
+                    >
+                      <Sentence caps={caps} presets={presets} rule={draft} big onChange={(patch) => setDraft({ ...draft, ...patch })} />
+                      <div className="mt-5 flex items-center gap-2">
+                        <button type="button" className="btn btn-main h-11 rounded-full px-6" disabled={!draft.watchDir || saving} onClick={() => void create()}>
+                          {tr('开始监控', 'Start watching')}
+                        </button>
+                        <button type="button" className="btn btn-quiet h-11 rounded-full" onClick={() => setDraft(null)}>
+                          {tr('取消', 'Cancel')}
+                        </button>
+                        {!draft.watchDir && <p className="ml-1 text-soft">{tr('点带下划线的字来改，先选一个文件夹', 'Click the underlined words to change them. Start with a folder')}</p>}
+                      </div>
+                    </motion.div>
+                  )}
+                  {rules.map((rule) => (
+                    <motion.div key={rule.id} layout="position" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }} transition={SETTLE}>
+                      <Rule
+                        rule={rule}
+                        caps={caps}
+                        presets={presets}
+                        last={activity.find((e) => e.ruleId === rule.id)}
+                        onChange={(patch) => change(rule, patch)}
+                        onToggle={(enabled) => void send(urlOf(rule), 'PUT', { enabled })}
+                        onScan={() => scan(rule)}
+                        onRemove={() => setLeaving(rule)}
+                      />
+                    </motion.div>
+                  ))}
+                </AnimatePresence>
+              </div>
+            </section>
+            <aside className="panel rise from-right relative z-10 flex max-h-full w-[304px] shrink-0 flex-col self-start" style={{ '--d': 2 } as React.CSSProperties} aria-label={tr('最近', 'Recent')}>
+              <h2 className="heading shrink-0 px-5 pb-2 pt-5">{tr('最近发生的', 'What happened')}</h2>
+              <ul className="edge-fade min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
+                <AnimatePresence initial={false} mode="popLayout">
+                  {activity.slice(0, 40).map((event) => (
+                    <motion.li key={event.id} layout="position" initial={{ opacity: 0, y: -16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={SETTLE}>
+                      <Activity event={event} rule={rules.find((r) => r.id === event.ruleId)} />
+                    </motion.li>
+                  ))}
+                </AnimatePresence>
+                {activity.length === 0 && (
+                  <li className="px-2.5 pb-2 text-soft">{tr('还没有动静。新文件写完整以后才会开始转，不会碰到下载了一半的文件。', 'Nothing yet. A new file is converted once it is written completely, so half a download is never touched.')}</li>
                 )}
-              </motion.div>
-            )}
-            {rules?.map((rule) => (
-              <motion.div key={rule.id} layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, transition: { duration: 0.12 } }} transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}>
-                <Rule
-                  rule={rule}
-                  caps={caps}
-                  presets={presets}
-                  last={activity.find((e) => e.ruleId === rule.id)}
-                  onChange={(patch) => change(rule, patch)}
-                  onToggle={(enabled) => void send(urlOf(rule), 'PUT', { enabled })}
-                  onScan={() => scan(rule)}
-                  onRemove={() => setLeaving(rule)}
-                />
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        </div>
-      </div>
-      <aside className="flex w-[312px] shrink-0 flex-col border-l border-line" aria-label={tr('最近', 'Recent')}>
-        <h2 className="heading shrink-0 px-6 pb-2 pt-7">{tr('最近发生的', 'What happened')}</h2>
-        <ul className="min-h-0 flex-1 overflow-y-auto px-3.5 pb-4">
-          {activity.slice(0, 40).map((event) => (
-            <Activity key={event.id} event={event} rule={rules?.find((r) => r.id === event.ruleId)} />
-          ))}
-          {activity.length === 0 && (
-            <li className="px-2.5 text-soft">{tr('还没有动静。新文件写完整以后才会开始转，不会碰到下载了一半的文件。', 'Nothing yet. A new file is converted once it is written completely, so half a download is never touched.')}</li>
-          )}
-        </ul>
-        {window.morphoDesktop && (
-          <div className="shrink-0 border-t border-line px-6 py-5">
-            <BackgroundSwitches />
+              </ul>
+              {window.morphoDesktop && (
+                <div className="shrink-0 border-t border-line px-5 py-5">
+                  <BackgroundSwitches />
+                </div>
+              )}
+            </aside>
           </div>
-        )}
-      </aside>
+        )
+      )}
       <Confirm
         open={leaving !== null}
         title={tr('不再监控这个文件夹？', 'Stop watching this folder?')}
@@ -218,7 +265,32 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
         onConfirm={() => void send(urlOf(leaving!), 'DELETE')}
         onClose={() => setLeaving(null)}
       />
-    </section>
+    </>
+  );
+}
+
+/** The kind of file a rule waits for. */
+function sourceOf(d: Draft, caps: EngineCapabilities): string {
+  if (d.filterMode === 'category' && d.categories?.[0]) return TYPICAL[d.categories[0]];
+  return inputsOf(d, caps)[0]?.id ?? 'png';
+}
+
+/** Does once what the sentence says, each time the sentence is changed. */
+function Demonstration({ from, to }: { from: string; to: string }) {
+  const [turned, setTurned] = useState('');
+  const id = `${from} ${to}`;
+  useEffect(() => {
+    const t = window.setTimeout(() => setTurned(id), 1100);
+    return () => window.clearTimeout(t);
+  }, [id]);
+  return (
+    <StageSlot
+      id={`rule ${from}`}
+      from={{ format: from, category: categoryOf(from) }}
+      to={{ format: to, category: categoryOf(to) }}
+      progress={turned === id ? 1 : 0}
+      className="min-h-[180px] w-full flex-1"
+    />
   );
 }
 
@@ -245,8 +317,7 @@ function Rule({
   const [open, setOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
   const busy = last?.status === 'converting' || last?.status === 'detected' || scanning;
-  const from = useMemo(() => inputsOf(rule, caps)[0]?.id, [rule, caps]);
-  const source = rule.filterMode === 'category' && rule.categories?.[0] ? TYPICAL[rule.categories[0]] : (from ?? 'png');
+  const source = useMemo(() => sourceOf(rule, caps), [rule, caps]);
   const shown = busy ? rule.targetFormat : source;
   const problem =
     rule.state === 'folder-missing'
@@ -256,7 +327,7 @@ function Rule({
         : null;
 
   return (
-    <div className="group flex items-start gap-4 rounded-[22px] px-4 py-4 hover:bg-well">
+    <div className="group flex items-start gap-4 rounded-[18px] px-4 py-4 transition-colors duration-150 hover:bg-well">
       <span className={`mt-0.5 shrink-0 transition-opacity ${rule.enabled ? '' : 'opacity-30'}`}>
         <MorphIcon format={shown} category={categoryOf(shown)} size={44} />
       </span>
@@ -350,9 +421,11 @@ function Slot({ label, width, empty, value, title, children }: { label: string; 
         aria-expanded={open}
         title={title}
         onClick={() => setOpen(!open)}
-        className={`-mx-[0.02em] inline max-w-full rounded-md px-[0.08em] text-left font-bold text-blue-ink underline decoration-[1.5px] underline-offset-[0.26em] transition-colors hover:bg-tint ${open ? 'bg-tint' : ''} ${empty ? 'decoration-dashed' : 'decoration-[color-mix(in_srgb,var(--blue-ink)_40%,transparent)]'}`}
+        className={`-mx-[0.02em] inline max-w-full rounded-lg px-[0.1em] text-left font-bold text-hue-ink underline decoration-2 underline-offset-[0.26em] transition-[background-color,color] duration-300 hover:bg-tint ${open ? 'bg-tint' : ''} ${empty ? 'decoration-dashed' : 'decoration-[color-mix(in_srgb,var(--hue-ink)_40%,transparent)]'}`}
       >
-        {value}
+        <span key={typeof value === 'string' ? value : ''} className="word">
+          {value}
+        </span>
       </button>
       <Popover anchor={button} open={open} width={width} label={label} onClose={() => setOpen(false)}>
         {children(() => setOpen(false))}
@@ -465,7 +538,7 @@ function Sentence({ rule, caps, presets, big, onChange }: { rule: Draft; caps: E
         <div className="space-y-4 p-2.5">
           <div className="space-y-2">
             <button type="button" role="radio" aria-checked={!rule.outputDir} className="menu-item -mx-1 w-[calc(100%+8px)]" onClick={() => onChange({ outputDir: undefined })}>
-              <Check size={16} weight="bold" className={rule.outputDir ? 'invisible' : 'text-blue-ink'} />
+              <Check size={16} weight="bold" className={rule.outputDir ? 'invisible' : 'text-hue-ink'} />
               <span>
                 <span className="block font-medium">Morpho Output</span>
                 <span className="block text-[13px] text-soft">{tr('在被监控的文件夹里新建一个', 'A new folder inside the watched one')}</span>
@@ -483,7 +556,7 @@ function Sentence({ rule, caps, presets, big, onChange }: { rule: Draft; caps: E
   );
 
   return (
-    <p className={`${big ? 'text-[25px] font-semibold leading-[1.7]' : 'text-[17px] font-medium leading-[1.75]'} max-w-[34em]`}>
+    <p className={`${big ? 'text-balance text-[clamp(19px,1.75vw,24px)] font-semibold leading-[1.7]' : 'text-[17px] font-medium leading-[1.75]'} max-w-[34em]`}>
       {getLang() === 'zh' ? (
         <>
           当 {folder} 里出现 {what}，变成 {into}，放进 {out}。
@@ -507,7 +580,7 @@ function Targets({ rule, caps, presets, onFormat, onPreset }: { rule: Draft; cap
         <button key={p.id} type="button" className="menu-item" onClick={() => onPreset(p)}>
           <FormIcon format={p.targetFormat} category={categoryOf(p.targetFormat)} size={26} />
           <span className="min-w-0 flex-1 truncate font-medium">{p.name}</span>
-          {rule.presetId === p.id && <Check size={16} weight="bold" className="text-blue-ink" />}
+          {rule.presetId === p.id && <Check size={16} weight="bold" className="text-hue-ink" />}
         </button>
       ))}
       {CATEGORIES.map((category) => {
@@ -557,15 +630,11 @@ function Activity({ event, rule }: { event: WatchActivityEvent; rule?: WatchRule
       </span>
     </>
   );
-  return (
-    <li>
-      {reveal ? (
-        <button type="button" className="menu-item items-start" title={tr('打开所在文件夹', 'Show in folder')} onClick={reveal}>
-          {line}
-        </button>
-      ) : (
-        <div className="flex items-start gap-2.5 px-2.5 py-2">{line}</div>
-      )}
-    </li>
+  return reveal ? (
+    <button type="button" className="menu-item items-start" title={tr('打开所在文件夹', 'Show in folder')} onClick={reveal}>
+      {line}
+    </button>
+  ) : (
+    <div className="flex items-start gap-2.5 px-2.5 py-2">{line}</div>
   );
 }
