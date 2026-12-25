@@ -28,7 +28,7 @@ const MAX_TEXT_BYTES = 256 * 1024 * 1024;
 const MAX_ZIP_ENTRIES = 65_535;
 
 /** node-tar reads a leading "@" as "the contents of this archive", as in the npm folder @scope. */
-export function tarNames(names: string[]): string[] {
+function tarNames(names: string[]): string[] {
   return names.map((name) => (name.startsWith('@') ? `./${name}` : name));
 }
 
@@ -46,8 +46,50 @@ function lazyFileStream(filePath: string): Readable {
   );
 }
 
+/** ZIP stores local wall time without a zone, which JSZip reads and writes as if it were UTC. */
+export function zipDate(date = new Date()): Date {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+}
+
+function fromZipDate(date: Date): Date {
+  return new Date(
+    date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds()
+  );
+}
+
+/**
+ * Unix permissions by entry name. They are carried along separately because Windows has nowhere to keep them, and because
+ * unpacking with them could leave files that cannot be read or deleted.
+ */
+type EntryModes = Map<string, number>;
+
+const entryKey = (name: string): string => path.posix.normalize(name.replace(/^\/+/, '')).replace(/\/$/, '');
+
+/** Packs files and folders from `rootDir`; `gzipLevel` null makes a plain TAR. */
+export async function writeTar(
+  rootDir: string,
+  names: string[],
+  outputPath: string,
+  gzipLevel: number | null,
+  signal?: AbortSignal,
+  modes: EntryModes = new Map()
+): Promise<void> {
+  const pack = tar.create(
+    {
+      cwd: rootDir,
+      gzip: gzipLevel === null ? false : { level: gzipLevel },
+      onWriteEntry: (entry) => {
+        entry.mode = modes.get(entryKey(entry.path)) ?? entry.mode;
+      },
+    },
+    tarNames(names)
+  );
+  await pipeline(pack, createWriteStream(outputPath), { signal });
+}
+
 async function writeZip(zip: JSZip, outputPath: string, signal?: AbortSignal): Promise<void> {
-  await pipeline(zip.generateNodeStream({ type: 'nodebuffer' }) as unknown as Readable, createWriteStream(outputPath), { signal });
+  const stream = zip.generateNodeStream({ type: 'nodebuffer', platform: 'UNIX' }); // the only one that has permissions
+  await pipeline(stream as unknown as Readable, createWriteStream(outputPath), { signal });
 }
 
 export interface ArchiveConvertResult {
@@ -168,15 +210,49 @@ async function isEmptyTar(inputPath: string): Promise<boolean> {
   return head.length >= 512 && head.every((byte) => byte === 0);
 }
 
+interface GzipHeader {
+  name?: string;
+  modified?: Date;
+}
+
+async function readGzipHeader(inputPath: string): Promise<GzipHeader> {
+  const handle = await fs.open(inputPath, 'r');
+  try {
+    const { bytesRead, buffer } = await handle.read(Buffer.alloc(4096), 0, 4096, 0);
+    const head = buffer.subarray(0, bytesRead);
+    if (head.length < 10) return {};
+    const seconds = head.readUInt32LE(4);
+    const flags = head[3];
+    let offset = 10;
+    if (flags & 0x04) offset += 2 + head.readUInt16LE(offset); // extra field
+    const end = flags & 0x08 ? head.indexOf(0, offset) : -1;
+    return {
+      name: end > offset ? decodeText(head.subarray(offset, end)) : undefined,
+      modified: seconds > 0 ? new Date(seconds * 1000) : undefined,
+    };
+  } catch {
+    return {};
+  } finally {
+    await handle.close();
+  }
+}
+
+/** What the file inside a .gz is called: the archive's own name without ".gz", like gunzip does, or the stored name. */
+function gzipContentName(archiveName: string, storedName?: string): string {
+  const fromArchive = /\.gz(ip)?$/i.test(archiveName) ? path.basename(archiveName).replace(/\.gz(ip)?$/i, '') : '';
+  const name = fromArchive || path.win32.basename(storedName ?? '') || path.basename(archiveName);
+  return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+$|[. ]+$/g, '').slice(0, 200) || 'decompressed.bin';
+}
+
 /** Symbolic links are left out. Without them, hard links can only point at files from the same archive. */
 async function unpackTar(
   inputPath: string,
   destination: string,
   budget: UnpackBudget,
+  modes: EntryModes,
   signal?: AbortSignal
 ): Promise<{ links: number; refused: number }> {
   const sizes = new Map<string, number>();
-  const key = (name: string) => path.posix.normalize(name.replace(/^\/+/, '')).replace(/\/$/, '');
   let links = 0;
   let refused = 0;
   try {
@@ -188,15 +264,20 @@ async function unpackTar(
         if (code !== 'TAR_ENTRY_INFO') refused++;
       },
       filter: (name, entry) => {
-        const { type, size, linkpath } = entry as tar.ReadEntry;
+        const header = entry as tar.ReadEntry;
+        const { type, size, linkpath, mode } = header;
         if (type === 'SymbolicLink') {
           links++;
           return false;
         }
         // A hard link takes no space here, but it becomes a full copy in the new archive
-        const bytes = type === 'Link' ? (sizes.get(key(linkpath ?? '')) ?? 0) : (size ?? 0);
+        const bytes = type === 'Link' ? (sizes.get(entryKey(linkpath ?? '')) ?? 0) : (size ?? 0);
         budget.add(bytes, 1);
-        sizes.set(key(name), bytes);
+        sizes.set(entryKey(name), bytes);
+        if (mode !== undefined && type !== 'Link') {
+          modes.set(entryKey(name), mode & 0o777);
+          header.mode = mode | (type === 'Directory' ? 0o700 : 0o600);
+        }
         return true;
       },
     });
@@ -308,37 +389,44 @@ export async function packSingleFileToArchive(
   outputPath: string,
   options: ConversionOptions,
   tempDir: string,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
 ): Promise<ArchiveConvertResult> {
   const level = Math.min(9, Math.max(1, options.compressionLevel ?? 6));
   onProgress?.(25, `正在打包 ${originalName} -> ${targetFormat.toUpperCase()}`);
-
-  const rawBuf = await fs.readFile(inputPath);
+  const source = await fs.stat(inputPath);
 
   if (targetFormat === 'gz') {
-    const gzBuf = await gzip(rawBuf, { level });
-    await fs.writeFile(outputPath, gzBuf);
+    await pipeline(createReadStream(inputPath), zlib.createGzip({ level }), createWriteStream(outputPath), { signal });
     onProgress?.(100, 'Gzip 压缩完成');
     return {
       outputPath,
       engineUsed: 'Node zlib (gzip)',
       metadata: { entries: 1, format: 'GZ' },
-      archiveEntries: [{ name: originalName, size: rawBuf.length, compressedSize: gzBuf.length, isDir: false }],
+      archiveEntries: [
+        { name: originalName, size: source.size, compressedSize: (await fs.stat(outputPath)).size, isDir: false },
+      ],
       commandSummary: `gzip -${level} ${originalName}`,
     };
   }
 
   if (targetFormat === 'zip') {
     const zip = new JSZip();
-    zip.file(originalName, rawBuf, { compression: 'DEFLATE', compressionOptions: { level } });
-    const zipBuf = await zip.generateAsync({ type: 'nodebuffer' });
-    await fs.writeFile(outputPath, zipBuf);
+    zip.file(originalName, lazyFileStream(inputPath), {
+      date: zipDate(source.mtime),
+      unixPermissions: 0o100000 | (process.platform === 'win32' ? 0o644 : source.mode & 0o777),
+      compression: 'DEFLATE',
+      compressionOptions: { level },
+    });
+    await writeZip(zip, outputPath, signal);
     onProgress?.(100, 'ZIP 归档完成');
     return {
       outputPath,
       engineUsed: 'JSZip (DEFLATE)',
       metadata: { entries: 1, format: 'ZIP' },
-      archiveEntries: [{ name: originalName, size: rawBuf.length, compressedSize: zipBuf.length, isDir: false }],
+      archiveEntries: [
+        { name: originalName, size: source.size, compressedSize: (await fs.stat(outputPath)).size, isDir: false },
+      ],
       commandSummary: `zip -${level} ${originalName}`,
     };
   }
@@ -348,33 +436,27 @@ export async function packSingleFileToArchive(
   await fs.mkdir(stageDir, { recursive: true });
   try {
     const safeName = path.basename(originalName);
-    await fs.writeFile(path.join(stageDir, safeName), rawBuf);
+    await fs.copyFile(inputPath, path.join(stageDir, safeName));
+    await fs.utimes(path.join(stageDir, safeName), source.atime, source.mtime);
     if (targetFormat === '7z') {
       const cmd = await resolveSevenZipCommand();
-      await runSevenZip(cmd, sevenZipPackArgs(outputPath, level), stageDir);
+      await runSevenZip(cmd, sevenZipPackArgs(outputPath, level), stageDir, signal);
       onProgress?.(100, '7Z 归档完成');
       return {
         outputPath,
         engineUsed: '7-Zip (LZMA2)',
         metadata: { entries: 1, format: '7Z' },
-        archiveEntries: [{ name: safeName, size: rawBuf.length, isDir: false }],
+        archiveEntries: [{ name: safeName, size: source.size, isDir: false }],
         commandSummary: `7z a -t7z -mx=${level} ${safeName}`,
       };
     }
-    await tar.create(
-      {
-        file: outputPath,
-        cwd: stageDir,
-        gzip: targetFormat === 'targz' ? { level } : false,
-      },
-      tarNames([safeName])
-    );
+    await writeTar(stageDir, [safeName], outputPath, targetFormat === 'targz' ? level : null, signal);
     onProgress?.(100, `${targetFormat.toUpperCase()} 归档完成`);
     return {
       outputPath,
       engineUsed: targetFormat === 'targz' ? 'node-tar + gzip' : 'node-tar',
       metadata: { entries: 1, format: targetFormat.toUpperCase() },
-      archiveEntries: [{ name: safeName, size: rawBuf.length, isDir: false }],
+      archiveEntries: [{ name: safeName, size: source.size, isDir: false }],
       commandSummary: `tar -c${targetFormat === 'targz' ? 'z' : ''}f -> ${targetFormat}`,
     };
   } finally {
@@ -390,9 +472,11 @@ export async function convertArchive(
   options: ConversionOptions,
   tempDir: string,
   onProgress?: (pct: number, msg: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  originalName = ''
 ): Promise<ArchiveConvertResult> {
   const level = Math.min(9, Math.max(1, options.compressionLevel ?? 6));
+  const modes: EntryModes = new Map();
   const extractDir = path.join(tempDir, `extract-${Date.now()}-${nanoid(6)}`);
   const resolvedExtractRoot = path.resolve(extractDir);
   await fs.mkdir(extractDir, { recursive: true });
@@ -425,6 +509,11 @@ export async function convertArchive(
         } else {
           await fs.mkdir(path.dirname(dest), { recursive: true });
           await pipeline(obj.nodeStream() as Readable, budget.meter(), createWriteStream(dest), { signal });
+          const modified = fromZipDate(obj.date);
+          if (!Number.isNaN(modified.getTime())) await fs.utimes(dest, modified, modified);
+        }
+        if (typeof obj.unixPermissions === 'number' && (obj.unixPermissions & 0o777) !== 0) {
+          modes.set(entryKey(path.relative(resolvedExtractRoot, dest).replace(/\\/g, '/')), obj.unixPermissions & 0o777);
         }
       }
     } else if (sourceFormat === '7z' || sourceFormat === 'rar') {
@@ -442,12 +531,14 @@ export async function convertArchive(
       }
       skippedLinks = links.length + (await sanitizeExtractedTree(resolvedExtractRoot));
     } else if (sourceFormat === 'tar' || sourceFormat === 'targz') {
-      const { links, refused } = await unpackTar(inputPath, extractDir, budget, signal);
+      const { links, refused } = await unpackTar(inputPath, extractDir, budget, modes, signal);
       skippedLinks = links + (await sanitizeExtractedTree(resolvedExtractRoot));
       skippedEntries = refused;
     } else if (sourceFormat === 'gz') {
-      const unpacked = path.join(extractDir, 'decompressed.bin');
+      const header = await readGzipHeader(inputPath);
+      const unpacked = path.join(extractDir, gzipContentName(originalName, header.name));
       await pipeline(createReadStream(inputPath), zlib.createGunzip(), budget.meter(), createWriteStream(unpacked), { signal });
+      if (header.modified) await fs.utimes(unpacked, header.modified, header.modified);
       if (targetFormat === 'txt') {
         const { size } = await fs.stat(unpacked);
         if (size > MAX_TEXT_BYTES) throw new Error(`解压后有 ${Math.round(size / 1024 / 1024)} MB，太大，无法作为文本处理`);
@@ -488,6 +579,12 @@ export async function convertArchive(
     if (targetFormat === '7z') {
       const cmd = await resolveSevenZipCommand();
       await fs.unlink(outputPath).catch(() => {});
+      if (process.platform !== 'win32') {
+        for (const { name, isDir } of entries) {
+          const mode = modes.get(entryKey(name));
+          if (mode !== undefined) await fs.chmod(path.join(extractDir, name), mode | (isDir ? 0o700 : 0o400));
+        }
+      }
       await runSevenZip(cmd, sevenZipPackArgs(outputPath, level), extractDir, signal);
       onProgress?.(100, '7Z 重打包完成');
       return {
@@ -508,9 +605,17 @@ export async function convertArchive(
       const parents = new Set(entries.map((e) => path.posix.dirname(e.name)));
       for (const e of entries) {
         if (!e.isDir) {
-          zip.file(e.name, lazyFileStream(path.join(extractDir, e.name)), { compression: 'DEFLATE', compressionOptions: { level } });
+          const stat = await fs.stat(path.join(extractDir, e.name));
+          zip.file(e.name, lazyFileStream(path.join(extractDir, e.name)), {
+            date: zipDate(stat.mtime),
+            unixPermissions: 0o100000 | (modes.get(e.name) ?? (process.platform === 'win32' ? 0o644 : stat.mode & 0o777)),
+            createFolders: false,
+            compression: 'DEFLATE',
+            compressionOptions: { level },
+          });
         } else if (!parents.has(e.name.replace(/\/$/, ''))) {
-          zip.file(e.name, null, { dir: true }); // folders with content exist through their files
+          // Folders with content exist through their files
+          zip.file(e.name, null, { dir: true, createFolders: false, date: zipDate(), unixPermissions: 0o40000 | (modes.get(entryKey(e.name)) ?? 0o755) });
         }
       }
       await writeZip(zip, outputPath, signal);
@@ -526,9 +631,7 @@ export async function convertArchive(
     }
 
     if (targetFormat === 'gz') {
-      const rawBuf = await fs.readFile(inputPath);
-      const gzBuf = await gzip(rawBuf, { level });
-      await fs.writeFile(outputPath, gzBuf);
+      await pipeline(createReadStream(inputPath), zlib.createGzip({ level }), createWriteStream(outputPath), { signal });
       onProgress?.(100, 'Gzip 压缩完成');
       return {
         outputPath,
@@ -556,14 +659,7 @@ export async function convertArchive(
         commandSummary: `${sourceFormat} -> ${targetFormat} (0 items)`,
       };
     }
-    await tar.create(
-      {
-        file: outputPath,
-        cwd: extractDir,
-        gzip: targetFormat === 'targz' ? { level } : false,
-      },
-      tarNames(topItems)
-    );
+    await writeTar(extractDir, topItems, outputPath, targetFormat === 'targz' ? level : null, signal, modes);
     onProgress?.(100, `${targetFormat.toUpperCase()} 归档完成`);
     return {
       outputPath,
@@ -593,7 +689,7 @@ export async function buildBatchZip(
     }
     usedNames.add(name);
     const data = await fs.readFile(f.filePath);
-    zip.file(name, data, { compression: 'DEFLATE', compressionOptions: { level: 6 } });
+    zip.file(name, data, { date: zipDate(), compression: 'DEFLATE', compressionOptions: { level: 6 } });
   }
   return zip.generateAsync({ type: 'nodebuffer' });
 }

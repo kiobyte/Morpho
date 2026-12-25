@@ -13,7 +13,9 @@ import type {
   PdfImagePageSize,
   PdfSplitMode,
 } from '../../shared/types.js';
+import { zipDate } from './archiveEngine.js';
 import { parsePdfPageRange } from '../../shared/pdfRange.js';
+import { pictureSizeInPoints } from './pdfImagePage.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import { compressImagesInPlace } from './pdfImageCompressor.js';
 import { PdfPageCollector, dropUnreachableObjects } from './pdfPageCopy.js';
@@ -207,8 +209,10 @@ export async function imagesToPdf(
         srcPath = decodeTempPath;
       }
 
-      const density = imgInput.sourceFormat === 'svg' ? 216 : undefined;
-      const frames = (await sharp(srcPath, { density }).metadata()).pages ?? 1;
+      const oversampling = imgInput.sourceFormat === 'svg' ? 3 : 1;
+      const density = oversampling > 1 ? 72 * oversampling : undefined;
+      const imageMeta = await sharp(srcPath, { density }).metadata();
+      const frames = imageMeta.pages ?? 1;
       const pageCount = imgInput.sourceFormat === 'tiff' ? frames : 1;
       if (frames > 1 && (imgInput.sourceFormat === 'gif' || imgInput.sourceFormat === 'webp')) {
         warnings.push(`${imgInput.originalName} 是动图，PDF 中只放入了第 1 帧`);
@@ -241,8 +245,8 @@ export async function imagesToPdf(
         }
 
         if (pageSize === 'original') {
-          const page = pdfDoc.addPage([imgW, imgH]);
-          page.drawImage(embedded, { x: 0, y: 0, width: imgW, height: imgH });
+          const size = pictureSizeInPoints(imgW / oversampling, imgH / oversampling, oversampling > 1 ? undefined : imageMeta.density);
+          pdfDoc.addPage([size.width, size.height]).drawImage(embedded, { x: 0, y: 0, ...size });
         } else {
           const [pageW, pageH] = pageSize === 'Letter' ? [612, 792] : [595.28, 841.89];
           const page = pdfDoc.addPage([pageW, pageH]);
@@ -357,7 +361,7 @@ export async function splitPdf(
       single.addPages(srcDoc, [pageNum - 1]);
       const singleBytes = await single.save();
       const entryName = `${stem}_page-${String(pageNum).padStart(padWidth, '0')}.pdf`;
-      zip.file(entryName, singleBytes, { compression: 'DEFLATE', compressionOptions: { level: 6 } });
+      zip.file(entryName, singleBytes, { date: zipDate(), compression: 'DEFLATE', compressionOptions: { level: 6 } });
       archiveEntries.push({ name: entryName, size: singleBytes.length, isDir: false });
       onProgress?.(
         18 + Math.round(((i + 1) / pages.length) * 68),
@@ -377,7 +381,7 @@ export async function splitPdf(
       );
       const partBytes = await part.save();
       const entryName = `${stem}_part-${String(i + 1).padStart(padWidth, '0')}_${seg.label}.pdf`;
-      zip.file(entryName, partBytes, { compression: 'DEFLATE', compressionOptions: { level: 6 } });
+      zip.file(entryName, partBytes, { date: zipDate(), compression: 'DEFLATE', compressionOptions: { level: 6 } });
       archiveEntries.push({ name: entryName, size: partBytes.length, isDir: false });
       onProgress?.(
         18 + Math.round(((i + 1) / segments.length) * 68),

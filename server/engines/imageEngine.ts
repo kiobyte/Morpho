@@ -11,8 +11,8 @@ import type {
   FileMetadata,
   WatermarkPosition,
 } from '../../shared/types.js';
-import { runFfmpeg } from './mediaEngine.js';
-import { addOriginalJpegPage } from './pdfImagePage.js';
+import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
+import { addOriginalJpegPage, pictureSizeInPoints } from './pdfImagePage.js';
 import { readTextFile } from './textDecoding.js';
 
 // Prevent libvips from holding OS file locks on Windows after reading/converting user images
@@ -214,6 +214,36 @@ interface Picture {
   height: number;
   delay?: number[];
   loop?: number;
+  /** 16 bits per channel, for targets that can hold them. */
+  deep: boolean;
+  grayscale?: boolean;
+}
+
+/** sharp works in 8 bits per channel unless told otherwise; `deep` keeps the 16 bits of scans, renders and RAW exports. */
+function withDepth(pipe: Sharp, deep: boolean, grayscale = false): Sharp {
+  return deep ? pipe.toColourspace(grayscale ? 'grey16' : 'rgb16') : pipe;
+}
+
+/** Whether a photo says where it was taken (EXIF block with a GPS latitude). */
+function hasGpsLocation(exif: Buffer | undefined): boolean {
+  if (!exif) return false;
+  const tiff = exif.subarray(0, 4).toString('latin1') === 'Exif' ? exif.subarray(6) : exif;
+  const little = tiff.subarray(0, 2).toString('latin1') === 'II';
+  const u16 = (at: number): number => (little ? tiff.readUInt16LE(at) : tiff.readUInt16BE(at));
+  const u32 = (at: number): number => (little ? tiff.readUInt32LE(at) : tiff.readUInt32BE(at));
+  const valueOf = (directory: number, tag: number): number | undefined => {
+    for (let i = 0; i < u16(directory); i++) {
+      const entry = directory + 2 + i * 12;
+      if (u16(entry) === tag) return u32(entry + 8);
+    }
+    return undefined;
+  };
+  try {
+    const gps = valueOf(u32(4), 0x8825);
+    return gps !== undefined && valueOf(gps, 2) !== undefined;
+  } catch {
+    return false; // truncated or malformed block
+  }
 }
 
 function openPicture(picture: Picture): Sharp {
@@ -248,19 +278,28 @@ async function encodeRasterBufferAtQuality(
   if (targetFormat === 'avif') {
     return pipe.avif({ quality: Math.min(95, quality), effort: 3 }).toBuffer();
   }
-  return encodePng(pipe, quality).toBuffer();
+  return encodePng(quality >= LOSSLESS_PNG ? withDepth(pipe, picture.deep, picture.grayscale) : pipe, quality).toBuffer();
 }
 
 function withKeptExif(pipe: Sharp, options: ConversionOptions): Sharp {
   return options.stripMetadata ? pipe : pipe.keepExif();
 }
 
+function throwIfCancelled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new ConversionCancelledError();
+}
+
 /** libvips uses every core for a single frame already, so a few at a time are enough to keep it busy. */
-async function mapFrames<T, R>(items: T[], run: (item: T, index: number) => Promise<R>): Promise<R[]> {
+async function mapFrames<T, R>(
+  items: T[],
+  signal: AbortSignal | undefined,
+  run: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let next = 0;
   const worker = async () => {
     while (next < items.length) {
+      throwIfCancelled(signal);
       const index = next++;
       results[index] = await run(items[index], index);
     }
@@ -274,7 +313,8 @@ async function compressImageToTargetSize(
   targetFormat: string,
   targetSizeKB: number,
   options: ConversionOptions,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
 ): Promise<{
   buffer: Buffer;
   quality: number;
@@ -313,6 +353,7 @@ async function compressImageToTargetSize(
   // 5–6 binary search iterations converge within ~1-2 quality points of optimal size
   const maxSteps = targetFormat === 'png' ? 4 : 6;
   for (let step = 0; step < maxSteps && lo <= hi; step++) {
+    throwIfCancelled(signal);
     const mid = Math.floor((lo + hi) / 2);
     iterations++;
     onProgress?.(
@@ -359,7 +400,7 @@ async function compressImageToTargetSize(
     const nextH = Math.max(32, Math.round(curH * scale));
     if (nextW === curW && nextH === curH) break;
 
-    const resized = await mapFrames(picture.frames, (frame) =>
+    const resized = await mapFrames(picture.frames, signal, (frame) =>
       withKeptExif(sharp(frame).resize({ width: nextW, height: nextH, fit: 'inside' }), options)
         .png({ compressionLevel: 1 })
         .toBuffer({ resolveWithObject: true })
@@ -373,6 +414,7 @@ async function compressImageToTargetSize(
 
     const qList = targetFormat === 'png' ? [70, 35] : [62, 38, 18];
     for (const qTry of qList) {
+      throwIfCancelled(signal);
       iterations++;
       const probe = await encodeRasterBufferAtQuality(scaled, targetFormat, qTry, options);
       if (probe.length <= targetBytes) {
@@ -439,11 +481,12 @@ function buildIcoBuffer(pngEntries: Array<{ size: number; data: Buffer }>): Buff
 export async function normalizeInputForSharp(
   inputPath: string,
   sourceFormat: string,
-  tempDir: string
+  tempDir: string,
+  signal?: AbortSignal
 ): Promise<{ path: string; cleanup?: string }> {
   if (['bmp', 'ico', 'tga', 'ppm', 'heif', 'qoi', 'jp2'].includes(sourceFormat)) {
     const decodedPath = path.join(tempDir, `decoded-${Date.now()}-${nanoid(6)}.png`);
-    await runFfmpeg(['-y', '-i', inputPath, '-frames:v', '1', decodedPath]);
+    await runFfmpeg(['-y', '-i', inputPath, '-frames:v', '1', decodedPath], undefined, undefined, signal);
     return { path: decodedPath, cleanup: decodedPath };
   }
   return { path: inputPath };
@@ -471,6 +514,17 @@ export async function probeImageMetadata(
   }
 }
 
+/** How much larger than its declared size an SVG is drawn, so that the result is sharp at the size asked for. */
+function svgOversampling(natural: { width: number; height: number }, targetFormat: string, options: ConversionOptions): number {
+  const { width, height } = natural;
+  let scale = Math.max(1, (options.width ?? 0) / width, (options.height ?? 0) / height, (options.resizePercent ?? 0) / 100);
+  if (targetFormat === 'ico') scale = Math.max(scale, 256 / Math.min(width, height));
+  if (targetFormat === 'pdf') scale = Math.max(scale, 4); // the page keeps the declared size, only the drawing is finer
+  const crop = parseCropAspectRatio(options.cropAspect, options.cropCustomRatio);
+  if (crop && scale > 1) scale *= Math.max(crop / (width / height), width / height / crop);
+  return Math.max(1, Math.min(scale, 16_000 / Math.max(width, height)));
+}
+
 export async function convertImage(
   inputPath: string,
   sourceFormat: string,
@@ -478,8 +532,10 @@ export async function convertImage(
   outputPath: string,
   options: ConversionOptions,
   tempDir: string,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
 ): Promise<ImageConvertResult> {
+  throwIfCancelled(signal);
   const quality = Math.min(100, Math.max(1, options.quality ?? 85));
 
   // Special case: SVG -> SVG optimization via SVGO
@@ -519,7 +575,7 @@ export async function convertImage(
       ];
       if (targetFormat === 'mp4' || targetFormat === 'mov') args.push('-movflags', 'faststart');
       args.push(outputPath);
-      await runFfmpeg(args);
+      await runFfmpeg(args, undefined, undefined, signal);
     } else if (targetFormat === 'webm') {
       await runFfmpeg([
         '-y',
@@ -532,9 +588,9 @@ export async function convertImage(
         '-crf',
         String(options.crf ?? 28),
         outputPath,
-      ]);
+      ], undefined, undefined, signal);
     } else {
-      await runFfmpeg(['-y', '-i', inputPath, '-plays', '0', '-f', 'apng', outputPath]);
+      await runFfmpeg(['-y', '-i', inputPath, '-plays', '0', '-f', 'apng', outputPath], undefined, undefined, signal);
     }
     onProgress?.(100, '视频动图封装完成');
     return {
@@ -545,7 +601,7 @@ export async function convertImage(
   }
 
   onProgress?.(15, '读取源图像并初始化像素管线');
-  const norm = await normalizeInputForSharp(inputPath, sourceFormat, tempDir);
+  const norm = await normalizeInputForSharp(inputPath, sourceFormat, tempDir, signal);
 
   try {
     const cropRatio = parseCropAspectRatio(options.cropAspect, options.cropCustomRatio);
@@ -553,10 +609,23 @@ export async function convertImage(
     const hasTargetSize =
       Boolean(options.targetSizeKB && options.targetSizeKB > 0) &&
       ['jpg', 'webp', 'avif', 'png'].includes(targetFormat);
-    const density = sourceFormat === 'svg' ? 288 : undefined;
     const warnings: string[] = [];
 
+    // Vector pictures have the size they declare; asking for a larger one draws them larger instead of blowing up pixels
+    const oversampling = sourceFormat === 'svg' ? svgOversampling(await sharp(norm.path).metadata(), targetFormat, options) : 1;
+    const density = oversampling > 1 ? 72 * oversampling : undefined;
     const origMeta = await sharp(norm.path, { density }).metadata();
+    const deep = origMeta.depth === 'ushort' && ['png', 'tiff'].includes(targetFormat);
+    const keptDepth = (pipe: Sharp): Sharp =>
+      withDepth(pipe, deep, options.grayscale || origMeta.space === 'grey16');
+    if (
+      !options.stripMetadata &&
+      ['jpg', 'webp', 'avif', 'png', 'pdf'].includes(targetFormat) &&
+      !(targetFormat === 'pdf' && sourceFormat !== 'jpg') &&
+      hasGpsLocation(origMeta.exif)
+    ) {
+      warnings.push('照片带有拍摄地点（GPS），结果中同样保留；分享前如需去掉，请打开「清除元数据」');
+    }
     const isAnimatable = sourceFormat === 'gif' || sourceFormat === 'webp';
     const sourcePages = isAnimatable || sourceFormat === 'tiff' ? (origMeta.pages ?? 1) : 1;
     const keepsAllPages = isAnimatable
@@ -588,7 +657,7 @@ export async function convertImage(
       let effectiveW = quarterTurn ? meta.autoOrient.height : meta.autoOrient.width;
       if (cropRatio) {
         // Materialized, so that the crop counts in the pixels of the rotated picture
-        const oriented = await withKeptExif(pipeline, options)
+        const oriented = await keptDepth(withKeptExif(pipeline, options))
           .png({ compressionLevel: 1 })
           .toBuffer({ resolveWithObject: true });
         const rect = computeCropRect(oriented.info.width, oriented.info.height, cropRatio, options.cropGravity);
@@ -602,7 +671,7 @@ export async function convertImage(
       let targetW = options.width && options.width > 0 ? Math.round(options.width) : undefined;
       const targetH = options.height && options.height > 0 ? Math.round(options.height) : undefined;
       if (!targetW && !targetH && options.resizePercent && options.resizePercent !== 100) {
-        targetW = Math.max(1, Math.round((effectiveW * options.resizePercent) / 100));
+        targetW = Math.max(1, Math.round((effectiveW * options.resizePercent) / 100 / oversampling));
       }
       if (targetW || targetH) {
         pipeline = pipeline.resize({ width: targetW, height: targetH, fit: options.fit || 'inside', withoutEnlargement: false });
@@ -610,7 +679,7 @@ export async function convertImage(
 
       // The watermark is drawn at the final size
       if (hasWatermark) {
-        const resized = await withKeptExif(pipeline, options)
+        const resized = await keptDepth(withKeptExif(pipeline, options))
           .png({ compressionLevel: 1 })
           .toBuffer({ resolveWithObject: true });
         const watermark = buildWatermarkSvg(resized.info.width, resized.info.height, options.watermarkText!, {
@@ -621,12 +690,12 @@ export async function convertImage(
         });
         pipeline = sharp(resized.data).composite([{ input: watermark, top: 0, left: 0 }]);
       }
-      return withKeptExif(pipeline, options);
+      return keptDepth(withKeptExif(pipeline, options));
     };
 
     const editPages = async (): Promise<Picture> => {
       let finished = 0;
-      const pages = await mapFrames(Array.from({ length: pageCount }), async (_unused, page) => {
+      const pages = await mapFrames(Array.from({ length: pageCount }), signal, async (_unused, page) => {
         const pipeline = await edit(sharp(norm.path, pageCount > 1 ? { page } : { density }));
         const rendered = await pipeline.png({ compressionLevel: 1 }).toBuffer({ resolveWithObject: true });
         if (pageCount > 1) onProgress?.(20 + Math.round((++finished / pageCount) * 25), `已处理 ${finished}/${pageCount} 帧`);
@@ -638,6 +707,8 @@ export async function convertImage(
         height: Math.max(...pages.map((p) => p.info.height)),
         delay: origMeta.delay,
         loop: origMeta.loop,
+        deep,
+        grayscale: options.grayscale || origMeta.space === 'grey16',
       };
     };
 
@@ -648,7 +719,7 @@ export async function convertImage(
         Boolean(options.grayscale || options.sharpen || options.width || options.height) ||
         Boolean(options.resizePercent && options.resizePercent !== 100);
       let size =
-        sourceFormat === 'jpg' && !isEdited ? await addOriginalJpegPage(pdfDoc, await fs.readFile(norm.path)) : null;
+        sourceFormat === 'jpg' && !isEdited ? await addOriginalJpegPage(pdfDoc, await fs.readFile(norm.path), options) : null;
       if (!size) {
         // Photos stay JPEG; as PNG they would grow about tenfold without looking any better
         const isPhoto = ['jpg', 'webp', 'avif', 'heif'].includes(sourceFormat);
@@ -659,9 +730,10 @@ export async function convertImage(
             isPhoto && isOpaque
               ? await pdfDoc.embedJpg(await sharp(frame).removeAlpha().jpeg({ quality: 92, mozjpeg: true }).toBuffer())
               : await pdfDoc.embedPng(await sharp(frame).png().toBuffer());
-          pdfDoc.addPage([image.width, image.height]).drawImage(image, { x: 0, y: 0, width: image.width, height: image.height });
+          size = pictureSizeInPoints(image.width / oversampling, image.height / oversampling, sourceFormat === 'svg' ? undefined : origMeta.density);
+          pdfDoc.addPage([size.width, size.height]).drawImage(image, { x: 0, y: 0, ...size });
         }
-        size = { width: picture.width, height: picture.height };
+        size ??= { width: picture.width, height: picture.height };
       }
       await fs.writeFile(outputPath, await pdfDoc.save());
       onProgress?.(100, 'PDF 页面封装完成');
@@ -669,8 +741,8 @@ export async function convertImage(
         outputPath,
         warnings,
         engineUsed: 'Sharp + pdf-lib',
-        metadata: { ...size, pages: pageCount, format: 'PDF' },
-        commandSummary: `pdf-embed ${size.width}x${size.height}pt pages=${pageCount}${summaryTags.length ? ' ' + summaryTags.join(' ') : ''}`,
+        metadata: { width: Math.round(size.width), height: Math.round(size.height), pages: pageCount, format: 'PDF' },
+        commandSummary: `pdf-embed ${Math.round(size.width)}x${Math.round(size.height)}pt pages=${pageCount}${summaryTags.length ? ' ' + summaryTags.join(' ') : ''}`,
       };
     }
 
@@ -683,11 +755,12 @@ export async function convertImage(
     let pipeline: Sharp;
     if (hasTargetSize || (pageCount > 1 && needsFrameByFrame)) {
       picture = await editPages();
-      pipeline = withKeptExif(openPicture(picture), options);
+      pipeline = keptDepth(withKeptExif(openPicture(picture), options));
     } else {
       pipeline = await edit(sharp(norm.path, { animated: pageCount > 1, density }));
     }
 
+    throwIfCancelled(signal);
     onProgress?.(45, `正在渲染 ${targetFormat.toUpperCase()} 目标编码`);
 
     // Output targets
@@ -696,6 +769,7 @@ export async function convertImage(
       const baseBuf = await pipeline.png().toBuffer();
       const entries: Array<{ size: number; data: Buffer }> = [];
       for (const s of sizes) {
+        throwIfCancelled(signal);
         const resized = await sharp(baseBuf)
           .resize(s, s, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } })
           .png()
@@ -773,7 +847,7 @@ export async function convertImage(
       await pipeline.png().toFile(tmpPng);
       try {
         const extraArgs = targetFormat === 'jp2' ? ['-c:v', 'libopenjpeg'] : [];
-        await runFfmpeg(['-y', '-i', tmpPng, ...extraArgs, outputPath]);
+        await runFfmpeg(['-y', '-i', tmpPng, ...extraArgs, outputPath], undefined, undefined, signal);
       } finally {
         await fs.unlink(tmpPng).catch(() => {});
       }
@@ -793,7 +867,8 @@ export async function convertImage(
         targetFormat,
         options.targetSizeKB,
         options,
-        onProgress
+        onProgress,
+        signal
       );
       await fs.writeFile(outputPath, searched.buffer);
       const achievedKB = Math.round((searched.buffer.length / 1024) * 10) / 10;

@@ -17,7 +17,8 @@ import {
   getCategoryForFormat,
 } from '../registry/formats.js';
 import { sniffFileFormat } from '../registry/fileSniffer.js';
-import { convertImage, probeImageMetadata } from './imageEngine.js';
+import { probeImageMetadata } from './imageEngine.js';
+import { runImageJob } from './imageJob.js';
 import { ConversionCancelledError, convertMedia, probeMediaMetadata } from './mediaEngine.js';
 import { convertData } from './dataEngine.js';
 import { convertDocument } from './docEngine.js';
@@ -342,7 +343,8 @@ export class ConversionManager {
           options,
           this.tempRoot,
           emitProgress,
-          controller.signal
+          controller.signal,
+          upload.originalName
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;
@@ -358,7 +360,8 @@ export class ConversionManager {
           outputPath,
           options,
           this.tempRoot,
-          emitProgress
+          emitProgress,
+          controller.signal
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;
@@ -386,14 +389,15 @@ export class ConversionManager {
       }
       // Route 3b: Images
       else if (srcCat === 'image') {
-        const res = await convertImage(
+        const res = await runImageJob(
           upload.filePath,
           upload.sourceFormat,
           targetFormat,
           outputPath,
           options,
           this.tempRoot,
-          emitProgress
+          emitProgress,
+          controller.signal
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;

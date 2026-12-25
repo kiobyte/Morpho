@@ -2,7 +2,6 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
-import * as tar from 'tar';
 import type {
   ConversionOptions,
   ConversionResult,
@@ -26,7 +25,7 @@ import { ocrImageToDocument } from './ocrEngine.js';
 import { convertDocument } from './docEngine.js';
 import { convertMedia } from './mediaEngine.js';
 import { convertData } from './dataEngine.js';
-import { buildBatchZip, convertArchive, tarNames } from './archiveEngine.js';
+import { buildBatchZip, convertArchive, writeTar } from './archiveEngine.js';
 import { JsonListFile } from './safeFiles.js';
 
 const VALID_STEP_TYPES = new Set<PipelineStepType>([
@@ -515,10 +514,7 @@ export class PipelineEngine {
                 await fs.copyFile(ent.filePath, path.join(stageDir, path.basename(ent.name)));
               }
               const outPath = path.join(stepDir, `pack-${nanoid(6)}.tar.gz`);
-              await tar.create(
-                { file: outPath, cwd: stageDir, gzip: { level: step.options?.compressionLevel ?? 6 } },
-                tarNames(namedEntries.map((e) => path.basename(e.name)))
-              );
+              await writeTar(stageDir, namedEntries.map((e) => path.basename(e.name)), outPath, step.options?.compressionLevel ?? 6);
               const st = await fs.stat(outPath);
               nextArtifacts.push({
                 filePath: outPath,

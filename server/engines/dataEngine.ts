@@ -5,6 +5,7 @@ import JSZip from 'jszip';
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
+import { zipDate } from './archiveEngine.js';
 import { renderHtmlToPdf } from './docEngine.js';
 import { openWorkbook, readWorkbookTables, sheetName, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { readTextFile, withBom } from './textDecoding.js';
@@ -509,7 +510,7 @@ export async function convertData(
       formulaCount += formulas;
       const content = Buffer.from(withBom(text), 'utf-8');
       const entry = `${uniqueName(name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_'), used)}.${targetFormat}`;
-      zip.file(entry, content, { compression: 'DEFLATE' });
+      zip.file(entry, content, { date: zipDate(), compression: 'DEFLATE' });
       archiveEntries.push({ name: entry, size: content.length, isDir: false });
     }
     await fs.writeFile(outputPath, await zip.generateAsync({ type: 'nodebuffer' }));

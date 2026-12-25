@@ -11,6 +11,7 @@ import fontkit from '@pdf-lib/fontkit';
 import JSZip from 'jszip';
 import sharp from 'sharp';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
+import { zipDate } from './archiveEngine.js';
 import { FORMAT_BY_ID } from '../registry/formats.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import {
@@ -477,7 +478,7 @@ async function renderPdfToRasterImage(
           await encodeRasterPage(png, targetFormat, pagePath, quality, tempDir);
           const encoded = await fs.readFile(pagePath);
           const name = `${stem}_page-${String(i + 1).padStart(padWidth, '0')}.${ext}`;
-          zip.file(name, encoded, { compression: targetFormat === 'bmp' ? 'DEFLATE' : 'STORE' });
+          zip.file(name, encoded, { date: zipDate(), compression: targetFormat === 'bmp' ? 'DEFLATE' : 'STORE' });
           archiveEntries.push({ name, size: encoded.length, isDir: false });
           reportPage(i, totalPages);
         }
