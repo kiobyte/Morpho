@@ -53,6 +53,33 @@ export interface QuickUserPreset {
   updatedAt: number;
 }
 
+/** Files that are turned into the same format, and what that can be. */
+export interface QuickGroup {
+  uploadIds: string[];
+  targets: QuickTargetOption[];
+  totalTargets: number;
+}
+
+/** Where the wheel is, in the coordinates of its window. */
+export interface QuickPlace {
+  x: number;
+  y: number;
+  /** Radius of the middle and of the whole. */
+  hole: number;
+  outer: number;
+  /** The part of the circle that is on the screen, clockwise from the top, in radians. */
+  from: number;
+  sweep: number;
+  /** How many targets fit. */
+  room: number;
+  /** The selected files are in the middle and can be seen through it. */
+  around: boolean;
+  /** Top of the bar, which is above or below the wheel. */
+  bar: number;
+  width: number;
+  height: number;
+}
+
 export interface QuickOverlayPayload {
   sessionId: number;
   status: 'ready' | 'empty' | 'folders_only' | 'not_explorer' | 'incompatible' | 'error';
@@ -61,11 +88,14 @@ export interface QuickOverlayPayload {
   source?: 'explorer' | 'desktop' | 'none';
   folderPath: string;
   files: QuickInspectFile[];
-  commonTargets: QuickTargetOption[];
+  /** All files at once, unless they have no target in common. */
+  together: QuickGroup | null;
+  /** One group for each kind of file. */
+  apart: QuickGroup[];
+  /** How many of the selected files cannot be converted at all. */
+  unusable: number;
   matchingPresets?: QuickUserPreset[];
-  totalValidTargetCount: number;
   shortcut: string;
   holdMode: QuickHoldMode;
-  anchorLocal: { x: number; y: number };
-  windowSize: { width: number; height: number };
+  place: QuickPlace;
 }

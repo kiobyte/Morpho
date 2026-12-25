@@ -113,22 +113,47 @@ public static class MorphoExplorerNative {
         return new int[] { 0, 0 };
     }
 
-    public static double[] GetFocusedItemRect(uint fgPid) {
-        try {
-            var focused = AutomationElement.FocusedElement;
-            if (focused == null) return null;
-            var cur = focused.Current;
-            if ((uint)cur.ProcessId != fgPid) return null;
-            var ct = cur.ControlType;
-            var r = cur.BoundingRectangle;
+    // The list the focus is in, or else the one that this window has
+    private static AutomationElement FindFileList(long hwndLong, uint pid) {
+        object pattern;
+        var walker = TreeWalker.ControlViewWalker;
+        var el = AutomationElement.FocusedElement;
+        if (el != null && (uint)el.Current.ProcessId == pid) {
+            for (int i = 0; i < 6 && el != null; i++) {
+                if (el.TryGetCurrentPattern(SelectionPattern.Pattern, out pattern) && el.Current.ControlType == ControlType.List) return el;
+                el = walker.GetParent(el);
+            }
+        }
+        var window = AutomationElement.FromHandle(new IntPtr(hwndLong));
+        var found = window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ClassNameProperty, "UIItemsView"));
+        return found ?? window.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ClassNameProperty, "SysListView32"));
+    }
 
-            if (ct == ControlType.ListItem || ct == ControlType.DataItem || ct == ControlType.TreeItem || ct == ControlType.Edit || ct == ControlType.Text || ct == ControlType.Custom) {
-                if (!r.IsEmpty && r.Width > 12 && r.Height > 12 && r.Width < 2800 && r.Height < 380) {
-                    return new double[] { r.Left, r.Top, r.Width, r.Height };
+    // Left, top, width and height of every selected file that is in view, one after the other
+    public static double[] GetSelectedRects(long hwndLong, uint pid) {
+        var rects = new List<double>();
+        try {
+            var list = FindFileList(hwndLong, pid);
+            if (list == null) return rects.ToArray();
+            var view = list.Current.BoundingRectangle;
+            var selected = new PropertyCondition(SelectionItemPattern.IsSelectedProperty, true);
+            var request = new CacheRequest();
+            request.Add(AutomationElement.BoundingRectangleProperty);
+            using (request.Activate()) {
+                var items = list.FindAll(TreeScope.Children, selected);
+                // Files that are sorted into groups lie one level deeper
+                if (items.Count == 0) items = list.FindAll(TreeScope.Descendants, selected);
+                foreach (AutomationElement item in items) {
+                    var r = item.Cached.BoundingRectangle;
+                    if (r.IsEmpty) continue;
+                    r.Intersect(view);
+                    if (r.IsEmpty || r.Width < 8 || r.Height < 8) continue;
+                    rects.Add(r.Left); rects.Add(r.Top); rects.Add(r.Width); rects.Add(r.Height);
+                    if (rects.Count >= 400) break;
                 }
             }
         } catch {}
-        return null;
+        return rects.ToArray();
     }
 
     public static int[] GetDownVKeys(int[] vkeys) {
@@ -236,18 +261,9 @@ function Inspect-Selection {
         $hasFoldersOnly = $true
     }
 
-    $anchorObj = $null
-    if ($source -eq 'explorer' -or $source -eq 'desktop') {
-        $rect = [MorphoExplorerNative]::GetFocusedItemRect($fgPid)
-        if ($null -ne $rect -and $rect.Length -eq 4) {
-            $anchorObj = @{
-                left   = [double]$rect[0]
-                top    = [double]$rect[1]
-                width  = [double]$rect[2]
-                height = [double]$rect[3]
-                source = 'uia'
-            }
-        }
+    $rects = @()
+    if ($files.Count -gt 0) {
+        $rects = [MorphoExplorerNative]::GetSelectedRects($fgHwnd, $fgPid)
     }
 
     return @{
@@ -258,7 +274,7 @@ function Inspect-Selection {
         files          = @($files)
         totalSelected  = $totalSelected
         hasFoldersOnly = $hasFoldersOnly
-        anchor         = $anchorObj
+        rects          = @($rects)
         cursor         = $cursorObj
     }
 }

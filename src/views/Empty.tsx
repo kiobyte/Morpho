@@ -47,7 +47,7 @@ export function Empty({ conv, dragged, onAdd, onPaste }: EmptyProps) {
   };
 
   const headline = dragged ? tr('松手就加进来', 'Let go to add them') : wanted ? tr(`放进来变成 ${labelOf(wanted)}`, `Drop to make ${labelOf(wanted)}`) : tr('把文件放进来', 'Drop files here');
-  const size = `clamp(44px, min(${Math.min(9.4, 62 / widthOf(headline))}vw, 15.5vh), 168px)`;
+  const size = `clamp(28px, min(${Math.min(4.2, 34 / widthOf(headline))}vw, 7vh), 74px)`;
   const labels = family ? inputs[family].slice(0, 7).map((f) => f.label) : [];
 
   return (
@@ -55,33 +55,29 @@ export function Empty({ conv, dragged, onAdd, onPaste }: EmptyProps) {
       <StageSlot id="start" from={form ?? undefined} reaching={dragged !== null} className="w-full min-h-0 flex-1" />
 
       {/* Lies below the scales, so the wings reach over the letters */}
-      <h1 className="relative -z-10 -mt-[4.6vh] whitespace-nowrap text-center font-black leading-[1.1] tracking-[-0.045em]" style={{ fontSize: size }}>
+      <h1 className="relative -z-10 -mt-[1.4vh] whitespace-nowrap text-center font-black leading-[1.15] tracking-[-0.03em]" style={{ fontSize: size }}>
         <Swap id={headline} className="justify-items-center">
           {headline}
         </Swap>
       </h1>
 
       <div className="rise relative z-10 mt-[1.6vh] flex flex-col items-center text-center" style={{ '--d': 3 } as React.CSSProperties}>
-        <Swap id={family ?? 'all'} block className="flex min-h-[26px] w-[min(720px,90vw)] justify-center text-[16px] text-soft">
+        <Swap id={family ?? 'all'} block className="flex min-h-[24px] w-[min(720px,90vw)] justify-center text-[14px] text-soft">
           {family
             ? tr(`${labels.join('、')}${inputs[family].length > labels.length ? ` 等 ${inputs[family].length} 种` : ''}`, `${labels.join(', ')}${inputs[family].length > labels.length ? ` and ${inputs[family].length - labels.length} more` : ''}`)
             : tr(`${totalFormats} 种格式互相转换，文件不离开这台电脑。`, `${totalFormats} formats, converted into each other on this computer.`)}
         </Swap>
         <div className="mt-[2.2vh] flex items-center justify-center gap-2">
-          <button type="button" className="btn btn-main h-[52px] rounded-full px-8 text-[16px]" disabled={conv.uploading} onClick={() => onAdd()}>
+          <button type="button" className="btn btn-main h-12 rounded-full px-7 text-[15px]" disabled={conv.uploading} onClick={() => onAdd()}>
             <Swap id={String(conv.uploading)}>{conv.uploading ? tr('正在读取', 'Reading') : tr('选择文件', 'Choose files')}</Swap>
           </button>
-          <button type="button" className="btn btn-raised h-[52px] rounded-full px-6 text-[15px]" onClick={onPaste}>
+          <button type="button" className="btn btn-raised h-12 rounded-full px-6 text-[14px]" onClick={onPaste}>
             {tr('粘贴文字', 'Paste text')}
           </button>
-          {wanted ? (
-            <button type="button" className="btn btn-quiet h-[52px] rounded-full px-5 text-soft" onClick={() => conv.setPreferredTargetOverride(null)}>
+          {wanted && (
+            <button type="button" className="btn btn-quiet h-12 rounded-full px-5 text-soft" onClick={() => conv.setPreferredTargetOverride(null)}>
               <X size={14} weight="bold" />
               {tr(`不指定 ${labelOf(wanted)}`, `Any format`)}
-            </button>
-          ) : (
-            <button type="button" className="btn btn-quiet h-[52px] rounded-full px-5 font-medium text-soft" onClick={() => void conv.loadBatchDemo()}>
-              {tr('用示例试试', 'Try the samples')}
             </button>
           )}
         </div>

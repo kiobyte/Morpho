@@ -177,6 +177,7 @@ const ENGLISH: Record<string, string> = {
   '该压缩包已设置密码加密，暂不支持无密码直接解包': 'This archive has a password and cannot be opened without it',
   '7-Zip 执行失败 (exit {})': '7-Zip did not finish (exit {})',
   '压缩包已损坏或不完整，无法完整解压': 'The archive is damaged or incomplete',
+  '图片已损坏或不完整，打不开': 'The picture is damaged or incomplete',
   '解压后有 {} MB，太大，无法作为文本处理': 'It holds {} MB, too much to treat as text',
   '压缩包里有 {} 个符号链接（快捷方式），未保留': '{} links in the archive were left out',
   '压缩包里有 {} 个条目的路径不安全或无法写入，已跳过': '{} entries of the archive have unsafe or impossible paths and were left out',

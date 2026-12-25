@@ -23,7 +23,8 @@ import {
   detectFormatFromFilename,
   detectFormatFromTextContent,
   getCategoryForFormat,
-  getCommonTargetsForSources,
+  groupSources,
+  type SourceGroup,
   getDefaultTargetForSource,
 } from './registry/formats.js';
 import { sniffFileFormat, UnsupportedFileError } from './registry/fileSniffer.js';
@@ -440,21 +441,19 @@ export async function startMorphoServer(options: {
         return;
       }
 
-      const inspected = [];
       const skipped: SkippedFile[] = [];
-      for (const rawPath of paths.slice(0, 24)) {
-        if (!rawPath || !existsSync(rawPath)) continue;
-        const st = await fs.stat(rawPath);
-        if (!st.isFile()) continue;
+      const inspect = async (rawPath: string) => {
+        const st = rawPath ? await fs.stat(rawPath).catch(() => null) : null;
+        if (!st?.isFile()) return null;
         const cleanName = path.basename(rawPath);
         const sniffed = await sniffOrSkip(rawPath, cleanName, skipped);
-        if (!sniffed) continue;
+        if (!sniffed) return null;
         const sourceFormat = sniffed.formatId;
         const fmtDef = FORMAT_BY_ID[sourceFormat];
         const mime = fmtDef?.mimeTypes[0] || 'application/octet-stream';
         const record = await manager.registerUpload(rawPath, cleanName, sourceFormat, mime, sniffed.detection);
         nativeSourcePaths.set(record.id, rawPath);
-        inspected.push({
+        return {
           uploadId: record.id,
           nativePath: rawPath,
           originalName: cleanName,
@@ -464,7 +463,13 @@ export async function startMorphoServer(options: {
           size: record.size,
           detection: record.detection,
           folderPath: path.dirname(rawPath),
-        });
+        };
+      };
+      // Someone is waiting for the wheel, so not one after the other
+      const inspected: Array<NonNullable<Awaited<ReturnType<typeof inspect>>>> = [];
+      for (let i = 0; i < paths.length; i += 16) {
+        const some = await Promise.all(paths.slice(i, i + 16).map(inspect));
+        inspected.push(...some.filter((file) => file !== null));
       }
 
       if (inspected.length === 0) {
@@ -472,28 +477,24 @@ export async function startMorphoServer(options: {
         return;
       }
 
-      const { targets, totalValidCount } = getCommonTargetsForSources(
-        inspected.map((f) => f.sourceFormat),
-        8
-      );
       const matchingPresets = await presetStore.findMatchingForSources(
         inspected.map((f) => ({ sourceFormat: f.sourceFormat, category: f.category })),
         { pinnedOnly: true, limit: 4 }
       );
 
+      const { together, apart } = groupSources(inspected.map((f) => f.sourceFormat));
+      const describe = ({ formats, targets, totalValidCount }: SourceGroup) => ({
+        uploadIds: inspected.filter((f) => formats.includes(f.sourceFormat)).map((f) => f.uploadId),
+        totalTargets: totalValidCount,
+        targets: targets.map(({ id, label, category, descriptionZh, descriptionEn }) => ({ id, label, category, descriptionZh, descriptionEn })),
+      });
       res.json({
         files: inspected,
         skipped,
         folderPath: inspected[0].folderPath,
-        totalValidTargetCount: totalValidCount,
         matchingPresets,
-        commonTargets: targets.map((t) => ({
-          id: t.id,
-          label: t.label,
-          category: t.category,
-          descriptionZh: t.descriptionZh,
-          descriptionEn: t.descriptionEn,
-        })),
+        together: together && describe(together),
+        apart: apart.map(describe),
       });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '快速识别失败' });
@@ -753,6 +754,10 @@ export async function startMorphoServer(options: {
       err instanceof ConversionValidationError ||
       err instanceof PipelineValidationError ||
       err instanceof PdfPasswordRequiredError;
+    if (err instanceof Error && /^Input (file|buffer) (has corrupt|contains unsupported|is missing)|premature end|libspng|VipsJpeg/i.test(err.message)) {
+      res.status(422).json({ error: '图片已损坏或不完整，打不开' });
+      return;
+    }
     res.status(isExpected ? err.statusCode : 500).json({ error: err instanceof Error ? err.message : fallbackMessage });
   }
 

@@ -39,10 +39,11 @@ export interface MorphoDesktopAPI {
   getQuickSettings: () => Promise<QuickConvertSettings>;
   updateQuickSettings: (patch: Partial<QuickConvertSettings>) => Promise<QuickConvertSettings>;
   testQuickOverlay: (samplePaths?: string[]) => Promise<boolean>;
-  onQuickOverlayData: (cb: (payload: QuickOverlayPayload) => void) => () => void;
+  /** null: it is being closed. */
+  onQuickOverlayData: (cb: (payload: QuickOverlayPayload | null, cancelled?: boolean) => void) => () => void;
   quickOverlayReady: () => void;
   quickOverlayDismiss: () => void;
-  quickOverlayLock: (locked: boolean) => void;
+  quickOverlayKeep: () => void;
   quickOverlayOpenInMain: (paths: string[]) => void;
   quickOverlayNotifyConverted: (data: {
     files: QuickInspectFile[];

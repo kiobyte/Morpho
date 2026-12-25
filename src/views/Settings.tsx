@@ -152,9 +152,9 @@ function Quick({ quick, onQuick }: SettingsProps) {
 
   const own = !SHORTCUTS.includes(quick.shortcut);
   const modes: Record<QuickHoldMode, [string, string]> = {
-    smart: [tr('都可以', 'Either way'), tr('按住时显示，松开就收起；轻按一下会留在屏幕上。', 'Shows while you hold the keys. A short press leaves it open.')],
+    smart: [tr('都可以', 'Either way'), tr('按住时显示，松开就收起；轻按一下会留在屏幕上，再按一下、按 Esc 或点别处就收起。', 'Shows while you hold the keys. A short press leaves it open until you press again, hit Esc or click elsewhere.')],
     hold: [tr('按住才显示', 'Only while held'), tr('松开就收起。已经开始的转换会做完。', 'Closes when you let go. A conversion that has begun is finished.')],
-    toggle: [tr('按一下打开', 'Press to open'), tr('再按一下或按 Esc 收起。', 'Press again, or Esc, to close.')],
+    toggle: [tr('按一下打开', 'Press to open'), tr('再按一下、按 Esc 或点别处就收起。', 'Press again, hit Esc or click elsewhere to close.')],
   };
 
   return (
@@ -217,7 +217,8 @@ function WheelDemo() {
   const ids = ['webp', 'jpg', 'avif', 'pdf', 'ico', 'gif'];
   return (
     <Wheel
-      radius={132}
+      hole={53}
+      outer={134}
       source={{ format: picked ?? 'png', category: categoryOf(picked ?? 'png'), label: picked ? (ids.includes(picked) ? picked.toUpperCase() : 'PNG') : 'PNG' }}
       choices={ids.map((id) => ({ id, format: id, category: categoryOf(id), label: id.toUpperCase() }))}
       onPick={(id) => {

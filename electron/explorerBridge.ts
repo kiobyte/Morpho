@@ -2,14 +2,6 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
-export interface ExplorerAnchorRect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-  source: 'uia';
-}
-
 export interface ExplorerInspectResult {
   ok: boolean;
   source: 'explorer' | 'desktop' | 'none';
@@ -18,7 +10,8 @@ export interface ExplorerInspectResult {
   files: string[];
   totalSelected: number;
   hasFoldersOnly: boolean;
-  anchor: ExplorerAnchorRect | null;
+  /** Where the selected files are on the screen: left, top, width, height of one after the other, in pixels. */
+  rects: number[];
   cursor: { x: number; y: number };
   error?: string;
 }
@@ -267,7 +260,7 @@ export class WindowsExplorerBridge {
         files: [],
         totalSelected: 0,
         hasFoldersOnly: false,
-        anchor: null,
+        rects: [],
         cursor: { x: 0, y: 0 },
         error: 'Explorer quick convert is currently supported on Windows.',
       };
@@ -284,7 +277,7 @@ export class WindowsExplorerBridge {
         files: [],
         totalSelected: 0,
         hasFoldersOnly: false,
-        anchor: null,
+        rects: [],
         cursor: { x: 0, y: 0 },
         error: err instanceof Error ? err.message : 'Inspect failed',
       };

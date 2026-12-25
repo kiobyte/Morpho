@@ -35,10 +35,10 @@ export interface MorphoDesktopAPI {
   getQuickSettings: () => Promise<QuickConvertSettings>;
   updateQuickSettings: (patch: Partial<QuickConvertSettings>) => Promise<QuickConvertSettings>;
   testQuickOverlay: (samplePaths?: string[]) => Promise<boolean>;
-  onQuickOverlayData: (cb: (payload: QuickOverlayPayload) => void) => () => void;
+  onQuickOverlayData: (cb: (payload: QuickOverlayPayload | null, cancelled?: boolean) => void) => () => void;
   quickOverlayReady: () => void;
   quickOverlayDismiss: () => void;
-  quickOverlayLock: (locked: boolean) => void;
+  quickOverlayKeep: () => void;
   quickOverlayOpenInMain: (paths: string[]) => void;
   quickOverlayNotifyConverted: (data: {
     files: QuickInspectFile[];
@@ -83,13 +83,13 @@ const api: MorphoDesktopAPI = {
   updateQuickSettings: (patch) => ipcRenderer.invoke('morpho:quick-update-settings', patch),
   testQuickOverlay: (samplePaths) => ipcRenderer.invoke('morpho:quick-test-overlay', samplePaths),
   onQuickOverlayData: (cb) => {
-    const handler = (_event: Electron.IpcRendererEvent, payload: QuickOverlayPayload) => cb(payload);
+    const handler = (_event: Electron.IpcRendererEvent, payload: QuickOverlayPayload | null, cancelled?: boolean) => cb(payload, cancelled);
     ipcRenderer.on('morpho:quick-overlay-data', handler);
     return () => ipcRenderer.off('morpho:quick-overlay-data', handler);
   },
   quickOverlayReady: () => ipcRenderer.send('morpho:quick-overlay-ready'),
   quickOverlayDismiss: () => ipcRenderer.send('morpho:quick-overlay-dismiss'),
-  quickOverlayLock: (locked) => ipcRenderer.send('morpho:quick-overlay-lock', locked),
+  quickOverlayKeep: () => ipcRenderer.send('morpho:quick-overlay-keep'),
   quickOverlayOpenInMain: (paths) => ipcRenderer.send('morpho:quick-overlay-open-in-main', paths),
   quickOverlayNotifyConverted: (data) => ipcRenderer.send('morpho:quick-overlay-converted', data),
   onLoadNativePaths: (cb) => {

@@ -321,27 +321,6 @@ export function useConverter() {
     [addItems, hydrateUploaded, showToast]
   );
 
-  const loadBatchDemo = useCallback(async () => {
-    const ids = ['sample-poster-png', 'sample-synth-wav', 'sample-config-json', 'sample-report-md'];
-    setUploading(true);
-    try {
-      const results = await Promise.all(
-        ids.map((id) =>
-          fetch(`/api/sample/${encodeURIComponent(id)}`, { method: 'POST' })
-            .then((r) => r.json())
-            .then((d) => (d.file ? hydrateUploaded(d.file) : null))
-            .catch(() => null)
-        )
-      );
-      const loaded = results.filter((x): x is UploadedFileItem => Boolean(x));
-      if (loaded.length > 0) {
-        addItems(loaded);
-      }
-    } finally {
-      setUploading(false);
-    }
-  }, [addItems, hydrateUploaded]);
-
   const chainOutputToInput = useCallback(
     async (jobId: string, savedPath?: string) => {
       setUploading(true);
@@ -1049,7 +1028,6 @@ export function useConverter() {
     reportSkipped,
     uploadRawText,
     loadSample,
-    loadBatchDemo,
     chainOutputToInput,
     setTargetFormatForItem,
     updateItemOptions,

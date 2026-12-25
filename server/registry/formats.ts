@@ -1379,6 +1379,9 @@ export function getCategoryForFormat(formatId: string): FormatCategory {
 /**
  * Curated priority list of the most frequently used target formats per source/category,
  * strictly intersected with CONVERSION_MAP so zero invalid targets can ever appear.
+ *
+ * Among several formats, one that some of the files already have counts as well: turning photos into JPG makes sense even if
+ * a few are JPG from the start. Those are left as they are.
  */
 export function getCommonTargetsForSources(
   sourceFormats: string[],
@@ -1390,18 +1393,17 @@ export function getCommonTargetsForSources(
   }
 
   // Strict intersection across all selected files
-  let validIds = [...(CONVERSION_MAP[uniqueSources[0]] || [])];
-  for (let i = 1; i < uniqueSources.length; i++) {
-    const allowed = new Set(CONVERSION_MAP[uniqueSources[i]] || []);
-    validIds = validIds.filter((id) => allowed.has(id));
-  }
+  const reach = uniqueSources.map((s) => (uniqueSources.length > 1 ? [...CONVERSION_MAP[s], s] : CONVERSION_MAP[s]));
+  const validIds = [...new Set(reach.flat())].filter((id) => reach.every((ids) => ids.includes(id)));
 
   const totalValidCount = validIds.length;
   if (totalValidCount === 0) {
     return { targets: [], totalValidCount: 0 };
   }
 
-  const primarySrc = uniqueSources[0];
+  // The format that most of the files have decides what comes first
+  const share = (s: string) => sourceFormats.filter((other) => other === s).length;
+  const primarySrc = uniqueSources.reduce((most, s) => (share(s) > share(most) ? s : most));
   const primaryCat = getCategoryForFormat(primarySrc);
 
   const SPECIFIC_PRIORITY: Record<string, string[]> = {
@@ -1434,7 +1436,10 @@ export function getCommonTargetsForSources(
     code: ['txt', 'json', 'html', 'md', 'base64', 'hex'],
   };
 
-  const priorityOrder = SPECIFIC_PRIORITY[primarySrc] || CATEGORY_PRIORITY[primaryCat] || [];
+  const usual = SPECIFIC_PRIORITY[primarySrc] || CATEGORY_PRIORITY[primaryCat] || [];
+  // Bringing all of them to a format that some already have is the likeliest wish after the first one
+  const alike = uniqueSources.length > 1 && uniqueSources.every((s) => getCategoryForFormat(s) === primaryCat);
+  const priorityOrder = alike ? [...usual.slice(0, 1), ...uniqueSources, ...usual.slice(1)] : usual;
   const validSet = new Set(validIds);
   const picked: string[] = [];
 
@@ -1463,4 +1468,32 @@ export function getCommonTargetsForSources(
     .filter((f): f is FormatDefinition => Boolean(f));
 
   return { targets, totalValidCount };
+}
+
+export interface SourceGroup {
+  formats: string[];
+  targets: FormatDefinition[];
+  totalValidCount: number;
+}
+
+/**
+ * What can be chosen for files of different formats. `together` is one target for all of them, if they have any in common.
+ * `apart` has one group for each kind, and where a kind has nothing in common either, one for each format. Formats that
+ * cannot be turned into anything are in neither.
+ */
+export function groupSources(sourceFormats: string[], maxCount = 8): { together: SourceGroup | null; apart: SourceGroup[] } {
+  const pick = (formats: string[]): SourceGroup => ({ formats: [...new Set(formats)], ...getCommonTargetsForSources(formats, maxCount) });
+  // A checksum or Base64 is all that a picture and an archive share. Nobody selects both for that
+  const sensible = ({ formats, targets }: SourceGroup) => targets.length > 0 && (formats.length === 1 || targets.some((t) => t.category !== 'code'));
+  const split = (formats: string[], by: (format: string) => string) => [...new Set(formats.map(by))].map((key) => formats.filter((f) => by(f) === key));
+
+  const usable = sourceFormats.filter((f) => pick([f]).targets.length > 0);
+  const all = pick(usable);
+  return {
+    together: sensible(all) ? all : null,
+    apart: split(usable, getCategoryForFormat).flatMap((formats) => {
+      const group = pick(formats);
+      return sensible(group) ? [group] : split(formats, (f) => f).map(pick);
+    }),
+  };
 }

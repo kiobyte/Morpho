@@ -8,17 +8,18 @@ import { pathToFileURL } from 'node:url';
 import type {
   BackgroundSettings,
   QuickConvertSettings,
+  QuickGroup,
   QuickInspectFile,
+  QuickPlace,
   QuickOverlayPayload,
-  QuickTargetOption,
   QuickUserPreset,
 } from './quickTypes';
 import {
   WindowsExplorerBridge,
   acceleratorToVKeys,
-  type ExplorerInspectResult,
 } from './explorerBridge';
 import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
+import { placeWheel, type Box } from './wheelPlacement';
 
 // Ensure local engine traffic never routes through system HTTP proxies / VPNs
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>');
@@ -49,7 +50,7 @@ useNamedDataFolder();
 let language: 'zh' | 'en' = 'en';
 const say = (zh: string, en: string): string => (language === 'zh' ? zh : en);
 
-const OVERLAY_SIZE = 540;
+type Placement = ReturnType<typeof placeWheel>;
 const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
 
 let mainWindow: BrowserWindow | null = null;
@@ -74,9 +75,15 @@ let quickSettings: QuickConvertSettings = {
 };
 
 let overlayVisible = false;
-let overlayLocked = false;
+/** Something has been picked: from here on letting go of the keys must not close it. */
+let overlayKept = false;
 let overlayOpenedAt = 0;
 let overlaySessionId = 0;
+/** The keys have been let go since it appeared, so pressing them again is meant to close it. */
+let overlayReleased = false;
+/** The shortcut has just closed the wheel. Keys that stay down repeat it, and that must not open the wheel again. */
+let shortcutSpent = false;
+let hideTimer: NodeJS.Timeout | null = null;
 let triggeringQuick = false;
 let keyPollTimer: NodeJS.Timeout | null = null;
 let releaseGraceTimer: NodeJS.Timeout | null = null;
@@ -346,124 +353,90 @@ function stopKeyHoldWatcher(): void {
   }
 }
 
-function hideOverlay(): void {
+/** `cancelled`: with Esc or the shortcut, which also ends a conversion that is under way. */
+function hideOverlay(cancelled = false): void {
   stopKeyHoldWatcher();
+  shortcutSpent = false;
+  if (!overlayVisible) return;
   overlayVisible = false;
-  overlayLocked = false;
-  if (overlayWindow && !overlayWindow.isDestroyed()) {
-    overlayWindow.hide();
-  }
+  pendingOverlayPayload = null;
+  globalShortcut.unregister('Escape');
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  // Nothing left to click on while it shrinks away. An empty window also means that the old wheel cannot flash up next time
+  overlayWindow.setIgnoreMouseEvents(true);
+  overlayWindow.webContents.send('morpho:quick-overlay-data', null, cancelled);
+  hideTimer = setTimeout(() => {
+    if (!overlayVisible && overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.hide();
+  }, 150);
 }
 
-function startKeyHoldWatcher(sessionId: number): void {
+const VK_ESCAPE = 0x1b;
+
+/** Calls back once the keys of the shortcut are up. */
+function onShortcutReleased(then: () => void): void {
   stopKeyHoldWatcher();
-  if (quickSettings.holdMode === 'toggle') return;
-
   const vkeys = acceleratorToVKeys(quickSettings.shortcut);
-  if (vkeys.length === 0) return;
-
   let polling = false;
-  keyPollTimer = setInterval(async () => {
-    if (polling || !overlayVisible || overlaySessionId !== sessionId) return;
-    if (overlayLocked) {
-      stopKeyHoldWatcher();
-      return;
-    }
+  const timer = setInterval(async () => {
+    if (polling) return;
     polling = true;
-    try {
-      const state = await explorerBridge.getKeysState(vkeys);
-      if (!overlayVisible || overlaySessionId !== sessionId || overlayLocked) {
-        stopKeyHoldWatcher();
-        return;
-      }
-      if (!state.anyDown) {
-        const heldMs = Date.now() - overlayOpenedAt;
-        stopKeyHoldWatcher();
-        // In 'smart' mode: quick tap (< 340ms) pins open for casual click; hold (>= 340ms) dismisses on release!
-        if (quickSettings.holdMode === 'hold' || (quickSettings.holdMode === 'smart' && heldMs >= 340)) {
-          releaseGraceTimer = setTimeout(() => {
-            if (overlayVisible && overlaySessionId === sessionId && !overlayLocked) {
-              hideOverlay();
-            }
-          }, 95);
-        }
-      }
-    } finally {
-      polling = false;
-    }
+    const { down } = await explorerBridge.getKeysState([...vkeys, VK_ESCAPE]);
+    polling = false;
+    if (keyPollTimer !== timer) return;
+    // With Alt still held it is Alt+Esc, which never arrives as Esc
+    if (overlayVisible && down.includes(VK_ESCAPE)) return hideOverlay(true);
+    if (vkeys.some((key) => down.includes(key))) return;
+    stopKeyHoldWatcher();
+    then();
   }, 35);
+  keyPollTimer = timer;
 }
 
-function computeOverlayPlacement(inspected: ExplorerInspectResult | null): {
-  winX: number;
-  winY: number;
-  anchorLocal: { x: number; y: number };
-} {
-  const cursorDip = screen.getCursorScreenPoint();
-  let ax = cursorDip.x;
-  let ay = cursorDip.y;
+/** From here on the wheel stays without the keys. It takes the focus now, so that clicking anywhere else closes it. */
+function pinOverlay(): void {
+  overlayReleased = true;
+  if (overlayVisible && overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.focus();
+}
 
-  if (inspected?.anchor) {
-    const a = inspected.anchor;
-    const tl = screen.screenToDipPoint({ x: Math.round(a.left), y: Math.round(a.top) });
-    const br = screen.screenToDipPoint({
-      x: Math.round(a.left + a.width),
-      y: Math.round(a.top + a.height),
-    });
-    const rectW = Math.max(1, br.x - tl.x);
-    const rectH = Math.max(1, br.y - tl.y);
+/** Letting go closes the wheel if the keys were held for a while; after a short press it stays. */
+function followShortcutKeys(closesOnRelease: boolean): void {
+  const { holdMode } = quickSettings;
+  onShortcutReleased(() => {
+    const held = holdMode === 'hold' || (holdMode === 'smart' && Date.now() - overlayOpenedAt >= 340);
+    if (!closesOnRelease || !held) return pinOverlay();
+    // A click at the same moment still counts
+    releaseGraceTimer = setTimeout(() => (overlayKept ? pinOverlay() : hideOverlay()), 95);
+  });
+}
 
-    // Vertically align right on the selected file row/icon center
-    ay = tl.y + rectH / 2;
-
-    if (rectW <= 260) {
-      // Icons / Thumbnails / Tiles view: center directly on the file icon
-      ax = tl.x + rectW / 2;
-    } else {
-      // Wide Details-view row: anchor near cursor if over row, else over filename column
-      if (cursorDip.x >= tl.x && cursorDip.x <= br.x) {
-        ax = Math.max(tl.x + 70, Math.min(br.x - 70, cursorDip.x));
-      } else {
-        ax = tl.x + Math.min(180, rectW * 0.25);
-      }
-    }
+/** Around the selected files if it is known where they are, otherwise at the pointer. */
+function placeOverlay(rects: number[], pointer = screen.getCursorScreenPoint()): Placement {
+  const files: Box[] = [];
+  for (let i = 0; i + 3 < rects.length; i += 4) {
+    const [left, top, width, height] = rects.slice(i, i + 4);
+    const from = screen.screenToDipPoint({ x: Math.round(left), y: Math.round(top) });
+    const to = screen.screenToDipPoint({ x: Math.round(left + width), y: Math.round(top + height) });
+    files.push({ x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y });
   }
-
-  const display = screen.getDisplayNearestPoint({ x: Math.round(ax), y: Math.round(ay) });
-  const wa = display.workArea;
-
-  const winX = Math.max(wa.x, Math.min(wa.x + wa.width - OVERLAY_SIZE, Math.round(ax - OVERLAY_SIZE / 2)));
-  const winY = Math.max(wa.y, Math.min(wa.y + wa.height - OVERLAY_SIZE, Math.round(ay - OVERLAY_SIZE / 2)));
-
-  const rawLocalX = Math.round(ax - winX);
-  const rawLocalY = Math.round(ay - winY);
-
-  // Clamp inner center so radial pills (radius 144 + half-pill 46 = 190) never clip off-window
-  const anchorLocal = {
-    x: Math.max(196, Math.min(OVERLAY_SIZE - 196, rawLocalX)),
-    y: Math.max(196, Math.min(OVERLAY_SIZE - 210, rawLocalY)),
-  };
-
-  return { winX, winY, anchorLocal };
+  const { workArea } = files.length > 0 ? screen.getDisplayMatching(files[0]) : screen.getDisplayNearestPoint(pointer);
+  return placeWheel(files, pointer, workArea);
 }
 
 function presentOverlay(
   payload: QuickOverlayPayload,
-  placement: { winX: number; winY: number },
-  watchHoldKeys: boolean
+  { window: bounds }: Placement,
+  closesOnRelease: boolean
 ): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
 
+  if (hideTimer) clearTimeout(hideTimer);
   overlayVisible = true;
-  overlayLocked = false;
+  overlayKept = false;
+  overlayReleased = false;
+  shortcutSpent = false;
   overlayOpenedAt = Date.now();
 
-  overlayWindow.setBounds({
-    x: placement.winX,
-    y: placement.winY,
-    width: OVERLAY_SIZE,
-    height: OVERLAY_SIZE,
-  });
+  overlayWindow.setBounds(bounds);
 
   if (overlayRendererReady) {
     overlayWindow.webContents.send('morpho:quick-overlay-data', payload);
@@ -472,21 +445,22 @@ function presentOverlay(
   }
 
   // Show above Explorer without ripping away Explorer's active selection highlight
+  overlayWindow.setIgnoreMouseEvents(false);
   overlayWindow.showInactive();
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
 
-  if (watchHoldKeys && payload.status === 'ready') {
-    startKeyHoldWatcher(payload.sessionId);
-  } else {
-    stopKeyHoldWatcher();
-  }
+  // The window has no focus yet, so Esc would go to Explorer
+  if (!globalShortcut.isRegistered('Escape')) globalShortcut.register('Escape', () => hideOverlay(true));
+  followShortcutKeys(closesOnRelease);
 }
+
+const NOTHING = { files: [], together: null, apart: [], unusable: 0 };
 
 async function buildPayloadFromPaths(
   paths: string[],
   folderPath: string,
   source: 'explorer' | 'desktop' | 'none',
-  anchorLocal: { x: number; y: number },
+  place: QuickPlace,
   sessionId: number
 ): Promise<QuickOverlayPayload> {
   const base = {
@@ -495,8 +469,7 @@ async function buildPayloadFromPaths(
     folderPath,
     shortcut: quickSettings.shortcut,
     holdMode: quickSettings.holdMode,
-    anchorLocal,
-    windowSize: { width: OVERLAY_SIZE, height: OVERLAY_SIZE },
+    place,
   };
 
   const resp = await fetch(`${internalApiUrl}/api/quick-inspect`, {
@@ -514,31 +487,28 @@ async function buildPayloadFromPaths(
       ...base,
       status: 'error',
       messageZh: errBody.error || '这些文件读不了',
-      files: [],
-      commonTargets: [],
-      totalValidTargetCount: 0,
+      ...NOTHING,
     };
   }
 
   const data = (await resp.json()) as {
     files: QuickInspectFile[];
+    skipped: unknown[];
     folderPath: string;
-    commonTargets: QuickTargetOption[];
+    together: QuickGroup | null;
+    apart: QuickGroup[];
     matchingPresets?: QuickUserPreset[];
-    totalValidTargetCount: number;
   };
 
-  if (data.commonTargets.length === 0) {
+  if (data.apart.length === 0) {
     return {
       ...base,
+      ...NOTHING,
       status: 'incompatible',
-      messageZh: '这些文件没有共同能变成的格式',
-      messageEn: 'These files have no format in common',
+      messageZh: '这种文件还转不了',
+      messageEn: 'This kind of file cannot be converted yet',
       folderPath: data.folderPath || folderPath,
       files: data.files,
-      commonTargets: [],
-      matchingPresets: [],
-      totalValidTargetCount: 0,
     };
   }
 
@@ -547,24 +517,28 @@ async function buildPayloadFromPaths(
     status: 'ready',
     folderPath: data.folderPath || folderPath,
     files: data.files,
-    commonTargets: data.commonTargets,
+    together: data.together,
+    apart: data.apart,
     matchingPresets: Array.isArray(data.matchingPresets) ? data.matchingPresets : [],
-    totalValidTargetCount: data.totalValidTargetCount,
+    unusable: data.skipped.length + data.files.length - data.apart.reduce((sum, group) => sum + group.uploadIds.length, 0),
   };
 }
 
 async function handleQuickShortcutTriggered(): Promise<void> {
   if (!quickSettings.enabled || !internalApiUrl) return;
 
-  // Toggle mode: pressing shortcut again while open cleanly dismisses
-  if (overlayVisible && !overlayLocked) {
-    if (quickSettings.holdMode === 'toggle' && Date.now() - overlayOpenedAt > 250) {
-      hideOverlay();
-    }
+  // Pressing the shortcut again closes it, however it was opened
+  if (overlayVisible) {
+    if (!overlayReleased) return;
+    hideOverlay(true);
+    shortcutSpent = true;
+    onShortcutReleased(() => {
+      shortcutSpent = false;
+    });
     return;
   }
 
-  if (triggeringQuick) return;
+  if (triggeringQuick || shortcutSpent) return;
   triggeringQuick = true;
 
   try {
@@ -573,7 +547,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
     }
 
     const inspected = await explorerBridge.inspectSelection();
-    const placement = computeOverlayPlacement(inspected);
+    const placement = placeOverlay(inspected.rects);
     const sessionId = ++overlaySessionId;
 
     const base = {
@@ -582,8 +556,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
       folderPath: inspected.folderPath || '',
       shortcut: quickSettings.shortcut,
       holdMode: quickSettings.holdMode,
-      anchorLocal: placement.anchorLocal,
-      windowSize: { width: OVERLAY_SIZE, height: OVERLAY_SIZE },
+      place: placement.place,
     };
 
     if (inspected.source === 'none') {
@@ -593,9 +566,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
           status: 'not_explorer',
           messageZh: '先在文件夹或桌面上选中文件',
           messageEn: 'Select files in a folder or on the desktop first',
-          files: [],
-          commonTargets: [],
-          totalValidTargetCount: 0,
+          ...NOTHING,
         },
         placement,
         false
@@ -610,9 +581,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
           status: 'folders_only',
           messageZh: '这是文件夹，要选里面的文件',
           messageEn: 'That is a folder. Select the files in it',
-          files: [],
-          commonTargets: [],
-          totalValidTargetCount: 0,
+          ...NOTHING,
         },
         placement,
         false
@@ -627,9 +596,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
           status: 'empty',
           messageZh: '先选中一个或多个文件',
           messageEn: 'Select one or more files first',
-          files: [],
-          commonTargets: [],
-          totalValidTargetCount: 0,
+          ...NOTHING,
         },
         placement,
         false
@@ -641,7 +608,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
       inspected.files,
       inspected.folderPath,
       inspected.source,
-      placement.anchorLocal,
+      placement.place,
       sessionId
     );
     presentOverlay(payload, placement, payload.status === 'ready');
@@ -721,8 +688,8 @@ async function createOverlayWindow(): Promise<void> {
   overlayRendererReady = false;
 
   overlayWindow = new BrowserWindow({
-    width: OVERLAY_SIZE,
-    height: OVERLAY_SIZE,
+    width: 640,
+    height: 640,
     icon: resolveAppIconPath(),
     frame: false,
     transparent: true,
@@ -741,12 +708,14 @@ async function createOverlayWindow(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // Otherwise it stands still while hidden, and comes back with what was shrinking away the last time
+      backgroundThrottling: false,
     },
   });
 
   overlayWindow.on('blur', () => {
-    // Clicking another window dismisses the radial picker cleanly (unless actively converting!)
-    if (overlayVisible && !overlayLocked && Date.now() - overlayOpenedAt > 300) {
+    // Clicking somewhere else puts it away. What has been started goes on
+    if (overlayVisible && Date.now() - overlayOpenedAt > 300) {
       hideOverlay();
     }
   });
@@ -1102,29 +1071,23 @@ async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boole
     targetPaths = [demoPath];
   }
 
-  let cx = screen.getCursorScreenPoint().x;
-  let cy = screen.getCursorScreenPoint().y;
+  let pointer = screen.getCursorScreenPoint();
   if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
     const b = mainWindow.getBounds();
-    cx = Math.round(b.x + b.width / 2);
-    cy = Math.round(b.y + b.height / 2);
+    pointer = { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height / 2) };
   }
-  const display = screen.getDisplayNearestPoint({ x: cx, y: cy });
-  const wa = display.workArea;
-  const winX = Math.max(wa.x, Math.min(wa.x + wa.width - OVERLAY_SIZE, Math.round(cx - OVERLAY_SIZE / 2)));
-  const winY = Math.max(wa.y, Math.min(wa.y + wa.height - OVERLAY_SIZE, Math.round(cy - OVERLAY_SIZE / 2)));
-  const anchorLocal = { x: Math.round(OVERLAY_SIZE / 2), y: Math.round(OVERLAY_SIZE / 2) };
+  const placement = placeOverlay([], pointer);
 
   const sessionId = ++overlaySessionId;
   const payload = await buildPayloadFromPaths(
     targetPaths,
     path.dirname(targetPaths[0]),
     'explorer',
-    anchorLocal,
+    placement.place,
     sessionId
   );
 
-  presentOverlay(payload, { winX, winY }, false);
+  presentOverlay(payload, placement, false);
   return true;
 }
 
@@ -1144,11 +1107,8 @@ listenToApp('morpho:quick-overlay-dismiss', () => {
   hideOverlay();
 });
 
-listenToApp('morpho:quick-overlay-lock', (_ev, locked: boolean) => {
-  overlayLocked = Boolean(locked);
-  if (overlayLocked) {
-    stopKeyHoldWatcher();
-  }
+listenToApp('morpho:quick-overlay-keep', () => {
+  overlayKept = true;
 });
 
 listenToApp('morpho:quick-overlay-open-in-main', (_ev, paths: string[]) => {

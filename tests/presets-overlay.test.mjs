@@ -297,4 +297,44 @@ describe('User Custom Presets & Alt+Q QuickOverlay Sync (Task 1.2-C)', () => {
     const mixedPayload = await inspectMixed.json();
     assert.deepEqual(mixedPayload.matchingPresets, []);
   });
+
+  it('offers one target for all selected files, or one for each kind if they have none in common', async () => {
+    const dir = await fs.mkdtemp(path.join(workBase, 'mixed-'));
+    const write = async (name, content) => {
+      const file = path.join(dir, name);
+      await fs.writeFile(file, content);
+      return file;
+    };
+    const picture = (r, format) => sharp({ create: { width: 8, height: 8, channels: 3, background: { r, g: 90, b: 60 } } })[format]().toBuffer();
+    const pngs = await Promise.all(Array.from({ length: 30 }, async (_, i) => write(`p${i}.png`, await picture(i, 'png'))));
+    const jpg = await write('p.jpg', await picture(200, 'jpeg'));
+    const markdown = await write('note.md', '# Title\n\nText\n');
+    const wav = await write('sound.wav', Buffer.concat([Buffer.from('RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x08\0\0\0', 'latin1'), Buffer.alloc(8)]));
+    const inspect = async (paths) => (await fetch(`${baseUrl}/api/quick-inspect`, { method: 'POST', headers: authHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ paths }) })).json();
+    const names = (payload, group) => payload.files.filter((f) => group.uploadIds.includes(f.uploadId)).map((f) => f.originalName);
+
+    // Every file counts, however many there are
+    const alike = await inspect(pngs);
+    assert.equal(alike.files.length, 30);
+    assert.equal(alike.together.uploadIds.length, 30);
+    assert.equal(alike.apart.length, 1);
+
+    // PNG and JPG: both can become JPG, although one of them is already
+    const pictures = await inspect([...pngs.slice(0, 3), jpg]);
+    assert.equal(pictures.together.targets[0].id, 'jpg');
+    assert.ok(pictures.together.targets.some((t) => t.id === 'png'));
+    assert.equal(pictures.apart.length, 1);
+
+    // A picture and a text have PDF in common, and can be told apart as well
+    const both = await inspect([pngs[0], markdown]);
+    assert.ok(both.together.targets.some((t) => t.id === 'pdf'));
+    assert.deepEqual(both.apart.map((g) => names(both, g)), [['p0.png'], ['note.md']]);
+
+    // Nothing in common with a sound: one choice for each kind, each with its own targets
+    const mixed = await inspect([pngs[0], wav, jpg, markdown]);
+    assert.equal(mixed.together, null);
+    assert.deepEqual(mixed.apart.map((g) => names(mixed, g)), [['p0.png', 'p.jpg'], ['sound.wav'], ['note.md']]);
+    assert.ok(mixed.apart[1].targets.every((t) => t.category === 'audio'));
+    for (const group of mixed.apart) assert.ok(group.targets.length > 0 && group.totalTargets >= group.targets.length);
+  });
 });
