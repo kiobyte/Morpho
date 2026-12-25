@@ -4,18 +4,70 @@ on:
     branches: ['claude/cool-goodall-eh3wtm']
 permissions:
   contents: read
+concurrency:
+  group: zz-audit
+  cancel-in-progress: true
 jobs:
-  ffmpeg-pin:
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
+  unix-tests:
+    strategy:
+      fail-fast: false
+      matrix: { os: [ubuntu-latest, macos-latest] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - name: Look up
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 12 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew install ffmpeg-full sevenzip tesseract; echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"; else sudo apt-get update -q; sudo apt-get install -y -q ffmpeg p7zip-full tesseract-ocr tesseract-ocr-chi-sim libreoffice-writer libavcodec-extra; fi
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+  win-tests:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 12 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: node .audit-tmp/engines.mjs
+      - shell: pwsh
+        run: Add-Content $env:GITHUB_PATH (Resolve-Path .audit-bin).Path
+      - run: pnpm test
+      - name: LibreOffice
+        if: always()
+        shell: pwsh
         run: |
-          V=$(curl -fsSL https://www.gyan.dev/ffmpeg/builds/release-version); echo "gyan version: $V"
-          echo "gyan sha256: $(curl -fsSL https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256)"
-          gh api "repos/GyanD/codexffmpeg/releases?per_page=6" --jq '.[] | "\(.tag_name) \(.published_at)", (.assets[] | "   \(.name) \(.size) \(.digest)")'
-          G="https://github.com/GyanD/codexffmpeg/releases/download/$V/ffmpeg-$V-essentials_build.zip"
-          curl -fsSL -o gh.zip "$G" && sha256sum gh.zip && ls -l gh.zip && unzip -l gh.zip | grep -iE "exe|licen"
-          curl -fsSL -o gy.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip && sha256sum gy.zip
-          for u in "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-$V-essentials_build.zip" "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-$V-essentials_build.7z"; do curl -sIL -o /dev/null -w "%{http_code} $u\n" "$u"; done
+          choco install libreoffice-fresh -y --no-progress | Select-Object -Last 3
+          node .audit-tmp/office.mjs
+  win-app:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
+      npm_config_node_linker: hoisted
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 12 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run dist
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory .audit-pw | Out-Null
+          Set-Content .audit-pw/package.json '{"private":true}'
+          cd .audit-pw; npm install --ignore-scripts playwright@1.56.1
+      - run: node .audit-tmp/bridge.mjs
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: shots, path: 'audit-*.png', if-no-files-found: ignore }
+      - if: always()
+        run: node .audit-tmp/tray.mjs

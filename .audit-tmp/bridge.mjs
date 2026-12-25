@@ -1,0 +1,42 @@
+// Drives the packaged app: sandbox, navigation, bridge access, previews and the overlay.
+import fs from 'node:fs/promises'; import http from 'node:http'; import os from 'node:os'; import path from 'node:path'; import { createRequire } from 'node:module';
+const { _electron } = createRequire(path.resolve('.audit-pw/package.json'))('playwright');
+let bad = 0; const ok = (n, c, x = '') => { if (!c) bad++; console.log('AUDIT', c ? 'ok  ' : 'FAIL', n, x); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const hits = []; const srv = http.createServer((q, r) => { hits.push(q.url); r.setHeader('content-type', 'text/html'); r.end('<h1>OUTSIDE</h1>'); }); await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const P = srv.address().port;
+const T = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-'));
+const app = await _electron.launch({ executablePath: path.resolve('release/win-unpacked/Morpho.exe'), env: { ...process.env, ELECTRON_ENABLE_LOGGING: '1' } });
+const logs = []; await app.firstWindow(); await sleep(6000);
+let main, overlay; for (const p of app.windows()) (p.url().includes('quick-overlay') ? (overlay = p) : (main = p));
+ok('both windows loaded', main && overlay, app.windows().map((p) => p.url()).join());
+for (const p of [main, overlay]) { p.on('console', (m) => logs.push(m.text())); p.on('pageerror', (e) => logs.push('PAGEERROR ' + e.message)); }
+const reload = async (p) => { await p.reload(); await p.waitForLoadState(); await sleep(2500); }; await reload(main); await reload(overlay);
+ok('no policy violations or page errors', !logs.some((l) => /Content Security Policy|PAGEERROR|Refused|preload/i.test(l)), logs.slice(0, 6).join(' | '));
+const prefs = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => { const p = w.webContents.getLastWebPreferences(); return [p.sandbox, p.contextIsolation, p.nodeIntegration]; }));
+ok('renderers are sandboxed', prefs.every(([s, c, n]) => s && c && !n), JSON.stringify(prefs));
+const api = await main.evaluate(async () => { const d = window.morphoDesktop; return { n: Object.keys(d).length, info: await d.getInfo(), max: await d.isMaximized(), quick: await d.getQuickSettings(), bg: await d.getBackgroundSettings(), rendered: document.getElementById('root').innerText.length, native: d.getPathForFile(new File(['x'], 'x.txt')) }; });
+ok('bridge works in the sandbox', api.info.isElectron && api.rendered > 50 && api.native === '', JSON.stringify(api).slice(0, 300));
+// open-path
+await app.evaluate(({ shell }) => { global.__opened = []; shell.openPath = async (p) => { global.__opened.push(p); return ''; }; });
+const exe = path.join(T, 'x.exe'); await fs.writeFile(exe, 'x'); const res = await main.evaluate(async ([a, b, c, d]) => { const o = window.morphoDesktop.openPath; return [await o(a), await o(b), await o(c), await o(d), await o('relative'), await o('C:\\Windows\\System32\\calc.exe')]; }, [exe, T, path.join(T, 'missing'), api.info.defaultOutputDir]);
+ok('opens folders only', JSON.stringify(res) === JSON.stringify([false, true, false, true, false, false]), JSON.stringify(res) + JSON.stringify(await app.evaluate(() => global.__opened)));
+ok('creates no folders on request', !(await fs.stat(path.join(T, 'missing')).catch(() => null)));
+// navigation
+const origin = new URL(main.url()).origin; const before = main.url(); 
+for (const target of [`${origin}@127.0.0.1:${P}/nav`, `${origin.replace('http://', 'http://')}@localhost:${P}/nav2`, `http://127.0.0.1:${P}/nav3`, `${origin}/api/capabilities`]) { await main.evaluate((u) => { location.href = u; }, target).catch(() => {}); await sleep(900); ok(`stays put: ${target.replace(/\d{4,5}/g, 'N')}`, main.url() === before, main.url()); }
+await main.evaluate((u) => { window.open(u); }, `http://127.0.0.1:${P}/popup`); await sleep(700);
+// previews of a hostile page and of a PDF
+const up = async (name, content, target) => main.evaluate(async ([n, c, t]) => { const j = async (u, b) => (await fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) })).json(); const f = (await j('/api/upload-text', { filename: n, content: c })).file; const r = await j('/api/convert', { uploadId: f.id, targetFormat: t, outputMode: 'custom', customOutputDir: localStorage.auditDir }); return { file: f, result: r.result, error: r.error }; }, [name, content, target]);
+await main.evaluate((d) => { localStorage.auditDir = d; }, path.join(T, 'out'));
+const evil = `# Hi\n\n<meta http-equiv="refresh" content="0;url=http://127.0.0.1:${P}/refresh">\n\n<img src="http://127.0.0.1:${P}/img">\n\n<script>parent.morphoDesktop.close()</script>`;
+const page = await up('evil.md', evil, 'html'); const pdf = await up('evil.md', evil, 'pdf'); ok('converts to HTML and PDF', page.result && pdf.result, JSON.stringify([page.error, pdf.error, pdf.result?.engineUsed, page.result?.warnings]));
+await main.evaluate(([a, b, c]) => { for (const u of [a, b, c]) { const f = document.createElement('iframe'); f.src = u; f.style.cssText = 'width:400px;height:300px'; f.dataset.audit = '1'; if (!u.includes(b)) f.setAttribute('sandbox', 'allow-same-origin'); document.body.append(f); } }, [page.result.previewUrl, pdf.result.previewUrl, `/api/preview/upload/${page.file.id}`]); await sleep(3500);
+const frames = main.frames().map((f) => f.url().replace(/\d{4,5}/, 'N')); ok('PDF preview shows', frames.some((u) => u.startsWith('chrome-extension://')) || frames.some((u) => u.includes('/api/preview/output/')), frames.join(' , '));
+await main.screenshot({ path: 'audit-main.png' });
+ok('no request reached the outside', hits.length === 0, hits.join());
+// overlay
+await main.evaluate(() => window.morphoDesktop.testQuickOverlay()); await sleep(2500); const vis = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.isVisible())); const text = await overlay.evaluate(() => document.body.innerText.slice(0, 200)); ok('overlay opens and shows targets', vis.every(Boolean) && /PDF|HTML|DOCX/i.test(text), JSON.stringify(vis) + text.replace(/\s+/g, ' ')); await overlay.screenshot({ path: 'audit-overlay.png' });
+// a page from elsewhere in the window cannot use the bridge
+await app.evaluate(({ BrowserWindow }, u) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('overlay')).loadURL(u), `http://127.0.0.1:${P}/forced`); await sleep(1500);
+const stolen = await main.evaluate(async () => { try { return JSON.stringify(await window.morphoDesktop.getInfo()); } catch (e) { return 'refused ' + e.message; } }); ok('foreign page is refused by the bridge', stolen.startsWith('refused'), stolen);
+await app.evaluate(({ app }) => app.exit(0)).catch(() => {}); console.log(bad ? `AUDIT ${bad} FAILED` : 'AUDIT ALL OK'); process.exit(bad ? 1 : 0);
