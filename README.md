@@ -17,7 +17,7 @@
   - **压缩归档**：ZIP / TAR / TAR.GZ / GZIP 互转与目录结构清单导出
 - **实时质检对比体验**：图像分割对比滑块 + 像素残差 ×8 MAE 热力图 + AudioLab 双轨同步 PCM 波形 / 实时 FFT 频谱盲听。
 - **Windows 资源管理器全局悬浮快转（`Alt+Q`）**：基于常驻 PowerShell STA + C# Win32/UIA 助手（~18 ms 选区探测），在资源管理器选中文件后弹出径向转盘原地转换，绕过 Windows 11 右键二级折叠。
-- **自包含与安全加固**：FFmpeg 支持托管目录按需一键自动下载；本地 API 具备 Host 白名单、严格同源防跨站、Electron 会话级 `X-Morpho-Token` 自动注入、Preview CSP 沙盒与 HTML→PDF 脚本清洗；支持随时中止进行中的 FFmpeg / Chromium 任务并持久化历史与偏好。
+- **自包含与安全加固**：FFmpeg 与 7-Zip 可一键下载，版本固定并校验 SHA-256；网页与 Markdown 转 PDF 在沙箱内完成，不联网、不运行脚本；本地 API 具备 Host 白名单、严格同源防跨站与 Electron 会话级 `X-Morpho-Token` 自动注入；桌面窗口启用渲染沙箱与 CSP；支持随时中止进行中的 FFmpeg / Chromium 任务并持久化历史与偏好。
 
 ---
 
