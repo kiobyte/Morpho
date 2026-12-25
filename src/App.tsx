@@ -6,7 +6,7 @@ import { useTheme } from './hooks/useTheme';
 import { useConverter, type HistoryRecord } from './hooks/useConverter';
 import { usePipeline } from './hooks/usePipeline';
 import { usePresets } from './hooks/usePresets';
-import { StageCanvas } from './form/Stage';
+import { StageCanvas } from './form/StageCanvas';
 import { rememberFormats } from './form/formats';
 import { applyLang, getLang, said, saveLang, tr, type Lang } from './i18n/lang';
 import { Inspector } from './inspect/Inspector';

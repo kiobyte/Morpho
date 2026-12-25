@@ -3,7 +3,7 @@ import { MagnifyingGlass } from '@phosphor-icons/react';
 import type { FormatDefinition } from '../../shared/types';
 import type { Converter } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
-import { StageSlot } from '../form/Stage';
+import { StageSlot } from '../form/StageCanvas';
 import { formatOf } from '../form/formats';
 import { CATEGORIES, categoryName, tr } from '../i18n/lang';
 import { useAccent } from '../ui/accent';

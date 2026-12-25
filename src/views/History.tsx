@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ArrowClockwise, ArrowsHorizontal, DownloadSimple, FolderOpen, MagnifyingGlass, Package, Trash, X } from '@phosphor-icons/react';
 import type { Converter, HistoryRecord } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
-import { StageSlot } from '../form/Stage';
+import { StageSlot } from '../form/StageCanvas';
 import { labelOf } from '../form/formats';
 import { getLang, plural, tr } from '../i18n/lang';
 import { CheckMark, IconButton } from '../ui/controls';

@@ -4,7 +4,7 @@ import type { FormatDefinition, UploadedFileItem } from '../../shared/types';
 import type { Converter, HistoryRecord } from '../hooks/useConverter';
 import type { PresetStore } from '../hooks/usePresets';
 import { FormIcon, MorphIcon } from '../form/FormIcon';
-import { StageSlot } from '../form/Stage';
+import { StageSlot } from '../form/StageCanvas';
 import { categoryOf, labelOf } from '../form/formats';
 import { stage } from '../form/stage';
 import { groupTargets, type TargetGroup } from '../form/targets';

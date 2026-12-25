@@ -4,7 +4,7 @@ import { ArrowsClockwise, Check, DotsThree, FolderOpen, Plus, Trash, Warning } f
 import type { EngineCapabilities, FormatCategory, FormatDefinition, UserPreset, WatchActivityEvent, WatchRule } from '../../shared/types';
 import type { Converter } from '../hooks/useConverter';
 import { FormIcon, MorphIcon } from '../form/FormIcon';
-import { StageSlot } from '../form/Stage';
+import { StageSlot } from '../form/StageCanvas';
 import { categoryOf, labelOf } from '../form/formats';
 import { CATEGORIES, categoryName, getLang, plural, said, tr } from '../i18n/lang';
 import { Choice, IconButton, Switch, SwitchLine, Tick, isComposing } from '../ui/controls';

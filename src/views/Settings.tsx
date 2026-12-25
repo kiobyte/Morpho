@@ -7,7 +7,7 @@ import type { Converter } from '../hooks/useConverter';
 import type { PresetStore } from '../hooks/usePresets';
 import type { ThemeMode } from '../hooks/useTheme';
 import { FormIcon } from '../form/FormIcon';
-import { StageSlot } from '../form/Stage';
+import { StageSlot } from '../form/StageCanvas';
 import { categoryOf } from '../form/formats';
 import { getLang, plural, said, tr, type Lang } from '../i18n/lang';
 import { Wheel } from '../overlay/Wheel';

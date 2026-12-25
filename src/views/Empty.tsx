@@ -3,7 +3,7 @@ import { X } from '@phosphor-icons/react';
 import type { FormatCategory } from '../../shared/types';
 import type { Converter } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
-import { StageSlot } from '../form/Stage';
+import { StageSlot } from '../form/StageCanvas';
 import { labelOf } from '../form/formats';
 import { CATEGORIES, categoryName, tr } from '../i18n/lang';
 import { useAccent } from '../ui/accent';
