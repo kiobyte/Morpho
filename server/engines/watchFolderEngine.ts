@@ -12,21 +12,22 @@ import type {
   WatchRule,
   WatchRuleState,
 } from '../../shared/types.js';
-import { CONVERSION_MAP, FORMAT_BY_ID, getCategoryForFormat } from '../registry/formats.js';
+import { CONVERSION_MAP, FORMAT_BY_ID, FORMAT_REGISTRY, getCategoryForFormat } from '../registry/formats.js';
 import { sniffFileFormat } from '../registry/fileSniffer.js';
 import type { ConversionManager } from './router.js';
 import type { PresetStore } from './presetStore.js';
 import { copyWithoutOverwrite, JsonListFile } from './safeFiles.js';
 
-const VALID_CATEGORIES = new Set<FormatCategory>([
-  'image',
-  'video',
-  'audio',
-  'data',
-  'document',
-  'archive',
-  'code',
-]);
+const CATEGORY_NAMES: Record<FormatCategory, string> = {
+  image: '图片',
+  video: '视频',
+  audio: '音频',
+  document: '文档',
+  data: '数据',
+  archive: '压缩包',
+  code: '代码',
+};
+const VALID_CATEGORIES = new Set(Object.keys(CATEGORY_NAMES) as FormatCategory[]);
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_RULES = 30;
@@ -441,6 +442,29 @@ export class WatchFolderManager {
       return to.extensions.some((e) => e === fromTarget || e === ext);
     }
     return true;
+  }
+
+  /** Refuses a rule whose filter only lets files through that can never become the target format. */
+  private async assertCanConvert(rule: WatchRule): Promise<void> {
+    if (!rule.enabled) return;
+    const target = (await this.resolveAction(rule))?.targetFormat ?? rule.targetFormat;
+    const reaches = (format: string) => CONVERSION_MAP[format]?.includes(target);
+    let filter: string;
+    if (rule.filterMode === 'category' && rule.categories?.length) {
+      const { categories } = rule;
+      if (FORMAT_REGISTRY.some((f) => f.canInput && categories.includes(f.category) && reaches(f.id))) return;
+      filter = `「${categories.map((c) => CATEGORY_NAMES[c]).join('、')}」类的文件`;
+    } else if (rule.filterMode === 'extensions' && rule.extensions?.length) {
+      const possible = rule.extensions.some((ext) => {
+        const known = FORMAT_REGISTRY.filter((f) => f.canInput && (f.id === ext || f.ext === ext || f.aliases?.includes(ext)));
+        return known.length === 0 || known.some((f) => reaches(f.id)); // unknown extensions are recognized by content
+      });
+      if (possible) return;
+      filter = `${rule.extensions.map((e) => `.${e}`).join('、')} 文件`;
+    } else {
+      return;
+    }
+    throw new WatchRuleValidationError(`${filter}不能转换成 ${FORMAT_BY_ID[target].label}，这条规则不会有任何结果。请换一个目标格式或筛选条件`, 400);
   }
 
   /** Refuses a rule that would keep converting the results of other rules in circles (A -> B -> A). */
@@ -974,6 +998,7 @@ export class WatchFolderManager {
       updatedAt: now,
     };
 
+    await this.assertCanConvert({ ...rule, enabled: true });
     await this.assertNoLoop(rule);
     this.rules.unshift(rule);
     await this.persist();
@@ -1067,6 +1092,7 @@ export class WatchFolderManager {
       if (updated.namingTemplate === preset?.namingTemplate) updated.namingTemplate = undefined;
       if (preset) updated.targetFormat = preset.targetFormat;
     }
+    await this.assertCanConvert(updated);
     await this.assertNoLoop(updated);
     this.rules[idx] = updated;
     await this.persist();

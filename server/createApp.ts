@@ -745,9 +745,11 @@ export async function startMorphoServer(options: {
       res.status(499).json({ error: err.message, cancelled: true });
       return;
     }
-    const status =
-      err instanceof ConversionValidationError || err instanceof PdfPasswordRequiredError ? err.statusCode : 500;
-    res.status(status).json({ error: err instanceof Error ? err.message : fallbackMessage });
+    const isExpected =
+      err instanceof ConversionValidationError ||
+      err instanceof PipelineValidationError ||
+      err instanceof PdfPasswordRequiredError;
+    res.status(isExpected ? err.statusCode : 500).json({ error: err instanceof Error ? err.message : fallbackMessage });
   }
 
   // 8. Convert + Automatic Native Desktop Disk Save!
@@ -1277,13 +1279,7 @@ export async function startMorphoServer(options: {
 
       res.json({ run });
     } catch (err) {
-      const status =
-        err instanceof PipelineValidationError
-          ? err.statusCode
-          : err instanceof ConversionValidationError || err instanceof PdfPasswordRequiredError
-            ? err.statusCode
-            : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '流水线执行失败' });
+      handleJobError(res, err, '流水线执行失败');
     }
   });
 

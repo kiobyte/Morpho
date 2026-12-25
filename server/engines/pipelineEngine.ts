@@ -19,11 +19,11 @@ import {
 import { formatOutputFilename } from '../../shared/namingTemplate.js';
 import { FORMAT_BY_ID, getCategoryForFormat } from '../registry/formats.js';
 import type { ConversionManager } from './router.js';
-import { convertImage } from './imageEngine.js';
+import { runImageJob } from './imageJob.js';
 import { compressPdf, imagesToPdf, mergePdfs, splitPdf } from './pdfToolboxEngine.js';
 import { ocrImageToDocument } from './ocrEngine.js';
 import { convertDocument } from './docEngine.js';
-import { convertMedia } from './mediaEngine.js';
+import { ConversionCancelledError, convertMedia } from './mediaEngine.js';
 import { convertData } from './dataEngine.js';
 import { buildBatchZip, convertArchive, writeTar } from './archiveEngine.js';
 import { JsonListFile } from './safeFiles.js';
@@ -42,6 +42,7 @@ const VALID_STEP_TYPES = new Set<PipelineStepType>([
 ]);
 
 const MAX_PIPELINES = 60;
+const MAX_STEPS = 12;
 
 export class PipelineValidationError extends Error {
   statusCode: number;
@@ -79,6 +80,8 @@ interface StepOutput {
   outputFormat?: string;
 }
 
+type ProgressFn = (percent: number) => void;
+
 const isImage = (a: PipelineArtifact): boolean => getCategoryForFormat(a.format) === 'image';
 const isPdf = (a: PipelineArtifact): boolean => a.format === 'pdf';
 
@@ -90,8 +93,11 @@ function sanitizeSteps(raw: unknown): PipelineStep[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new PipelineValidationError('流水线至少需要包含 1 个有效步骤', 400);
   }
+  if (raw.length > MAX_STEPS) {
+    throw new PipelineValidationError(`流水线最多 ${MAX_STEPS} 个步骤，现在有 ${raw.length} 个`, 400);
+  }
   const steps: PipelineStep[] = [];
-  for (const item of raw.slice(0, 12)) {
+  for (const item of raw) {
     if (!item || typeof item !== 'object') continue;
     const s = item as Partial<PipelineStep>;
     if (!s.type || !VALID_STEP_TYPES.has(s.type)) {
@@ -253,10 +259,10 @@ export class PipelineEngine {
       throw new PipelineValidationError('流水线没有启用任何步骤', 400);
     }
 
+    const { activeJobs } = this.conversionManager;
+    if (activeJobs.has(runId)) throw new PipelineValidationError('这次运行已经在进行中', 409);
     const runStart = Date.now();
     const workDir = path.join(this.conversionManager.tempRoot, `pipe-${Date.now()}-${nanoid(6)}`);
-    await fs.mkdir(workDir, { recursive: true });
-
     let artifacts: PipelineArtifact[] = [];
 
     for (const id of params.uploadIds) {
@@ -276,6 +282,13 @@ export class PipelineEngine {
     }
 
     const stepSummaries: PipelineRunResult['stepSummaries'] = [];
+    // Listed among the conversions, so a run is cancelled with /api/cancel like any other job
+    const controller = new AbortController();
+    const { signal } = controller;
+    activeJobs.set(runId, controller);
+    const stopIfCancelled = () => {
+      if (signal.aborted) throw new ConversionCancelledError();
+    };
 
     try {
       for (let stepIdx = 0; stepIdx < steps.length; stepIdx++) {
@@ -298,8 +311,12 @@ export class PipelineEngine {
           } satisfies PipelineStepEvent);
         };
 
-        emit({ status: 'running', message: `正在执行第 ${stepIdx + 1}/${steps.length} 步：${stepLabel}` });
+        const runningMessage = `正在执行第 ${stepIdx + 1}/${steps.length} 步：${stepLabel}`;
+        emit({ status: 'running', message: runningMessage });
+        const reportPercent: ProgressFn = (percent) =>
+          emit({ status: 'running', percent: Math.min(99, Math.round(percent)), message: runningMessage });
 
+        stopIfCancelled();
         const stepDir = path.join(workDir, `step-${stepIdx}-${nanoid(5)}`);
         await fs.mkdir(stepDir, { recursive: true });
 
@@ -311,9 +328,12 @@ export class PipelineEngine {
           const convertEach = async (
             accepts: (art: PipelineArtifact) => boolean,
             formatFor: (art: PipelineArtifact) => string,
-            run: (art: PipelineArtifact, targetFormat: string, outPath: string) => Promise<StepOutput>
+            run: (art: PipelineArtifact, targetFormat: string, outPath: string, onProgress: ProgressFn) => Promise<StepOutput>
           ): Promise<void> => {
+            const total = artifacts.filter(accepts).length;
+            let done = 0;
             for (const art of artifacts) {
+              stopIfCancelled();
               if (!accepts(art)) {
                 nextArtifacts.push(art);
                 skippedFiles.push(art.originalName);
@@ -321,7 +341,8 @@ export class PipelineEngine {
               }
               const format = formatFor(art);
               const outPath = path.join(stepDir, `${nextArtifacts.length}-${nanoid(6)}.${FORMAT_BY_ID[format]?.ext || format}`);
-              const res = await run(art, format, outPath);
+              const res = await run(art, format, outPath, (percent) => reportPercent((done * 100 + percent) / total));
+              reportPercent((++done * 100) / total);
               nextArtifacts.push({
                 filePath: res.outputPath,
                 originalName: art.originalName,
@@ -368,15 +389,15 @@ export class PipelineEngine {
             await convertEach(
               isImage,
               (art) => (['png', 'jpg', 'webp', 'avif', 'tiff'].includes(art.format) ? art.format : 'png'),
-              (art, format, outPath) =>
-                convertImage(art.filePath, art.format, format, outPath, { quality: 92, ...(step.options || {}) }, stepDir)
+              (art, format, outPath, onProgress) =>
+                runImageJob(art.filePath, art.format, format, outPath, { quality: 92, ...step.options }, stepDir, onProgress, signal)
             );
           } else if (step.type === 'image-convert') {
             await convertEach(
               isImage,
               () => step.targetFormat || 'webp',
-              (art, format, outPath) =>
-                convertImage(art.filePath, art.format, format, outPath, { quality: 84, ...(step.options || {}) }, stepDir)
+              (art, format, outPath, onProgress) =>
+                runImageJob(art.filePath, art.format, format, outPath, { quality: 84, ...step.options }, stepDir, onProgress, signal)
             );
           } else if (step.type === 'images-to-pdf') {
             if (!artifacts.some(isImage)) {
@@ -394,7 +415,9 @@ export class PipelineEngine {
                     imageEncoding: step.pdfImageEncoding || 'jpeg',
                     quality: step.pdfImageQuality ?? 85,
                   },
-                  stepDir
+                  stepDir,
+                  reportPercent,
+                  signal
                 )
             );
           } else if (step.type === 'pdf-merge') {
@@ -410,7 +433,12 @@ export class PipelineEngine {
                 isPdf,
                 (stem) => `${stem || 'document'}-merged.pdf`,
                 (inputs, outPath) =>
-                  mergePdfs(inputs.map((a) => ({ filePath: a.filePath, originalName: a.originalName })), outPath)
+                  mergePdfs(
+                    inputs.map((a) => ({ filePath: a.filePath, originalName: a.originalName })),
+                    outPath,
+                    reportPercent,
+                    signal
+                  )
               );
             }
           } else if (step.type === 'pdf-split') {
@@ -418,37 +446,60 @@ export class PipelineEngine {
             await convertEach(
               isPdf,
               () => (splitMode === 'extract' ? 'pdf' : 'zip'),
-              (art, _format, outPath) =>
-                splitPdf(art.filePath, art.originalName, outPath, { pageRange: step.options?.pdfPageRange, splitMode })
+              (art, _format, outPath, onProgress) =>
+                splitPdf(
+                  art.filePath,
+                  art.originalName,
+                  outPath,
+                  { pageRange: step.options?.pdfPageRange, splitMode },
+                  onProgress,
+                  signal
+                )
             );
           } else if (step.type === 'pdf-compress') {
             await convertEach(
               isPdf,
               () => 'pdf',
-              (art, _format, outPath) =>
-                compressPdf(art.filePath, outPath, {
-                  preset: step.options?.pdfCompressPreset || 'balanced',
-                  dpi: step.options?.pdfCompressDpi,
-                  quality: step.options?.pdfCompressQuality,
-                  grayscale: step.options?.pdfCompressGrayscale,
-                  rasterize: step.options?.pdfCompressRasterize,
-                })
+              (art, _format, outPath, onProgress) =>
+                compressPdf(
+                  art.filePath,
+                  outPath,
+                  {
+                    preset: step.options?.pdfCompressPreset || 'balanced',
+                    dpi: step.options?.pdfCompressDpi,
+                    quality: step.options?.pdfCompressQuality,
+                    grayscale: step.options?.pdfCompressGrayscale,
+                    rasterize: step.options?.pdfCompressRasterize,
+                  },
+                  onProgress,
+                  signal
+                )
             );
           } else if (step.type === 'ocr-extract') {
             await convertEach(
               (art) => isImage(art) || isPdf(art),
               () => (['txt', 'md', 'docx'].includes(step.targetFormat || '') ? step.targetFormat! : 'md'),
-              (art, format, outPath) =>
+              (art, format, outPath, onProgress) =>
                 isPdf(art)
-                  ? convertDocument(art.filePath, 'pdf', format, outPath, { ocrMode: 'auto', ...(step.options || {}) }, stepDir)
-                  : ocrImageToDocument(art.filePath, art.format, format, outPath, step.options || {}, stepDir)
+                  ? convertDocument(
+                      art.filePath,
+                      'pdf',
+                      format,
+                      outPath,
+                      { ocrMode: 'auto', ...step.options },
+                      stepDir,
+                      onProgress,
+                      signal,
+                      art.originalName
+                    )
+                  : ocrImageToDocument(art.filePath, art.format, format, outPath, step.options || {}, stepDir, onProgress, signal)
             );
           } else if (step.type === 'media-transcode') {
             await convertEach(
               (art) => ['video', 'audio'].includes(getCategoryForFormat(art.format)),
               () => step.targetFormat || 'mp4',
-              (art, format, outPath) =>
-                convertMedia(art.filePath, art.format, format, outPath, step.options || {}, stepDir)
+              (art, format, outPath, onProgress) =>
+                convertMedia(art.filePath, art.format, format, outPath, step.options || {}, stepDir, onProgress, signal)
             );
           } else if (step.type === 'data-convert') {
             await convertEach(
@@ -514,7 +565,13 @@ export class PipelineEngine {
                 await fs.copyFile(ent.filePath, path.join(stageDir, path.basename(ent.name)));
               }
               const outPath = path.join(stepDir, `pack-${nanoid(6)}.tar.gz`);
-              await writeTar(stageDir, namedEntries.map((e) => path.basename(e.name)), outPath, step.options?.compressionLevel ?? 6);
+              await writeTar(
+                stageDir,
+                namedEntries.map((e) => path.basename(e.name)),
+                outPath,
+                step.options?.compressionLevel ?? 6,
+                signal
+              );
               const st = await fs.stat(outPath);
               nextArtifacts.push({
                 filePath: outPath,
@@ -536,7 +593,9 @@ export class PipelineEngine {
                 '7z',
                 outPath,
                 { compressionLevel: step.options?.compressionLevel ?? 6 },
-                stepDir
+                stepDir,
+                reportPercent,
+                signal
               );
               const st = await fs.stat(res.outputPath);
               nextArtifacts.push({
@@ -551,6 +610,7 @@ export class PipelineEngine {
             }
           }
 
+          stopIfCancelled();
           const stepDuration = Math.max(1, Date.now() - stepStarted);
           const allSkipped = skippedFiles.length > 0 && skippedFiles.length === inputCount;
           artifacts = nextArtifacts;
@@ -574,6 +634,7 @@ export class PipelineEngine {
                 (skippedFiles.length > 0 ? `，跳过不适用的 ${listNames(skippedFiles)}` : ''),
           });
         } catch (err) {
+          if (signal.aborted) throw new ConversionCancelledError();
           const msg = err instanceof Error ? err.message : '流水线步骤失败';
           emit({ status: 'error', error: msg, message: `${stepLabel} 失败：${msg}` });
           throw err;
@@ -661,6 +722,7 @@ export class PipelineEngine {
         skippedFiles,
       };
     } finally {
+      activeJobs.delete(runId);
       await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
     }
   }

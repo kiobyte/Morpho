@@ -51,6 +51,19 @@ describe('Watch rules', { concurrency: true }, () => {
     await assert.rejects(watcher.create({ name: 'back', watchDir: b, outputDir: a, targetFormat: 'png' }));
   });
 
+  it('refuses a rule that could never convert anything', async () => {
+    const { watcher } = await openManager('never');
+    const watchDir = await folder('never');
+    const rule = (more) => ({ name: 'r', watchDir, targetFormat: 'mp3', ...more });
+    await assert.rejects(watcher.create(rule({ filterMode: 'category', categories: ['image'] })), /图片.*MP3/);
+    await assert.rejects(watcher.create(rule({ filterMode: 'extensions', extensions: ['png', 'docx'] })), /\.png、\.docx/);
+    await assert.rejects(watcher.create(rule({ filterMode: 'extensions', extensions: ['png'], enabled: false })), /MP3/);
+    await watcher.create(rule({ filterMode: 'extensions', extensions: ['png', 'mp4'] }));
+    const { id } = await watcher.create(rule({ filterMode: 'category', categories: ['image', 'video'] }));
+    await assert.rejects(watcher.update(id, { categories: ['document'] }), /文档.*MP3/);
+    assert.equal((await watcher.update(id, { categories: ['document'], enabled: false })).state, 'paused');
+  });
+
   it('converts a file once when results land in the watched folder itself or above it', async () => {
     const { watcher } = await openManager('same');
     const same = await folder('same');

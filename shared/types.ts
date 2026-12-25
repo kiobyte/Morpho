@@ -412,6 +412,8 @@ export interface PipelineStepEvent {
   stepLabel: string;
   /** `skipped`: the step applied to none of the files, which move on unchanged. */
   status: 'running' | 'done' | 'skipped' | 'error';
+  /** How far a running step has come, once known. */
+  percent?: number;
   inputCount: number;
   outputCount?: number;
   durationMs?: number;

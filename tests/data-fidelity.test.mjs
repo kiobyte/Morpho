@@ -251,6 +251,21 @@ describe('Data fidelity', () => {
       await assert.rejects(cli(['pdf', 'merge', 'one.pdf', 'two.pdf', '-o', 'all.pdf'], dir), /already exists/i);
       await cli(['pdf', 'merge', 'one.pdf', 'two.pdf', '-o', 'all.pdf', '--force'], dir);
 
+      // Whatever it does not understand is an error, never ignored
+      const refused = [
+        [['-t', 'webp', '-q', 'abc'], /--quality/],
+        [['-t', 'webp', '-q', '0'], /--quality/],
+        [['-t', 'webp', '--qualty', '50'], /--qualty/],
+        [['-t', 'webp', '--crop', 'wide'], /--crop/],
+        [['-t', 'webp', '-o', 'x.png'], /\.png.*WEBP/i],
+        [['-t', 'nope'], /Unknown target format/],
+        [['b.jpg', '-t', 'webp'], /one input file/i],
+      ];
+      await Promise.all(refused.map(([args, message]) => assert.rejects(cli(['convert', 'a.jpg', ...args], dir), message)));
+      await cli(['convert', 'a.jpg', '-o', 'named.webp'], dir);
+      assert.equal((await fs.readFile(path.join(dir, 'named.webp'))).subarray(8, 12).toString(), 'WEBP');
+      assert.match((await cli(['--version'], dir)).stdout, /^\d+\.\d+\.\d+\n$/);
+
       assert.ok(photo.equals(await fs.readFile(path.join(dir, 'a.jpg'))));
       assert.ok(pdf.equals(await fs.readFile(path.join(dir, 'one.pdf'))));
       assert.ok(pdf.equals(await fs.readFile(path.join(dir, 'two.pdf'))));

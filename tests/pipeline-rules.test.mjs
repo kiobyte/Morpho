@@ -68,4 +68,41 @@ describe('Pipelines', () => {
     assert.deepEqual(folders, ['one', 'two']);
     for (const output of run.outputs) assert.ok(output.sourceSize > 0);
   });
+
+  it('refuses more steps than it would carry out', async () => {
+    const steps = Array.from({ length: 13 }, (_, i) => ({ id: `s${i}`, type: 'image-convert', targetFormat: 'png' }));
+    const res = await post('/api/pipelines/run', { uploadIds: ids, steps });
+    assert.equal(res.status, 400);
+    assert.match(res.error, /12/);
+  });
+
+  it('reports progress, stops when cancelled and leaves nothing behind', async () => {
+    const noise = { create: { width: 4000, height: 3000, channels: 3, background: '#888', noise: { type: 'gaussian', mean: 128, sigma: 60 } } };
+    const big = path.join(work, 'big.jpg');
+    await sharp(noise).jpeg({ quality: 95 }).toFile(big);
+    const { files } = await post('/api/register-paths', { paths: [big] });
+    const events = new AbortController();
+    const seen = [];
+    const progress = await fetch(`${server.url}/api/pipelines/progress/run-cancel`, { signal: events.signal });
+    const reading = (async () => {
+      for await (const chunk of progress.body) seen.push(Buffer.from(chunk).toString());
+    })().catch(() => {});
+
+    const running = post('/api/pipelines/run', {
+      uploadIds: [files[0].id],
+      steps: [{ id: 's1', type: 'image-convert', targetFormat: 'avif', options: { quality: 90 } }],
+      runId: 'run-cancel',
+    });
+    for (let i = 0; i < 100 && !/"percent":/.test(seen.join('')); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.match(seen.join(''), /"percent":\d/);
+    const cancelledAt = Date.now();
+    assert.equal((await post('/api/cancel/run-cancel', {})).cancelled, true);
+    const res = await running;
+    assert.equal(res.status, 499);
+    assert.equal(res.cancelled, true);
+    assert.ok(Date.now() - cancelledAt < 3000, 'cancelling took too long');
+    assert.deepEqual((await fs.readdir(server.manager.tempRoot)).filter((name) => name.startsWith('pipe-')), []);
+    events.abort();
+    await reading;
+  });
 });

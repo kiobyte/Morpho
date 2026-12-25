@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
-import { constants as fsConstants, existsSync } from 'node:fs';
+import { constants as fsConstants, existsSync, readFileSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { ConversionOptions, CropAspectPreset, OcrLanguage, PdfCompressPreset, PdfImageEncoding, PdfImagePageSize, PdfSplitMode } from '../shared/types.js';
-import { FORMAT_REGISTRY } from '../server/registry/formats.js';
+import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
+import type { ConversionOptions, ConversionResult, CropAspectPreset, FormatDefinition, OcrLanguage } from '../shared/types.js';
+import { FORMAT_BY_ID, FORMAT_REGISTRY } from '../server/registry/formats.js';
 import { sniffFileFormat } from '../server/registry/fileSniffer.js';
 import { ConversionManager } from '../server/engines/router.js';
 
@@ -15,11 +16,13 @@ Morpho CLI — 100% Local Universal Format Converter
 Usage:
   morpho info <file> [--json]
   morpho formats [--category <cat>] [--json]
-  morpho convert <input> -t <format> [options]
+  morpho convert <input> -t <format> [options]     (or just -o <name.ext>)
   morpho pdf merge <in1.pdf> <in2.pdf> [...] -o <out.pdf>
   morpho pdf split <in.pdf> -r <range> [-m extract|burst|ranges] [-o <out>]
   morpho pdf compress <in.pdf> [-p screen|ebook|balanced|print] [-o <out.pdf>]
-  morpho pdf images <img1> [img2...] -o <out.pdf> [--page-size original|A4|Letter]
+  morpho pdf images <img1> [img2...] -o <out.pdf> [--page-size original|A4|Letter] [-q <1-100>]
+                    [--encoding auto|jpeg|png]
+  morpho --version
 
 Existing files are never overwritten: without -o the output is numbered ("photo (1).jpg"), and an
 explicit -o path that already exists is an error unless --force is given. Input files are always safe.
@@ -41,31 +44,67 @@ Convert Options:
 `);
 }
 
-function getFlag(args: string[], names: string[]): string | undefined {
-  for (let i = 0; i < args.length; i++) {
-    if (names.includes(args[i]) && i + 1 < args.length) {
-      return args[i + 1];
-    }
-  }
-  return undefined;
+const TEXT = { type: 'string' } as const;
+const SWITCH = { type: 'boolean' } as const;
+const COMMON = { json: SWITCH, force: SWITCH, help: { ...SWITCH, short: 'h' }, out: { ...TEXT, short: 'o' } } as const;
+
+/** Unknown options and missing values are errors: a mistyped option must not be ignored. */
+function readArgs<T extends ParseArgsOptionsConfig>(args: string[], options: T) {
+  return parseArgs({ args, options: { ...COMMON, ...options }, allowPositionals: true, strict: true });
 }
 
-function hasFlag(args: string[], names: string[]): boolean {
-  return args.some((a) => names.includes(a));
+function oneOf<T extends string>(value: string | undefined, allowed: readonly T[], option: string, fallback: T): T {
+  if (value === undefined) return fallback;
+  const match = allowed.find((a) => a.toLowerCase() === value.toLowerCase());
+  if (!match) throw new Error(`${option} must be one of ${allowed.join(', ')} (got "${value}")`);
+  return match;
 }
 
-function getPositionals(args: string[], valueFlags: Set<string>): string[] {
-  const out: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const cur = args[i];
-    if (valueFlags.has(cur)) {
-      i++;
-      continue;
-    }
-    if (cur.startsWith('-')) continue;
-    out.push(cur);
+function wholeNumber(value: string | undefined, option: string, max = Number.MAX_SAFE_INTEGER): number | undefined {
+  if (value === undefined) return undefined;
+  const number = /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!(number >= 1 && number <= max)) {
+    throw new Error(`${option} must be a whole number ${max === 100 ? 'from 1 to 100' : 'above 0'} (got "${value}")`);
   }
-  return out;
+  return number;
+}
+
+const extensionsOf = (f: FormatDefinition) => [f.id, f.ext, ...(f.aliases ?? [])];
+
+function findOutputFormat(name: string): FormatDefinition | undefined {
+  const wanted = name.toLowerCase().replace(/^\./, '');
+  const outputs = FORMAT_REGISTRY.filter((f) => f.canOutput);
+  return outputs.find((f) => f.id === wanted) ?? outputs.find((f) => extensionsOf(f).includes(wanted));
+}
+
+/** The extension of an -o path that names a file, "tar.gz" included. */
+function extensionOf(file: string): string {
+  return file.toLowerCase().match(/\.(tar\.gz|[^./\\]+)$/)?.[1] ?? '';
+}
+
+const isDirectoryPath = (file: string) => /[\\/]$/.test(file) || (existsSync(file) && statSync(file).isDirectory());
+
+const isPlainText = (f: FormatDefinition) =>
+  f.mimeTypes[0]?.startsWith('text/') || ['json', 'ndjson', 'yaml', 'toml', 'xml', 'sql', 'base64', 'hex'].includes(f.id);
+
+/** The format that `extension` stands for, if that is not `format`. Any text may be saved as .txt. */
+function otherFormat(extension: string, format: FormatDefinition): FormatDefinition | undefined {
+  if (extensionsOf(format).includes(extension) || (extension === 'txt' && isPlainText(format))) return undefined;
+  return findOutputFormat(extension);
+}
+
+/** "-o photo.png -t webp" would leave a WebP file that calls itself PNG. */
+function assertNameFits(outArg: string | undefined, format: FormatDefinition): void {
+  if (!outArg || isDirectoryPath(outArg)) return;
+  const extension = extensionOf(outArg);
+  if (otherFormat(extension, format)) {
+    throw new Error(`The output name ends in .${extension} but the result is ${format.label}; use .${format.ext} instead`);
+  }
+}
+
+function requireFile(file: string | undefined): string {
+  if (!file || !existsSync(file)) throw new Error(`File not found: ${file ?? '(missing)'}`);
+  return path.resolve(file);
 }
 
 async function isSameFile(a: string, b: string): Promise<boolean> {
@@ -83,22 +122,18 @@ async function isSameFile(a: string, b: string): Promise<boolean> {
  */
 async function saveOutput(
   artifactPath: string,
-  outputName: string,
+  { outputName, outputFormat }: ConversionResult,
   outArg: string | undefined,
   inputs: string[],
-  force: boolean
+  force = false
 ): Promise<string> {
   const explicit = outArg ? path.resolve(outArg) : undefined;
-  const explicitIsDir = Boolean(
-    explicit && (/[\\/]$/.test(outArg!) || (existsSync(explicit) && (await fs.stat(explicit)).isDirectory()))
-  );
 
-  if (explicit && !explicitIsDir) {
-    // A multi-page PDF exported to images yields a ZIP even though the user asked for "out.png"
-    const dest =
-      path.extname(outputName).toLowerCase() === '.zip' && path.extname(explicit).toLowerCase() !== '.zip'
-        ? `${explicit.slice(0, explicit.length - path.extname(explicit).length)}.zip`
-        : explicit;
+  if (explicit && !isDirectoryPath(outArg!)) {
+    // Several pages exported to images come as a ZIP even though the name asked for is "out.png"
+    const format = FORMAT_BY_ID[outputFormat];
+    const extension = extensionOf(explicit);
+    const dest = otherFormat(extension, format) ? `${explicit.slice(0, -extension.length)}${format.ext}` : explicit;
     for (const input of inputs) {
       if (await isSameFile(input, dest)) throw new Error(`Refusing to overwrite the input file: ${dest}`);
     }
@@ -126,22 +161,25 @@ async function saveOutput(
 }
 
 async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
-  const cmd = argv[0];
+  const [cmd, ...args] = process.argv.slice(2);
 
-  if (!cmd || cmd === '-h' || cmd === '--help' || cmd === 'help') {
+  if (!cmd || ['-h', '--help', 'help'].includes(cmd)) {
     printHelp();
     return;
   }
-
-  const jsonOut = hasFlag(argv, ['--json']);
-  const force = hasFlag(argv, ['--force']);
-  const outArg = getFlag(argv, ['-o', '--out']);
+  if (['-v', '--version', 'version'].includes(cmd)) {
+    const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
+    console.log(version);
+    return;
+  }
 
   if (cmd === 'formats') {
-    const cat = getFlag(argv, ['-c', '--category'])?.toLowerCase();
-    const list = cat ? FORMAT_REGISTRY.filter((f) => f.category === cat) : FORMAT_REGISTRY;
-    if (jsonOut) {
+    const { values } = readArgs(args, { category: { ...TEXT, short: 'c' } });
+    if (values.help) return printHelp();
+    const categories = [...new Set(FORMAT_REGISTRY.map((f) => f.category))];
+    const wanted = values.category && oneOf(values.category, categories, '--category', categories[0]);
+    const list = FORMAT_REGISTRY.filter((f) => !wanted || f.category === wanted);
+    if (values.json) {
       console.log(JSON.stringify({ total: list.length, formats: list }, null, 2));
     } else {
       console.log(`Morpho Supported Formats (${list.length}):`);
@@ -152,171 +190,163 @@ async function main(): Promise<void> {
     return;
   }
 
+  const run = { info: runInfo, convert: runConvert, pdf: runPdf }[cmd];
+  if (!run) throw new Error(`Unknown command: ${cmd} (see morpho --help)`);
   const workTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-cli-'));
-  const manager = new ConversionManager(workTmp);
-  await manager.init();
-
   try {
-    if (cmd === 'info') {
-      const targetFile = argv[1];
-      if (!targetFile || !existsSync(targetFile)) {
-        throw new Error(`File not found: ${targetFile || '(missing)'}`);
-      }
-      const abs = path.resolve(targetFile);
-      const sniffed = await sniffFileFormat(abs, path.basename(abs));
-      const rec = await manager.registerUpload(abs, path.basename(abs), sniffed.formatId, '', sniffed.detection);
-      const info = {
-        path: abs,
-        name: rec.originalName,
-        format: rec.sourceFormat,
-        size: rec.size,
-        detection: rec.detection,
-        metadata: rec.metadata,
-      };
-      if (jsonOut) {
-        console.log(JSON.stringify(info, null, 2));
-      } else {
-        console.log(`File:      ${info.name}`);
-        console.log(`Format:    ${info.format.toUpperCase()} (${info.detection?.detailEn || 'detected'})`);
-        console.log(`Size:      ${info.size} bytes`);
-        if (info.metadata) console.log(`Metadata:  ${JSON.stringify(info.metadata)}`);
-      }
-      return;
-    }
-
-    if (cmd === 'convert') {
-      const valueFlags = new Set(['-t', '--to', '-o', '--out', '-q', '--quality', '--target-kb', '--crop', '--watermark', '--template', '--ocr-lang']);
-      const pos = getPositionals(argv.slice(1), valueFlags);
-      const inputFile = pos[0];
-      const targetFormat = getFlag(argv, ['-t', '--to'])?.toLowerCase();
-      if (!inputFile || !existsSync(inputFile)) throw new Error(`Input file not found: ${inputFile || '(missing)'}`);
-      if (!targetFormat) throw new Error('Missing required target format (-t / --to)');
-
-      const absIn = path.resolve(inputFile);
-      const sniffed = await sniffFileFormat(absIn, path.basename(absIn));
-      const upload = await manager.registerUpload(absIn, path.basename(absIn), sniffed.formatId, '', sniffed.detection);
-
-      const opts: ConversionOptions = {};
-      const q = getFlag(argv, ['-q', '--quality']);
-      if (q && Number.isFinite(Number(q))) opts.quality = Number(q);
-      const tkb = getFlag(argv, ['--target-kb']);
-      if (tkb && Number.isFinite(Number(tkb))) opts.targetSizeKB = Number(tkb);
-      const crop = getFlag(argv, ['--crop']);
-      if (crop) {
-        const known = new Set(['1:1', '4:3', '3:2', '16:9', '9:16', '3:4', '4:5']);
-        if (known.has(crop)) {
-          opts.cropAspect = crop as CropAspectPreset;
-        } else {
-          opts.cropAspect = 'custom';
-          opts.cropCustomRatio = crop;
-        }
-      }
-      const wm = getFlag(argv, ['--watermark']);
-      if (wm) opts.watermarkText = wm;
-      const tpl = getFlag(argv, ['--template']);
-      if (tpl) opts.namingTemplate = tpl;
-      const ocrLang = getFlag(argv, ['--ocr-lang']);
-      if (ocrLang) opts.ocrLanguage = ocrLang as OcrLanguage;
-      if (hasFlag(argv, ['--remux'])) opts.remuxCopy = true;
-      if (hasFlag(argv, ['--strip-exif'])) opts.stripMetadata = true;
-      if (hasFlag(argv, ['--csv-block-formulas'])) opts.csvBlockFormulas = true;
-
-      const result = await manager.runConversion(upload.id, targetFormat, opts);
-      const outRec = manager.outputs.get(result.jobId);
-      if (!outRec) throw new Error('Output artifact missing');
-
-      const destPath = await saveOutput(outRec.outputPath, result.outputName, outArg, [absIn], force);
-
-      const payload = { ok: true, outputPath: destPath, outputName: path.basename(destPath), outputSize: result.outputSize, durationMs: result.durationMs, engineUsed: result.engineUsed, warnings: result.warnings };
-      if (jsonOut) {
-        console.log(JSON.stringify(payload, null, 2));
-      } else {
-        console.log(`OK  ${path.basename(absIn)} -> ${destPath} (${result.outputSize} bytes · ${result.durationMs} ms · ${result.engineUsed})`);
-        for (const warning of result.warnings ?? []) console.warn(`    注意：${warning}`);
-      }
-      return;
-    }
-
-    if (cmd === 'pdf') {
-      const sub = argv[1];
-      const rest = argv.slice(2);
-      if (sub === 'merge') {
-        const inputs = getPositionals(rest, new Set(['-o', '--out'])).map((p) => path.resolve(p));
-        if (inputs.length < 2 || !outArg) {
-          throw new Error('Usage: morpho pdf merge <in1.pdf> <in2.pdf> [...] -o <out.pdf>');
-        }
-        const uploadIds: string[] = [];
-        for (const abs of inputs) {
-          const rec = await manager.registerUpload(abs, path.basename(abs), 'pdf', 'application/pdf');
-          uploadIds.push(rec.id);
-        }
-        const res = await manager.runPdfMerge(uploadIds);
-        const outRec = manager.outputs.get(res.jobId)!;
-        const outDest = await saveOutput(outRec.outputPath, res.outputName, outArg, inputs, force);
-        console.log(jsonOut ? JSON.stringify({ ok: true, outputPath: outDest, pages: res.metadata?.pages }) : `OK  Merged ${uploadIds.length} PDFs -> ${outDest} (${res.metadata?.pages} pages)`);
-        return;
-      }
-
-      if (sub === 'split') {
-        const pos = getPositionals(rest, new Set(['-r', '--range', '-m', '--mode', '-o', '--out']));
-        const inFile = pos[0];
-        if (!inFile || !existsSync(inFile)) throw new Error('Usage: morpho pdf split <in.pdf> -r <range> [-m extract|burst|ranges] [-o <out>]');
-        const abs = path.resolve(inFile);
-        const rec = await manager.registerUpload(abs, path.basename(abs), 'pdf', 'application/pdf');
-        const splitMode = (getFlag(rest, ['-m', '--mode']) || 'extract') as PdfSplitMode;
-        const res = await manager.runPdfSplit(rec.id, { pageRange: getFlag(rest, ['-r', '--range']), splitMode });
-        const outRec = manager.outputs.get(res.jobId)!;
-        const dest = await saveOutput(outRec.outputPath, res.outputName, outArg, [abs], force);
-        console.log(jsonOut ? JSON.stringify({ ok: true, outputPath: dest, outputSize: res.outputSize }) : `OK  Split PDF -> ${dest} (${res.outputSize} bytes)`);
-        return;
-      }
-
-      if (sub === 'compress') {
-        const pos = getPositionals(rest, new Set(['-p', '--preset', '-o', '--out']));
-        const inFile = pos[0];
-        if (!inFile || !existsSync(inFile)) throw new Error('Usage: morpho pdf compress <in.pdf> [-p screen|ebook|balanced|print] [-o <out.pdf>]');
-        const abs = path.resolve(inFile);
-        const rec = await manager.registerUpload(abs, path.basename(abs), 'pdf', 'application/pdf');
-        const preset = (getFlag(rest, ['-p', '--preset']) || 'balanced') as PdfCompressPreset;
-        const res = await manager.runPdfCompress(rec.id, { preset });
-        const outRec = manager.outputs.get(res.jobId)!;
-        const dest = await saveOutput(outRec.outputPath, res.outputName, outArg, [abs], force);
-        console.log(jsonOut ? JSON.stringify({ ok: true, outputPath: dest, outputSize: res.outputSize, deltaPercent: res.sizeDeltaPercent }) : `OK  Compressed PDF -> ${dest} (${res.outputSize} bytes, ${res.sizeDeltaPercent}%)`);
-        return;
-      }
-
-      if (sub === 'images') {
-        const valueFlags = new Set(['-o', '--out', '--page-size', '--encoding', '-q', '--quality']);
-        const inputs = getPositionals(rest, valueFlags).map((p) => path.resolve(p));
-        if (inputs.length < 1 || !outArg) {
-          throw new Error('Usage: morpho pdf images <img1> [img2...] -o <out.pdf>');
-        }
-        const uploadIds: string[] = [];
-        for (const abs of inputs) {
-          const sniffed = await sniffFileFormat(abs, path.basename(abs));
-          const rec = await manager.registerUpload(abs, path.basename(abs), sniffed.formatId, '', sniffed.detection);
-          uploadIds.push(rec.id);
-        }
-        const pageSize = (getFlag(rest, ['--page-size']) || 'A4') as PdfImagePageSize;
-        const imageEncoding = (getFlag(rest, ['--encoding']) || 'auto') as PdfImageEncoding;
-        const q = getFlag(rest, ['-q', '--quality']);
-        const res = await manager.runPdfImagesToPdf(uploadIds, {
-          pageSize,
-          imageEncoding,
-          quality: q ? Number(q) : 85,
-        });
-        const outRec = manager.outputs.get(res.jobId)!;
-        const outDest = await saveOutput(outRec.outputPath, res.outputName, outArg, inputs, force);
-        console.log(jsonOut ? JSON.stringify({ ok: true, outputPath: outDest, pages: res.metadata?.pages }) : `OK  Combined ${uploadIds.length} image(s) -> ${outDest}`);
-        return;
-      }
-
-      throw new Error(`Unknown pdf subcommand: ${sub || '(empty)'}`);
-    }
-
-    throw new Error(`Unknown command: ${cmd}`);
+    const manager = new ConversionManager(workTmp);
+    await manager.init();
+    await run(args, manager);
   } finally {
     await fs.rm(workTmp, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+async function register(manager: ConversionManager, file: string) {
+  const sniffed = await sniffFileFormat(file, path.basename(file));
+  return manager.registerUpload(file, path.basename(file), sniffed.formatId, '', sniffed.detection);
+}
+
+async function runInfo(args: string[], manager: ConversionManager): Promise<void> {
+  const { values, positionals } = readArgs(args, {});
+  if (values.help) return printHelp();
+  const file = requireFile(positionals[0]);
+  const rec = await register(manager, file);
+  const info = {
+    path: file,
+    name: rec.originalName,
+    format: rec.sourceFormat,
+    size: rec.size,
+    detection: rec.detection,
+    metadata: rec.metadata,
+  };
+  if (values.json) {
+    console.log(JSON.stringify(info, null, 2));
+    return;
+  }
+  console.log(`File:      ${info.name}`);
+  console.log(`Format:    ${info.format.toUpperCase()} (${info.detection?.detailEn || 'detected'})`);
+  console.log(`Size:      ${info.size} bytes`);
+  if (info.metadata) console.log(`Metadata:  ${JSON.stringify(info.metadata)}`);
+}
+
+const CROP_PRESETS: readonly CropAspectPreset[] = ['1:1', '4:3', '3:2', '16:9', '9:16', '3:4', '4:5'];
+
+async function runConvert(args: string[], manager: ConversionManager): Promise<void> {
+  const { values, positionals } = readArgs(args, {
+    to: { ...TEXT, short: 't' },
+    quality: { ...TEXT, short: 'q' },
+    'target-kb': TEXT,
+    crop: TEXT,
+    watermark: TEXT,
+    template: TEXT,
+    'ocr-lang': TEXT,
+    remux: SWITCH,
+    'strip-exif': SWITCH,
+    'csv-block-formulas': SWITCH,
+  });
+  if (values.help) return printHelp();
+  const input = requireFile(positionals[0]);
+  if (positionals.length > 1) throw new Error(`Only one input file at a time (also got "${positionals[1]}")`);
+
+  const wanted = values.to ?? (values.out && !isDirectoryPath(values.out) ? extensionOf(values.out) : '');
+  if (!wanted) throw new Error('Missing target format (-t / --to)');
+  const target = findOutputFormat(wanted);
+  if (!target) throw new Error(`Unknown target format: ${wanted} (see morpho formats)`);
+  assertNameFits(values.out, target);
+
+  const { crop } = values;
+  if (crop && !/^\d+(\.\d+)?:\d+(\.\d+)?$/.test(crop)) throw new Error(`--crop must look like 16:9 (got "${crop}")`);
+  const cropPreset = CROP_PRESETS.find((p) => p === crop);
+  const options: ConversionOptions = {
+    quality: wholeNumber(values.quality, '--quality', 100),
+    targetSizeKB: wholeNumber(values['target-kb'], '--target-kb'),
+    ...(crop && (cropPreset ? { cropAspect: cropPreset } : { cropAspect: 'custom', cropCustomRatio: crop })),
+    watermarkText: values.watermark || undefined,
+    namingTemplate: values.template || undefined,
+    ocrLanguage: oneOf<OcrLanguage>(values['ocr-lang'], ['auto', 'zh-Hans', 'zh-Hant', 'en', 'ja', 'zh+en'], '--ocr-lang', 'auto'),
+    remuxCopy: values.remux,
+    stripMetadata: values['strip-exif'],
+    csvBlockFormulas: values['csv-block-formulas'],
+  };
+  for (const key of Object.keys(options) as Array<keyof ConversionOptions>) {
+    if (options[key] === undefined) delete options[key];
+  }
+
+  const upload = await register(manager, input);
+  const result = await manager.runConversion(upload.id, target.id, options);
+  const outputPath = await saveOutput(manager.outputs.get(result.jobId)!.outputPath, result, values.out, [input], values.force);
+  const { outputSize, durationMs, engineUsed, warnings } = result;
+  if (values.json) {
+    const payload = { ok: true, outputPath, outputName: path.basename(outputPath), outputSize, durationMs, engineUsed, warnings };
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    console.log(`OK  ${path.basename(input)} -> ${outputPath} (${outputSize} bytes · ${durationMs} ms · ${engineUsed})`);
+    for (const warning of warnings ?? []) console.warn(`    注意：${warning}`);
+  }
+}
+
+async function runPdf([sub, ...args]: string[], manager: ConversionManager): Promise<void> {
+  const PDF = FORMAT_BY_ID.pdf;
+  /** Saves the result and prints it as JSON or as a sentence. */
+  const finish = async (
+    result: ConversionResult,
+    inputs: string[],
+    values: { out?: string; force?: boolean; json?: boolean },
+    details: Record<string, unknown>,
+    sentence: (dest: string) => string
+  ) => {
+    const dest = await saveOutput(manager.outputs.get(result.jobId)!.outputPath, result, values.out, inputs, values.force);
+    console.log(values.json ? JSON.stringify({ ok: true, outputPath: dest, ...details }) : `OK  ${sentence(dest)}`);
+  };
+  const registerPdf = (file: string) => manager.registerUpload(file, path.basename(file), 'pdf', 'application/pdf');
+
+  if (sub === 'merge') {
+    const { values, positionals } = readArgs(args, {});
+    if (values.help) return printHelp();
+    if (positionals.length < 2 || !values.out) throw new Error('Usage: morpho pdf merge <in1.pdf> <in2.pdf> [...] -o <out.pdf>');
+    assertNameFits(values.out, PDF);
+    const inputs = positionals.map(requireFile);
+    const ids: string[] = [];
+    for (const file of inputs) ids.push((await registerPdf(file)).id);
+    const result = await manager.runPdfMerge(ids);
+    const pages = result.metadata?.pages;
+    await finish(result, inputs, values, { pages }, (dest) => `Merged ${ids.length} PDFs -> ${dest} (${pages} pages)`);
+  } else if (sub === 'split') {
+    const { values, positionals } = readArgs(args, { range: { ...TEXT, short: 'r' }, mode: { ...TEXT, short: 'm' } });
+    if (values.help) return printHelp();
+    if (positionals.length !== 1) throw new Error('Usage: morpho pdf split <in.pdf> -r <range> [-m extract|burst|ranges] [-o <out>]');
+    const splitMode = oneOf(values.mode, ['extract', 'burst', 'ranges'], '--mode', 'extract');
+    assertNameFits(values.out, splitMode === 'extract' ? PDF : FORMAT_BY_ID.zip);
+    const input = requireFile(positionals[0]);
+    const result = await manager.runPdfSplit((await registerPdf(input)).id, { pageRange: values.range, splitMode });
+    const { outputSize } = result;
+    await finish(result, [input], values, { outputSize }, (dest) => `Split PDF -> ${dest} (${outputSize} bytes)`);
+  } else if (sub === 'compress') {
+    const { values, positionals } = readArgs(args, { preset: { ...TEXT, short: 'p' } });
+    if (values.help) return printHelp();
+    if (positionals.length !== 1) throw new Error('Usage: morpho pdf compress <in.pdf> [-p screen|ebook|balanced|print] [-o <out.pdf>]');
+    const preset = oneOf(values.preset, ['screen', 'ebook', 'balanced', 'print'], '--preset', 'balanced');
+    assertNameFits(values.out, PDF);
+    const input = requireFile(positionals[0]);
+    const result = await manager.runPdfCompress((await registerPdf(input)).id, { preset });
+    const { outputSize, sizeDeltaPercent: deltaPercent } = result;
+    await finish(result, [input], values, { outputSize, deltaPercent }, (dest) => `Compressed PDF -> ${dest} (${outputSize} bytes, ${deltaPercent}%)`);
+  } else if (sub === 'images') {
+    const { values, positionals } = readArgs(args, { 'page-size': TEXT, encoding: TEXT, quality: { ...TEXT, short: 'q' } });
+    if (values.help) return printHelp();
+    if (positionals.length < 1 || !values.out) throw new Error('Usage: morpho pdf images <img1> [img2...] -o <out.pdf>');
+    const pageSize = oneOf(values['page-size'], ['original', 'A4', 'Letter'], '--page-size', 'A4');
+    const imageEncoding = oneOf(values.encoding, ['auto', 'jpeg', 'png'], '--encoding', 'auto');
+    const quality = wholeNumber(values.quality, '--quality', 100) ?? 85;
+    assertNameFits(values.out, PDF);
+    const inputs = positionals.map(requireFile);
+    const ids: string[] = [];
+    for (const file of inputs) ids.push((await register(manager, file)).id);
+    const result = await manager.runPdfImagesToPdf(ids, { pageSize, imageEncoding, quality });
+    await finish(result, inputs, values, { pages: result.metadata?.pages }, (dest) => `Combined ${ids.length} image(s) -> ${dest}`);
+  } else {
+    throw new Error(`Unknown pdf subcommand: ${sub ?? '(missing)'} (merge, split, compress or images)`);
   }
 }
 
