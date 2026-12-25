@@ -6,8 +6,6 @@ import { STRIDE } from './swarm';
 type Rgb = [number, number, number];
 const RAINBOW = SPECTRUM.map(([nm, hex]) => [nm, [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255) ** 2.2) as Rgb] as const);
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
-/** Size of a picture on the form, in units. */
-const REACH = 0.42;
 
 function spectral(wave: number): Rgb {
   const next = RAINBOW.findIndex(([nm]) => nm > wave);
@@ -23,6 +21,7 @@ const css = (c: Rgb) => `rgb(${c.map((v) => Math.round(255 * clamp(v) ** (1 / 2.
 
 /** Draws the scales one by one, for computers on which WebGL does not run. Every scale has one colour here instead of a sheen. */
 export class FlatRenderer implements ScaleRendering {
+  readonly flat = true;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly pictures: Array<ImageBitmap | null> = [null, null, null, null];
   private readonly order = Array.from({ length: SCALES }, (_, i) => i);
@@ -30,7 +29,7 @@ export class FlatRenderer implements ScaleRendering {
   private data: Float32Array | null = null;
   private density = 1;
 
-  constructor(private readonly canvas: HTMLCanvasElement, private readonly tone: Float32Array) {
+  constructor(private readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext('2d')!;
   }
 
@@ -59,6 +58,7 @@ export class FlatRenderer implements ScaleRendering {
     this.clear();
     ctx.scale(this.density, this.density);
 
+    const near = scene.near > 0.5;
     const glow = ctx.createRadialGradient(scene.x, scene.y + scene.unit * 0.16, scene.unit * 0.5, scene.x, scene.y + scene.unit * 0.16, scene.unit * 1.4);
     const [r, g, b] = spectral(scene.contents[scene.main].wave).map((v) => Math.round(255 * v ** (1 / 2.2) * (scene.dark ? 1 : 0.4)));
     glow.addColorStop(0, `rgb(${r} ${g} ${b} / ${0.3 * scene.presence})`);
@@ -66,7 +66,7 @@ export class FlatRenderer implements ScaleRendering {
     ctx.fillStyle = glow;
     ctx.fillRect(scene.x - scene.unit * 1.6, scene.y - scene.unit * 1.5, scene.unit * 3.2, scene.unit * 3.4);
 
-    for (let i = 0; i < SCALES; i++) height[i] = d[i * STRIDE + 2] - 0.0001 * Math.hypot(d[i * STRIDE], d[i * STRIDE + 1]);
+    for (let i = 0; i < SCALES; i++) height[i] = near ? d[i * STRIDE + 1] + d[i * STRIDE + 2] * 0.2 : d[i * STRIDE + 2] - 0.0001 * Math.hypot(d[i * STRIDE], d[i * STRIDE + 1]);
     order.sort((p, q) => height[p] - height[q]);
     const tilt = Math.cos(scene.pose[0]);
     const [cos, sin] = [Math.cos(scene.pose[2]), Math.sin(scene.pose[2])];
@@ -77,8 +77,10 @@ export class FlatRenderer implements ScaleRendering {
     const paints = this.pictures.map((picture, i) => (scene.contents[i].shown > 0.5 && picture ? ctx.createPattern(picture, 'no-repeat') : null));
     this.pictures.forEach((picture, i) => {
       if (!paints[i] || !picture) return;
-      const scale = scene.unit / (REACH * Math.min(picture.width, picture.height));
-      paints[i].setTransform(new DOMMatrix([scale, 0, 0, scale, scene.x - (picture.width * scale) / 2, scene.y - (picture.height * scale) / 2]));
+      const { at } = scene.contents[i];
+      const scale = scene.unit / (at.perX * picture.width);
+      const [x, y] = place(at.x, at.y, 0);
+      paints[i].setTransform(new DOMMatrix([scale, 0, 0, scale, x - (picture.width * scale) / 2, y - (picture.height * scale) / 2]));
     });
 
     for (const i of order) {
@@ -99,16 +101,20 @@ export class FlatRenderer implements ScaleRendering {
       const content = scene.contents[face];
       const chance = Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1;
       const lit = clamp(0.62 + 0.3 * (scene.light[0] * ux + scene.light[1] * uy) * -Math.sin(pitch) + 0.2 * Math.cos(pitch));
-      const hue = spectral(content.wave - (1 - lit) * 40 + (chance - 0.5) * 16);
-      const shine = (0.3 + 0.95 * lit * lit) * (0.86 + 0.28 * chance);
-      const tone = content.winged ? this.tone[i] : 0;
+      const hue = spectral(content.wave + d[k + 13] - (1 - lit) * 40 + (chance - 0.5) * 16);
+      const shine = (0.3 + 0.95 * lit * lit) * (0.86 + 0.28 * chance) * scene.lamp;
+      const tone = d[k + 12];
       const colour = tone > 1.5 ? ([0.75, 0.8, 0.9] as Rgb) : (hue.map((v) => v * shine * (1 - 0.94 * Math.min(1, tone)) + 0.006) as Rgb);
 
       ctx.beginPath();
       ctx.moveTo(base[0], base[1]);
       ctx.quadraticCurveTo(left[0], left[1], tip[0], tip[1]);
       ctx.quadraticCurveTo(right[0], right[1], base[0], base[1]);
-      ctx.fillStyle = (Math.abs(turned) > 0.8 && paints[face]) || css(colour);
+      ctx.fillStyle = css(colour);
+      ctx.fill();
+      const paint = Math.abs(turned) > 0.8 && !(near && tone > 0.42) && paints[face];
+      if (!paint) continue;
+      ctx.fillStyle = paint;
       ctx.fill();
     }
   }

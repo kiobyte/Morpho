@@ -1,10 +1,13 @@
 import type { FormatCategory } from '../../shared/types';
+import { Field, NEAR_POSE, nearView, type Near } from './field';
 import { FlatRenderer } from './flatRenderer';
-import { layButterfly, layForm } from './layouts';
+import { PARTS, layButterfly, layForm } from './layouts';
+import { drawLook, isDrawn, wordsOf } from './looks';
 import { CONTENTS, ScaleRenderer, type Content, type ScaleRendering, type Scene } from './scaleRenderer';
 import { OUTLINE_POINTS, outlineOf } from './shapes';
 import { wavelengthOf } from './structure';
 import { Swarm } from './swarm';
+import { matrixOf, planeAt } from './view';
 
 export interface FormOf {
   format: string;
@@ -27,6 +30,10 @@ export interface Subject {
   pictureTo?: string | null;
   /** Files are being dragged over the window: the form opens up and leans towards them. */
   reaching?: boolean;
+  /** Seen from so close that the scales fill the window. */
+  near?: Near;
+  /** Close by: the whole wing takes the colour of this. */
+  colour?: FormOf | null;
 }
 
 /** A place in a page where the form can be. */
@@ -37,23 +44,29 @@ export interface Slot {
 
 const BUTTERFLY_BLUE = 471;
 const REST_LIGHT: [number, number] = [-0.5, 0.75];
+const NEAR_LIGHT: [number, number] = [-0.25, 0.75];
+/** How much of a form is covered by a picture, in pictures per unit. */
+const FORM_FILL = 0.42;
+/** Close by a picture fills its place, but no more of it is cut off than this. */
+const MOST_ZOOM = 1.6;
 /** Half the room that a form and the butterfly need, in units. */
 const FORM_REACH = [1.24, 1.24] as const;
 const BUTTERFLY_REACH = [1.36, 1.06] as const;
 const MOST_PIXELS = 3_600_000;
 const QUALITY = [1, 0.8, 0.62, 0.5];
-/** After this long without the pointer or the keys, the butterfly sits still. */
+/** After this long without the pointer or the keys, the wings are still. */
 const TIRED = 45_000;
+const PICTURE_SIZE = 1600;
 
 export const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const pictures = new Map<string, Promise<ImageBitmap>>();
 
-/** Pictures are drawn small on the form, so a small copy is enough. */
 function loadPicture(url: string): Promise<ImageBitmap> {
   let picture = pictures.get(url);
   if (picture) return picture;
   picture = (async () => {
+    if (isDrawn(url)) return drawLook(url);
     const response = await fetch(url);
     if (!response.ok) throw new Error(`${response.status}`);
     const image = new Image();
@@ -61,8 +74,8 @@ function loadPicture(url: string): Promise<ImageBitmap> {
     try {
       await image.decode();
       const [w, h] = [image.naturalWidth || 512, image.naturalHeight || 512];
-      const shrink = Math.min(1, 1024 / Math.max(w, h));
-      return await createImageBitmap(image, { resizeWidth: Math.max(1, Math.round(w * shrink)), resizeHeight: Math.max(1, Math.round(h * shrink)), resizeQuality: 'high' });
+      const shrink = Math.min(1, PICTURE_SIZE / Math.max(w, h));
+      return await createImageBitmap(image, { resizeWidth: Math.max(1, Math.round(w * shrink)), resizeHeight: Math.max(1, Math.round(h * shrink)), resizeQuality: 'high', premultiplyAlpha: 'premultiply' });
     } finally {
       URL.revokeObjectURL(image.src);
     }
@@ -75,9 +88,16 @@ function loadPicture(url: string): Promise<ImageBitmap> {
 
 interface Shown extends Content {
   waveGoal: number;
+  atGoal: Content['at'];
   url: string | null;
   loaded: boolean;
+  /** Words or bars instead of a picture: they have to be seen whole. */
+  drawn: boolean;
+  /** Width by height. */
+  aspect: number;
 }
+
+const waveOf = (form: FormOf | null | undefined) => (form ? wavelengthOf(form.format, form.category) : BUTTERFLY_BLUE);
 
 /** A value on a spring. */
 class Sprung {
@@ -112,7 +132,9 @@ class Stage {
   private readonly slots: Slot[] = [];
   private current: Slot | null = null;
   private subject: Subject | null = null;
-  private readonly contents: Shown[] = Array.from({ length: CONTENTS }, () => ({ wave: 468, waveGoal: 468, shown: 0, winged: false, url: null, loaded: false }));
+  private readonly contents: Shown[] = Array.from({ length: CONTENTS }, () => ({
+    wave: 468, waveGoal: 468, shown: 0, url: null, loaded: false, drawn: false, aspect: 1, at: { x: 0, y: 0, perX: 1, perY: 1 }, atGoal: { x: 0, y: 0, perX: 1, perY: 1 },
+  }));
   /** Which two contents belong to the present subject. */
   private pair = 0;
   private spot = { x: 0, y: 0, unit: 1 };
@@ -123,6 +145,11 @@ class Stage {
   private spinning = false;
   private readonly light: [number, number] = [...REST_LIGHT];
   private pointer: { x: number; y: number; at: number } | null = null;
+  private field: Field | null = null;
+  private nearness = 0;
+  private lamp = 1;
+  private breath = 0;
+  private breathTime = 0;
   private flapTime = 0;
   private flapping = 0;
   private flutter = 0;
@@ -190,9 +217,8 @@ class Stage {
     if (!this.host) return;
     const canvas = document.createElement('canvas');
     canvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;display:block';
-    const { tone } = layButterfly();
     try {
-      this.renderer = flat ? new FlatRenderer(canvas, tone) : new ScaleRenderer(canvas, tone);
+      this.renderer = flat ? new FlatRenderer(canvas) : new ScaleRenderer(canvas);
     } catch (err) {
       if (flat) return;
       console.info('[Morpho] drawing without WebGL:', err);
@@ -251,12 +277,25 @@ class Stage {
   between(a: FormOf, b: FormOf, share: number): void {
     const { subject } = this;
     if (!subject?.from) return;
+    const wave = waveOf(a) + (waveOf(b) - waveOf(a)) * share;
+    this.contents[this.pair * 2 + 1].waveGoal = wave;
+    this.resting = false;
+    this.wake();
+    if (subject.near) {
+      this.field?.lay(this.swarm.goal, subject.near, wave - waveOf(subject.from), 0);
+      return;
+    }
     const [ra, rb] = [outlineOf(a.format, a.category), outlineOf(b.format, b.category)];
     this.mixed ??= new Float32Array(OUTLINE_POINTS);
     for (let i = 0; i < OUTLINE_POINTS; i++) this.mixed[i] = ra[i] + (rb[i] - ra[i]) * share;
     layForm(this.swarm.goal, this.mixed, share < 0.5 ? a.category : b.category);
-    const [wa, wb] = [wavelengthOf(a.format, a.category), wavelengthOf(b.format, b.category)];
-    this.contents[this.pair * 2 + 1].waveGoal = wa + (wb - wa) * share;
+  }
+
+  /** A ring runs over the scales from here. */
+  ring(x: number, y: number, strength: number): void {
+    if (!this.current || calm()) return;
+    const at = this.toForm(x, y);
+    this.swarm.ripple(at[0], at[1], strength);
     this.resting = false;
     this.wake();
   }
@@ -265,6 +304,7 @@ class Stage {
   private touches(x: number, y: number): [number, number] | null {
     if (!this.current) return null;
     const at = this.toForm(x, y);
+    if (this.subject?.near) return at;
     const [rx, ry] = this.subject?.from ? [1.12, 1.12] : BUTTERFLY_REACH;
     return (at[0] / rx) ** 2 + (at[1] / ry) ** 2 < 1 ? at : null;
   }
@@ -290,7 +330,7 @@ class Stage {
 
   /** Turns the form with the hand; it swings back when let go. */
   grab(x: number, y: number): { move: (x: number, y: number) => void; release: () => void } | null {
-    if (!this.touches(x, y) || calm()) return null;
+    if (this.subject?.near || !this.touches(x, y) || calm()) return null;
     this.spinning = true;
     let [px, py, pt] = [x, y, performance.now()];
     const [ax, ay] = this.spin;
@@ -320,12 +360,8 @@ class Stage {
   }
 
   private toForm(clientX: number, clientY: number): [number, number] {
-    const { x, y, unit } = this.spot;
-    const [u, v] = [(clientX - x) / unit, -(clientY - y) / unit];
-    // Back through the rotation, onto the plane of the form
-    const [rx, , rz] = this.pose.map((p) => p.value);
-    const down = v / Math.max(0.4, Math.cos(rx));
-    return [u * Math.cos(rz) + down * Math.sin(rz), down * Math.cos(rz) - u * Math.sin(rz)];
+    const pose = this.pose.map((p) => p.value) as unknown as [number, number, number];
+    return planeAt({ ...this.spot, pose }, matrixOf(pose), clientX, clientY);
   }
 
   private follow(x: number, y: number): void {
@@ -351,13 +387,21 @@ class Stage {
     if (!this.frame && this.host) this.frame = requestAnimationFrame(this.tick);
   }
 
-  private load(index: number, url: string): void {
+  private load(index: number, url: string, format?: string): void {
     const content = this.contents[index];
     loadPicture(url)
+      // Damaged, or nothing here can read it
+      .catch((err: unknown) => {
+        if (!format || !this.subject?.near) throw err;
+        content.drawn = true;
+        return drawLook(wordsOf(format));
+      })
       .then((image) => {
         if (content.url !== url) return;
         this.renderer?.setPicture(index, image);
+        content.aspect = image.width / image.height;
         content.loaded = true;
+        this.hang(content, this.subject, content.shown < 0.05);
         this.wake();
       })
       .catch(() => {}); // the plain form is shown instead
@@ -365,24 +409,47 @@ class Stage {
 
   private fill(index: number, form: FormOf | undefined, url: string | null, fresh: boolean): void {
     const content = this.contents[index];
-    content.waveGoal = form ? wavelengthOf(form.format, form.category) : BUTTERFLY_BLUE;
+    content.waveGoal = waveOf(form);
     if (fresh) content.wave = content.waveGoal;
-    content.winged = !form;
     if (content.url === url && !fresh) return;
     content.url = url;
-    content.loaded = false;
+    content.drawn = isDrawn(url);
+    // Until the next picture is there, the last one stays
+    if (fresh || !url) content.loaded = false;
     if (fresh) content.shown = 0;
-    if (url) this.load(index, url);
+    if (url) this.load(index, url, form?.format);
+  }
+
+  /** Puts a picture where it belongs: over the whole form, or over the part of the wing that is not kept for words. */
+  private hang(content: Shown, subject: Subject | null, atOnce: boolean): void {
+    const { aspect } = content;
+    const { near } = subject ?? {};
+    if (near && this.field) {
+      const [w, h] = [this.host!.clientWidth, this.host!.clientHeight];
+      const { drawn } = content;
+      const [right, bottom] = [near.margin === 'side' ? w - near.room + 30 : w, near.margin === 'foot' ? h - near.room + 30 : h];
+      const { part } = this.field;
+      const place = drawn ? part.call(this.field, 34 + (near.left ?? 0), 78, right - 74, bottom - 40) : part.call(this.field, 0, 0, right, bottom);
+      const whole = Math.min(place.w, place.h * aspect);
+      const width = drawn ? whole : Math.min(Math.max(place.w, place.h * aspect), whole * MOST_ZOOM);
+      content.atGoal = { x: place.x, y: place.y, perX: 1 / width, perY: aspect / width };
+    } else {
+      content.atGoal = { x: 0, y: 0, perX: aspect > 1 ? FORM_FILL / aspect : FORM_FILL, perY: aspect > 1 ? FORM_FILL : FORM_FILL * aspect };
+    }
+    if (atOnce) content.at = { ...content.atGoal };
   }
 
   private lay(subject: Subject): void {
     const { goal } = this.swarm;
     const form = subject.to ?? subject.from;
-    if (form) {
+    if (subject.near) {
+      const [from, to] = [waveOf(subject.from), waveOf(form)];
+      this.field!.lay(goal, subject.near, to - from, subject.colour ? waveOf(subject.colour) - from : 0);
+    } else if (form) {
       layForm(goal, outlineOf(form.format, form.category), form.category);
     } else {
-      const { layout } = layButterfly();
-      for (const part of ['x', 'y', 'z', 'dir', 'pitch', 'size', 'aspect', 'wing'] as const) goal[part].set(layout[part]);
+      const layout = layButterfly();
+      for (const part of PARTS) goal[part].set(layout[part]);
     }
   }
 
@@ -392,16 +459,32 @@ class Stage {
     const { swarm } = this;
     const slot = this.slots[this.slots.length - 1] ?? null;
     this.placed = true;
+    this.host!.parentElement!.dataset.margin = slot?.subject.near?.margin ?? '';
     if (!slot) {
       if (this.current) swarm.leave();
       this.current = this.subject = null;
       this.resting = false;
       return;
     }
-    const box = slot.el.getBoundingClientRect();
     const { subject } = slot;
-    const reach = subject.from ? FORM_REACH : BUTTERFLY_REACH;
-    const goal = { x: box.left + box.width / 2, y: box.top + box.height / 2, unit: Math.max(20, Math.min(box.width / 2 / reach[0], box.height / 2 / reach[1])) };
+    const { near } = subject;
+    const [width, height] = [Math.max(1, this.host!.clientWidth), Math.max(1, this.host!.clientHeight)];
+    let goal: typeof this.spotGoal;
+    let another = false; // size of the window
+    if (near) {
+      const { x, y, unit } = nearView(width, height);
+      goal = { x, y, unit };
+      if (!this.field?.fits(width, height)) {
+        this.field = new Field(width, height);
+        another = true;
+      }
+      swarm.near = width / unit / 2;
+    } else {
+      const box = slot.el.getBoundingClientRect();
+      const reach = subject.from ? FORM_REACH : BUTTERFLY_REACH;
+      goal = { x: box.left + box.width / 2, y: box.top + box.height / 2, unit: Math.max(20, Math.min(box.width / 2 / reach[0], box.height / 2 / reach[1])) };
+      swarm.near = 0;
+    }
     const before = this.subject;
     const arriving = !before;
     const moved = this.current !== slot;
@@ -415,7 +498,13 @@ class Stage {
     this.spotGoal = goal;
     if (this.size[0] === 0) this.spot = { ...goal };
     this.current = slot;
-    if (before === subject) return;
+    if (before === subject) {
+      if (!another) return;
+      this.lay(subject);
+      for (const content of this.contents) this.hang(content, subject, true);
+      this.resting = false;
+      return;
+    }
     this.subject = subject;
     this.resting = false;
     swarm.reaching = Boolean(subject.reaching);
@@ -423,18 +512,23 @@ class Stage {
 
     const progress = Math.min(1, Math.max(0, subject.progress ?? 0));
     const target = subject.to ?? subject.from;
-    if (arriving || before.id !== subject.id || Boolean(before.from) !== Boolean(subject.from)) {
+    const closer = !arriving && Boolean(before.near) !== Boolean(near);
+    if (arriving || closer || before.id !== subject.id || Boolean(before.from) !== Boolean(subject.from)) {
       this.pair = 1 - this.pair;
       const at = this.pair * 2;
       this.fill(at, subject.from, subject.pictureFrom ?? null, true);
       this.fill(at + 1, target, subject.pictureTo ?? null, true);
-      const changes = !arriving && Boolean(before.from) !== Boolean(subject.from);
+      const changes = !arriving && (closer || Boolean(before.from) !== Boolean(subject.from));
       this.lay(subject);
-      swarm.show(at, at + 1, progress === 1, arriving ? 0 : changes ? 0.34 : 0.42);
+      for (const k of [at, at + 1]) this.hang(this.contents[k], subject, true);
+      // What was dropped on the wing spreads from there
+      const pointed = near && this.pointer && performance.now() - this.pointer.at < 1500 ? this.toForm(this.pointer.x, this.pointer.y) : [0, 0];
+      const origin = near && !closer ? { x: pointed[0], y: pointed[1] } : undefined;
+      swarm.show(at, at + 1, progress === 1, arriving ? 0 : origin ? 0.8 : changes ? 0.34 : 0.42, origin);
       if (arriving) swarm.scatter();
-      else if (moved || changes) swarm.fly(changes ? 0.85 : 0.5);
+      else if (closer || (!near && (moved || changes))) swarm.fly(closer && near ? 0.3 : changes ? 0.85 : 0.5);
       if (progress < 1) swarm.progressGoal = progress;
-      const [rx, ry, rz] = subject.from ? [-0.1, 0, 0] : [-0.5, 0, -0.13];
+      const [rx, ry, rz] = near ? NEAR_POSE : subject.from ? [-0.1, 0, 0] : [-0.5, 0, -0.13];
       [this.pose[0].goal, this.pose[1].goal, this.pose[2].goal] = [rx, ry, rz];
       return;
     }
@@ -442,7 +536,15 @@ class Stage {
     this.fill(at, subject.from, subject.pictureFrom ?? null, false);
     this.fill(at + 1, target, subject.pictureTo ?? null, false);
     const form = before.to ?? before.from;
-    if (form?.format !== target?.format || form?.category !== target?.category) this.lay(subject);
+    const recoloured = before.colour?.format !== subject.colour?.format;
+    if (another || recoloured || form?.format !== target?.format || form?.category !== target?.category || before.near?.margin !== near?.margin || before.near?.room !== near?.room || before.near?.left !== near?.left) {
+      this.lay(subject);
+      for (const content of this.contents) this.hang(content, subject, another);
+    }
+    if (recoloured) {
+      const from = this.pointer ? this.toForm(this.pointer.x, this.pointer.y) : [0, 0];
+      swarm.colour(from[0], from[1]);
+    }
     if (progress > 0 && progress < swarm.progressGoal) swarm.progress = 0; // another run
     swarm.progressGoal = progress;
   }
@@ -462,6 +564,7 @@ class Stage {
     this.slowFor = 0;
     if (this.quality < QUALITY.length - 1) {
       this.quality++;
+      document.documentElement.dataset.pace = 'slow';
       this.size = [0, 0];
       this.measure();
     } else if (dt > 1 / 14) this.slow = true;
@@ -490,7 +593,8 @@ class Stage {
       this.spot[part] = Math.abs(left) < 0.05 ? this.spotGoal[part] : this.spot[part] + left * near(16);
       moving ||= left !== 0;
     }
-    const there = this.current ? 1 : 0;
+    const close = Boolean(this.current && this.subject?.near);
+    const there = this.current && !close ? 1 : 0;
     this.presence += (there - this.presence) * near(there ? 3 : 9);
     if (Math.abs(there - this.presence) < 0.004) this.presence = there;
     else moving = true;
@@ -499,13 +603,31 @@ class Stage {
       content.wave += wave * near(11);
       content.shown = Math.abs(shown) < 0.01 ? (content.loaded ? 1 : 0) : content.shown + shown * near(6);
       moving ||= Math.abs(wave) > 0.2 || shown !== 0;
+      for (const part of ['x', 'y', 'perX', 'perY'] as const) {
+        const left = content.atGoal[part] - content.at[part];
+        content.at[part] += left * near(6);
+        moving ||= Math.abs(left) > 0.0008;
+      }
     }
+    const pictured = close && this.contents[this.pair * 2].loaded;
+    const lamp = close && this.dark ? (pictured ? 0.74 : 0.46) : 1;
+    this.nearness += ((close ? 1 : 0) - this.nearness) * near(6);
+    this.lamp += (lamp - this.lamp) * near(6);
+    moving ||= Math.abs(lamp - this.lamp) > 0.004 || Math.abs((close ? 1 : 0) - this.nearness) > 0.004;
 
     // The light, and which way the form leans, follow the pointer
     const { pointer } = this;
     const [w, h] = this.size;
-    const lx = pointer ? Math.max(-1.6, Math.min(1.6, (pointer.x - this.spot.x) / (w * 0.32))) : REST_LIGHT[0];
-    const ly = pointer ? Math.max(-1.6, Math.min(1.6, -(pointer.y - this.spot.y) / (h * 0.36))) : REST_LIGHT[1];
+    let [lx, ly] = close ? NEAR_LIGHT : REST_LIGHT;
+    if (pointer) {
+      const [px, py] = [Math.max(-1.6, Math.min(1.6, (pointer.x - this.spot.x) / (w * 0.32))), Math.max(-1.6, Math.min(1.6, -(pointer.y - this.spot.y) / (h * 0.36)))];
+      [lx, ly] = close ? [px * 0.5, 0.35 + py * 0.32] : [px, py];
+    }
+    if (close) {
+      // As if clouds went by
+      lx += this.breath * 0.42 * Math.sin(this.breathTime * 0.37);
+      ly += this.breath * 0.2 * Math.sin(this.breathTime * 0.29 + 1);
+    }
     [lx, ly].forEach((goal, i) => {
       const left = goal - this.light[i];
       this.light[i] += left * near(7);
@@ -518,9 +640,14 @@ class Stage {
     }
 
     // The butterfly basks: opens and closes its wings, until nobody is there any more
-    const winged = Boolean(this.current && this.subject && !this.subject.from);
-    const awake = winged && !still && !this.slow && document.hasFocus() && performance.now() - this.lastSeen < TIRED;
-    this.flapping += ((awake ? 1 : 0) - this.flapping) * near(1.6);
+    const winged = Boolean(this.current && this.subject && !this.subject.from && !close);
+    const awake = !still && !this.slow && !renderer.flat && document.hasFocus() && performance.now() - this.lastSeen < TIRED;
+    const breath = close && awake ? (pictured ? 0.5 : 1) : 0;
+    this.breath += (breath - this.breath) * near(1.6);
+    if (this.breath < 0.004) this.breath = 0;
+    this.breathTime += dt * (0.4 + 0.6 * this.breath);
+    if (this.breath > 0) moving = true;
+    this.flapping += ((winged && awake ? 1 : 0) - this.flapping) * near(1.6);
     if (this.flapping < 0.004) this.flapping = 0;
     this.flapTime += dt * (0.4 + 0.6 * this.flapping);
     this.flutter = still ? 0 : this.flutter * Math.exp(-dt * 1.5);
@@ -552,8 +679,8 @@ class Stage {
     const scene: Scene = {
       ...this.spot,
       pose: [
-        this.pose[0].value + this.spin[0].value - (still ? 0 : this.light[1] * 0.07),
-        this.pose[1].value + this.spin[1].value + (still ? 0 : this.light[0] * 0.11),
+        this.pose[0].value + this.spin[0].value - (still ? 0 : this.light[1] * (close ? 0.02 : 0.07)),
+        this.pose[1].value + this.spin[1].value + (still ? 0 : this.light[0] * (close ? 0.025 : 0.11)),
         this.pose[2].value,
       ],
       light: this.light,
@@ -563,6 +690,10 @@ class Stage {
       main: this.pair * 2 + (swarm.progress > 0.5 ? 1 : 0),
       dark: this.dark,
       presence: this.presence,
+      near: this.nearness,
+      lamp: this.lamp,
+      time: this.breathTime,
+      breath: this.breath,
     };
     renderer.draw(scene, data);
     if (moving) this.wake();

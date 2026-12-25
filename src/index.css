@@ -96,12 +96,36 @@
   --hue-ink: #8ba5ff;
   --tint: color-mix(in srgb, var(--hue) 24%, var(--sheet));
 }
-:root.dark[data-family='code'] { --hue: #8b66ff; --hue-ink: #a98dff; --on-hue: #0b0716; }
-:root.dark[data-family='data'] { --hue: #22b0f0; --hue-ink: #5ac4f5; --on-hue: #00131d; }
-:root.dark[data-family='document'] { --hue: #1fc98a; --hue-ink: #46d8a2; --on-hue: #00170d; }
-:root.dark[data-family='archive'] { --hue: #ffc021; --hue-ink: #ffcb4a; --on-hue: #1c1400; --tint: color-mix(in srgb, var(--hue) 20%, var(--sheet)); }
-:root.dark[data-family='video'] { --hue: #ff7a2e; --hue-ink: #ff9a5f; --on-hue: #1d0a00; }
-:root.dark[data-family='audio'] { --hue: #ff4d7d; --hue-ink: #ff7f9f; --on-hue: #200007; }
+:root.dark[data-family='code'],
+:root[data-family='code'] .dark { --hue: #8b66ff; --hue-ink: #a98dff; --on-hue: #0b0716; }
+:root.dark[data-family='data'],
+:root[data-family='data'] .dark { --hue: #22b0f0; --hue-ink: #5ac4f5; --on-hue: #00131d; }
+:root.dark[data-family='document'],
+:root[data-family='document'] .dark { --hue: #1fc98a; --hue-ink: #46d8a2; --on-hue: #00170d; }
+:root.dark[data-family='archive'],
+:root[data-family='archive'] .dark { --hue: #ffc021; --hue-ink: #ffcb4a; --on-hue: #1c1400; --tint: color-mix(in srgb, var(--hue) 20%, var(--sheet)); }
+:root.dark[data-family='video'],
+:root[data-family='video'] .dark { --hue: #ff7a2e; --hue-ink: #ff9a5f; --on-hue: #1d0a00; }
+:root.dark[data-family='audio'],
+:root[data-family='audio'] .dark { --hue: #ff4d7d; --hue-ink: #ff7f9f; --on-hue: #200007; }
+
+/* On the wing itself: words are white, and surfaces are panes of dark glass in either theme */
+.near {
+  color: var(--ink);
+  --ink: #fff;
+  --on-ink: #0b0c0f;
+  --soft: #b9bfd0;
+  --sheet: rgb(14 16 28 / 0.62);
+  --well: rgb(255 255 255 / 0.12);
+  --lid: rgb(255 255 255 / 0.22);
+  --line: rgb(255 255 255 / 0.13);
+  --edge: rgb(255 255 255 / 0.62);
+  --good: #7be8bb;
+  --bad: #ff9db0;
+  --warn: #ffcf85;
+  --raise: inset 0 0 0 1px rgb(255 255 255 / 0.07);
+  --lid-shadow: none;
+}
 
 @property --fade-top {
   syntax: '<length>';
@@ -200,6 +224,58 @@
     box-shadow: var(--raise);
   }
 
+  .near.float {
+    background: rgb(21 23 36 / 0.86);
+    backdrop-filter: blur(26px) saturate(1.4);
+  }
+  .near .panel,
+  .near .glass {
+    backdrop-filter: blur(22px) saturate(1.4);
+  }
+  .near .btn-raised {
+    background: rgb(255 255 255 / 0.16);
+    backdrop-filter: blur(14px);
+  }
+  .btn-white {
+    background: #fff;
+    color: #0b0c0f;
+  }
+
+  /* What lies under and over the scales when they fill the window */
+  .stage-ground,
+  .stage-shade,
+  .stage-soft {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    transition: opacity 600ms;
+  }
+  .stage-ground {
+    background: #04050a;
+  }
+  .stage:not([data-margin=''], :not([data-margin])) :is(.stage-ground, .stage-soft, .stage-shade[data-at='top']),
+  .stage[data-margin='foot'] .stage-shade[data-at='foot'],
+  .stage[data-margin='none'] .stage-shade[data-at='foot'],
+  .stage[data-margin='side'] .stage-shade[data-at='side'] {
+    opacity: 1;
+  }
+  .stage-shade[data-at='top'] {
+    background: linear-gradient(to bottom, rgb(3 4 9 / 0.46), transparent 130px);
+  }
+  .stage-shade[data-at='foot'] {
+    background: linear-gradient(to top, rgb(3 4 9 / 0.74), rgb(3 4 9 / 0.5) 180px, transparent 400px);
+  }
+  .stage-shade[data-at='side'] {
+    background: linear-gradient(to left, rgb(3 4 9 / 0.74), rgb(3 4 9 / 0.56) 400px, transparent 600px);
+  }
+  .stage-soft {
+    backdrop-filter: blur(4px);
+    mask-image: linear-gradient(to bottom, #000 2%, transparent 32%);
+  }
+  :root[data-pace='slow'] .stage-soft {
+    display: none;
+  }
+
   /* Comes in with the page, one after the other: --d is the place in the row */
   .rise {
     animation: rise 560ms cubic-bezier(0.22, 1, 0.36, 1) both;
@@ -295,6 +371,12 @@
     }
     .btn-raised:hover:not(:disabled) {
       background: color-mix(in srgb, var(--ink) 3%, var(--sheet));
+    }
+    .near .btn-raised:hover:not(:disabled) {
+      background: rgb(255 255 255 / 0.25);
+    }
+    .btn-white:hover:not(:disabled) {
+      background: #e6e9f2;
     }
     .btn-main:hover:not(:disabled) {
       background: color-mix(in srgb, #000 12%, var(--hue));
@@ -576,6 +658,25 @@
     height: 1.1em;
     font-weight: inherit;
     text-align: center;
+  }
+
+  /* A setting in a single line */
+  .setting-row {
+    display: flex;
+    width: 100%;
+    min-height: 38px;
+    align-items: center;
+    gap: 8px;
+    color: var(--soft);
+    text-align: left;
+    transition: color 160ms;
+  }
+  .setting-row:hover,
+  .setting-row[aria-expanded='true'] {
+    color: var(--ink);
+  }
+  .setting-rows > .ruler-setting:first-child {
+    margin-bottom: 10px;
   }
 
   .shimmer {

@@ -285,6 +285,7 @@ export function App() {
           pages={pages}
           counts={{ convert: conv.items.length, watch: watching, pipeline: 0 }}
           dark={dark}
+          near={page === 'convert' && Boolean(conv.capabilities)}
           onGo={setPage}
           onSearch={() => setSearching(true)}
           onToggleTheme={toggleTheme}

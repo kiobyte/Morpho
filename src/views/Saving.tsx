@@ -109,7 +109,7 @@ export function NamingChoice({ conv, sample }: { conv: Converter; sample?: Uploa
   );
 }
 
-function Row({ label, value, width, children }: { label: string; value: string; width: number; children: (close: () => void) => React.ReactNode }) {
+function Row({ label, value, width, plain, children }: { label: string; value: string; width: number; plain?: boolean; children: (close: () => void) => React.ReactNode }) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
@@ -119,12 +119,12 @@ function Row({ label, value, width, children }: { label: string; value: string; 
         ref={button}
         type="button"
         aria-expanded={open}
-        className={`flex min-h-9 w-full items-center gap-2 rounded-xl px-2.5 text-left transition-colors hover:bg-well ${open ? 'bg-well' : ''}`}
+        className={plain ? 'setting-row' : `flex min-h-9 w-full items-center gap-2 rounded-xl px-2.5 text-left transition-colors hover:bg-well ${open ? 'bg-well' : ''}`}
         onClick={() => setOpen(!open)}
       >
         <span className="shrink-0 text-soft">{label}</span>
-        <span className="min-w-0 flex-1 truncate text-right font-medium">{value}</span>
-        <CaretUpDown size={14} weight="bold" className="shrink-0 text-soft" />
+        <span className={`min-w-0 flex-1 truncate text-right ${plain ? 'font-semibold text-ink' : 'font-medium'}`}>{value}</span>
+        <CaretUpDown size={plain ? 12 : 14} weight="bold" className="shrink-0 text-soft" />
       </button>
       <Popover anchor={button} open={open} side="above" align="end" width={width} label={label} onClose={close}>
         {children(close)}
@@ -134,7 +134,7 @@ function Row({ label, value, width, children }: { label: string; value: string; 
 }
 
 /** Where results go and what they are called, at the foot of the settings. */
-export function SavingRows({ conv, sample, naming = true }: { conv: Converter; sample?: UploadedFileItem | null; naming?: boolean }) {
+export function SavingRows({ conv, sample, naming = true, plain }: { conv: Converter; sample?: UploadedFileItem | null; naming?: boolean; /** In line with settings that lie directly on the wing. */ plain?: boolean }) {
   const template = conv.namingTemplate.trim() || DEFAULT_NAMING_TEMPLATE;
   const preset = NAMING_TEMPLATE_PRESETS.find((p) => p.template === template);
   const where =
@@ -145,14 +145,14 @@ export function SavingRows({ conv, sample, naming = true }: { conv: Converter; s
         : tr('Morpho 文件夹', 'Morpho folder');
   if (!window.morphoDesktop && !naming) return null;
   return (
-    <div className="shrink-0 border-t border-line p-2.5">
+    <div className={plain ? '' : 'shrink-0 border-t border-line p-2.5'}>
       {window.morphoDesktop && (
-        <Row label={tr('保存到', 'Save to')} value={where} width={320}>
+        <Row plain={plain} label={tr('保存到', 'Save to')} value={where} width={320}>
           {(close) => <SaveChoice conv={conv} onDone={close} />}
         </Row>
       )}
       {naming && (
-        <Row label={tr('命名', 'Name')} value={preset ? tr(preset.labelZh, preset.labelEn) : template} width={340}>
+        <Row plain={plain} label={tr('命名', 'Name')} value={preset ? tr(preset.labelZh, preset.labelEn) : template} width={340}>
           {() => <NamingChoice conv={conv} sample={sample} />}
         </Row>
       )}

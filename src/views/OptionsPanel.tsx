@@ -22,7 +22,8 @@ import {
 import { parsePdfPageRange } from '../../shared/pdfRange';
 import { plural, said, tr } from '../i18n/lang';
 import { NumberField } from '../ui/NumberField';
-import { Choice, IconButton, Ruler, Setting, SwitchLine, Toggle } from '../ui/controls';
+import { Choice, IconButton, Ruler, Setting, SettingRows, SwitchLine, Toggle } from '../ui/controls';
+import { formatBytes } from '../utils/formatUtils';
 
 const IMAGE_TARGETS = ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'tga', 'ppm', 'qoi', 'jp2'];
 const PAGE_IMAGE_TARGETS = ['png', 'jpg', 'webp', 'avif', 'tiff', 'bmp'];
@@ -84,7 +85,11 @@ export function OptionsPanel({ item, capabilities, onChange }: OptionsPanelProps
   if (parts.length === 0) {
     return <p className="text-soft">{tr('这种转换没有要调的设置。', 'Nothing to set up for this conversion.')}</p>;
   }
-  return <div className="space-y-6">{parts}</div>;
+  return (
+    <SettingRows>
+      <div className="setting-rows">{parts}</div>
+    </SettingRows>
+  );
 }
 
 const qualityNote = (quality: number) =>
@@ -118,7 +123,7 @@ function ImageOptions({ item, target, opts, set }: GroupProps) {
     const sizes = opts.icoSizes?.length ? opts.icoSizes : [16, 32, 48, 64, 128];
     return (
       <>
-        <Setting label={tr('图标里包含的尺寸', 'Sizes in the icon')}>
+        <Setting label={tr('图标里包含的尺寸', 'Sizes in the icon')} now={sizes.join(', ')}>
           <div className="flex flex-wrap gap-1.5">
             {[16, 32, 48, 64, 128, 256].map((size) => (
               <Toggle
@@ -167,6 +172,7 @@ function ImageOptions({ item, target, opts, set }: GroupProps) {
       {canLimit && (
         <Setting
           label={tr('文件不超过', 'File size at most')}
+          now={opts.targetSizeKB ? formatBytes(opts.targetSizeKB * 1024) : undefined}
           hint={opts.targetSizeKB ? tr('会自动找到刚好放得下的画质，必要时缩小尺寸。', 'Finds the best quality that fits, and scales down if it has to.') : undefined}
         >
           <Choice
@@ -192,7 +198,11 @@ function ImageOptions({ item, target, opts, set }: GroupProps) {
           />
         </Setting>
       )}
-      <Setting label={tr('尺寸', 'Size')} value={w0 && h0 ? `${w0}×${h0}` : undefined}>
+      <Setting
+        label={tr('尺寸', 'Size')}
+        value={w0 && h0 ? tr(`原来 ${w0}×${h0}`, `Now ${w0}×${h0}`) : undefined}
+        now={exact && (opts.width || opts.height) ? `${opts.width ?? tr('自动', 'auto')}×${opts.height ?? tr('自动', 'auto')}` : undefined}
+      >
         <Choice
           label={tr('尺寸', 'Size')}
           value={exact ? 'exact' : opts.width ? `${opts.width}px` : `${opts.resizePercent ?? 100}%`}
@@ -266,7 +276,7 @@ function ImageOptions({ item, target, opts, set }: GroupProps) {
           />
         )}
       </Setting>
-      <Setting label={tr('文字水印', 'Text watermark')}>
+      <Setting label={tr('文字水印', 'Text watermark')} now={watermark || tr('没有', 'None')}>
         <input
           className="field"
           aria-label={tr('水印文字', 'Watermark text')}
@@ -339,8 +349,15 @@ function ImageOptions({ item, target, opts, set }: GroupProps) {
 }
 
 function Adjustments({ opts, set }: Pick<GroupProps, 'opts' | 'set'>) {
+  const on = [
+    opts.grayscale && tr('黑白', 'Black and white'),
+    opts.sharpen && tr('锐化', 'Sharpen'),
+    opts.rotate && `${opts.rotate}°`,
+    opts.flop && tr('左右翻转', 'Mirror'),
+    opts.stripMetadata && tr('去掉拍摄信息', 'Without photo details'),
+  ].filter(Boolean);
   return (
-    <Setting label={tr('调整', 'Adjust')}>
+    <Setting label={tr('调整', 'Adjust')} now={on.join(tr('、', ', ')) || tr('没有', 'None')}>
       <div className="flex flex-wrap gap-1.5">
         <Toggle label={tr('黑白', 'Black and white')} on={Boolean(opts.grayscale)} onChange={(grayscale) => set({ grayscale })} />
         <Toggle label={tr('锐化', 'Sharpen')} on={Boolean(opts.sharpen)} onChange={(sharpen) => set({ sharpen })} />
@@ -390,7 +407,11 @@ function PageImageOptions({ item, target, opts, set }: GroupProps) {
 function FrameOptions({ item, opts, set }: GroupProps) {
   const length = item.metadata?.duration;
   return (
-    <Setting label={tr('取哪一秒的画面', 'Which moment')} value={length ? tr(`全长 ${length} 秒`, `${length} s long`) : undefined}>
+    <Setting
+      label={tr('取哪一秒的画面', 'Which moment')}
+      now={opts.frameTime === undefined ? tr('自动', 'Automatic') : tr(`第 ${opts.frameTime} 秒`, `At ${opts.frameTime} s`)}
+      value={length ? tr(`全长 ${length} 秒`, `${length} s long`) : undefined}
+    >
       <NumberField
         aria-label={tr('秒', 'Seconds')}
         min={0}
@@ -409,7 +430,15 @@ function FrameOptions({ item, opts, set }: GroupProps) {
 function TrimFields({ item, opts, set }: Pick<GroupProps, 'item' | 'opts' | 'set'>) {
   const length = item.metadata?.duration;
   return (
-    <Setting label={tr('只要一段', 'Only a part')} value={length ? tr(`全长 ${length} 秒`, `${length} s long`) : undefined}>
+    <Setting
+      label={tr('只要一段', 'Only a part')}
+      now={
+        opts.trimStart === undefined && opts.trimEnd === undefined
+          ? tr('全部', 'All of it')
+          : tr(`${opts.trimStart ?? 0} 到 ${opts.trimEnd ?? length ?? '末尾'} 秒`, `${opts.trimStart ?? 0} to ${opts.trimEnd ?? length ?? 'the end'} s`)
+      }
+      value={length ? tr(`全长 ${length} 秒`, `${length} s long`) : undefined}
+    >
       <div className="flex items-center gap-2">
         <NumberField aria-label={tr('从第几秒', 'From second')} min={0} step={0.1} integer={false} clearable placeholder={tr('从 0 秒', 'From 0 s')} value={opts.trimStart} onCommit={(trimStart) => set({ trimStart })} />
         <NumberField aria-label={tr('到第几秒', 'To second')} min={0} step={0.1} integer={false} clearable placeholder={length ? tr(`到 ${length} 秒`, `To ${length} s`) : tr('到结尾', 'To the end')} value={opts.trimEnd} onCommit={(trimEnd) => set({ trimEnd })} />
@@ -507,7 +536,7 @@ function AudioOptions({ item, target, opts, set }: GroupProps) {
   return (
     <>
       {bitrates.length > 0 && (
-        <Setting label={tr('音质', 'Bit rate')} value="kbps">
+        <Setting label={tr('音质', 'Bit rate')} value="kbps" now={`${fitAudioBitrate(target, opts.audioBitrate, rate, channels)?.replace('k', '')} kbps`}>
           <Choice
             label={tr('音质', 'Bit rate')}
             value={fitAudioBitrate(target, opts.audioBitrate, rate, channels)}
@@ -516,7 +545,7 @@ function AudioOptions({ item, target, opts, set }: GroupProps) {
           />
         </Setting>
       )}
-      <Setting label={tr('采样率', 'Sample rate')} value="kHz">
+      <Setting label={tr('采样率', 'Sample rate')} value="kHz" now={`${rate / 1000} kHz`}>
         <Choice label={tr('采样率', 'Sample rate')} value={rate} options={sampleRatesFor(target).map((value) => ({ value, label: String(value / 1000) }))} onChange={(sampleRate) => set({ sampleRate })} />
       </Setting>
       {hasChannelChoice(target) && (
@@ -579,12 +608,12 @@ function DataOptions({ item, target, opts, set }: GroupProps) {
         </Setting>
       )}
       {target === 'sql' && (
-        <Setting label={tr('表名', 'Table name')}>
+        <Setting label={tr('表名', 'Table name')} now={opts.sqlTableName ?? 'morpho_records'}>
           <input className="field" aria-label={tr('表名', 'Table name')} value={opts.sqlTableName ?? 'morpho_records'} onChange={(e) => set({ sqlTableName: e.target.value })} />
         </Setting>
       )}
       {target === 'ts' && (
-        <Setting label={tr('最外层类型的名字', 'Name of the outer type')}>
+        <Setting label={tr('最外层类型的名字', 'Name of the outer type')} now={opts.tsInterfaceName ?? 'MorphoRoot'}>
           <input className="field" aria-label={tr('类型名', 'Type name')} value={opts.tsInterfaceName ?? 'MorphoRoot'} onChange={(e) => set({ tsInterfaceName: e.target.value })} />
         </Setting>
       )}
@@ -624,6 +653,7 @@ function PdfTools({ item, opts, set }: GroupProps) {
         <>
           <Setting
             label={tr('要哪些页', 'Which pages')}
+            now={opts.pdfPageRange?.trim() || tr('全部', 'All')}
             value={pages && tr(`共 ${pages} 页`, plural(pages, 'page'))}
             hint={
               range &&

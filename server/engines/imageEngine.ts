@@ -58,7 +58,7 @@ export function parseCropAspectRatio(
   return ratio;
 }
 
-function computeCropRect(
+export function computeCropRect(
   width: number,
   height: number,
   targetRatio: number,
@@ -257,6 +257,26 @@ function timing(picture: Picture): { delay?: number[]; loop?: number } {
     ...(picture.delay?.length === picture.frames.length ? { delay: picture.delay } : {}),
     ...(picture.loop !== undefined ? { loop: picture.loop } : {}),
   };
+}
+
+/** The encoder settings of every format sharp writes by itself. */
+export function encodeAs(pipe: Sharp, targetFormat: string, quality: number, options: ConversionOptions, frames: { delay?: number[]; loop?: number } = {}): Sharp {
+  switch (targetFormat) {
+    case 'jpg':
+      return pipe.flatten({ background: options.background || '#ffffff' }).jpeg({ quality, mozjpeg: true });
+    case 'png':
+      return encodePng(pipe, options.pngPalette ? Math.min(quality, LOSSLESS_PNG - 1) : LOSSLESS_PNG);
+    case 'webp':
+      return pipe.webp({ quality, effort: 5, lossless: quality === 100, ...frames });
+    case 'avif':
+      return pipe.avif({ quality: Math.min(95, quality), effort: 4 });
+    case 'gif':
+      return pipe.gif({ effort: 7, ...frames });
+    case 'tiff':
+      return pipe.tiff({ quality, compression: 'lzw' });
+    default:
+      return pipe;
+  }
 }
 
 async function encodeRasterBufferAtQuality(
@@ -895,21 +915,7 @@ export async function convertImage(
     }
 
     // Native Sharp output formats
-    if (targetFormat === 'jpg') {
-      pipeline = pipeline
-        .flatten({ background: options.background || '#ffffff' })
-        .jpeg({ quality, mozjpeg: true });
-    } else if (targetFormat === 'png') {
-      pipeline = encodePng(pipeline, options.pngPalette ? Math.min(quality, LOSSLESS_PNG - 1) : LOSSLESS_PNG);
-    } else if (targetFormat === 'webp') {
-      pipeline = pipeline.webp({ quality, effort: 5, lossless: quality === 100, ...(picture ? timing(picture) : {}) });
-    } else if (targetFormat === 'avif') {
-      pipeline = pipeline.avif({ quality: Math.min(95, quality), effort: 4 });
-    } else if (targetFormat === 'gif') {
-      pipeline = pipeline.gif({ effort: 7, ...(picture ? timing(picture) : {}) });
-    } else if (targetFormat === 'tiff') {
-      pipeline = pipeline.tiff({ quality, compression: 'lzw' });
-    }
+    pipeline = encodeAs(pipeline, targetFormat, quality, options, picture ? timing(picture) : {});
 
     const info = await pipeline.toFile(outputPath);
     onProgress?.(100, `Sharp 编码完成 (${info.width}×${info.pageHeight ?? info.height})`);

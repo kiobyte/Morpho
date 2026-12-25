@@ -90,7 +90,7 @@ export interface HistoryRecord {
   completedAt: number;
 }
 
-function makeDefaultOptions(targetFormat: string, sourceFormat?: string): ConversionOptions {
+export function makeDefaultOptions(targetFormat: string, sourceFormat?: string): ConversionOptions {
   if (sourceFormat === 'pdf' && targetFormat === 'pdf') {
     return {
       pdfOperation: 'compress',

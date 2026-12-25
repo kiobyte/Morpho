@@ -1,18 +1,23 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowClockwise, ArrowsHorizontal, DownloadSimple, FolderOpen, Package, SquaresFour, Stop, Warning } from '@phosphor-icons/react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { ArrowClockwise, ArrowUUpLeft, DownloadSimple, FolderOpen, Package, Plus, Repeat, SquaresFour, Stop, Warning } from '@phosphor-icons/react';
 import type { FormatDefinition, UploadedFileItem } from '../../shared/types';
 import type { Converter, HistoryRecord } from '../hooks/useConverter';
 import type { PresetStore } from '../hooks/usePresets';
-import { FormIcon, MorphIcon } from '../form/FormIcon';
+import { useEstimates } from '../hooks/useEstimates';
+import type { Near } from '../form/field';
+import { FormIcon } from '../form/FormIcon';
 import { StageSlot } from '../form/StageCanvas';
 import { categoryOf, labelOf } from '../form/formats';
-import { stage } from '../form/stage';
+import { soundOf, wordsOf } from '../form/looks';
+import { calm, stage } from '../form/stage';
 import { groupTargets, type TargetGroup } from '../form/targets';
 import { said, tr } from '../i18n/lang';
 import { useAccent } from '../ui/accent';
+import { IconButton } from '../ui/controls';
 import { InstallTool, TOOL_NAMES } from '../ui/InstallTool';
 import { Popover } from '../ui/layers';
-import { Digits, Island, Swap } from '../ui/motion';
+import { Digits, Swap } from '../ui/motion';
+import { useWindowSize } from '../ui/useWindowSize';
 import { describeChange, describeFile, formatBytes, seconds } from '../utils/formatUtils';
 import { FileList, isBusy, isPending, pictureOf } from './FileList';
 import { FormatWheel } from './FormatWheel';
@@ -31,230 +36,469 @@ export interface ConvertProps {
   onMade: (record: HistoryRecord) => void;
 }
 
-export function Convert({ conv, presets, reaching, shortcut, onAdd, onInspect, onMade }: ConvertProps) {
+type Phase = 'choose' | 'working' | 'done';
+
+/** A conversion that takes no time at all is still seen happening. */
+const LEAST = 1100;
+/** Long enough to read that everything is done. */
+const LAST = 380;
+/** Width of what lies on the left when there are several files. */
+const LIST = 264;
+const COLUMN = 324;
+
+const finishedOf = (item: UploadedFileItem) => (item.status === 'done' && !item.paramsDirty ? item.result : undefined);
+
+function usePhase(item: UploadedFileItem, again: boolean): Phase {
+  const busy = isBusy(item);
+  const done = Boolean(finishedOf(item));
+  const [run, setRun] = useState<{ id: string; since: number } | null>(null);
+  useLayoutEffect(() => {
+    if (busy) setRun((now) => (now?.id === item.id ? now : { id: item.id, since: performance.now() }));
+    else if (!done) setRun(null);
+  }, [busy, done, item.id]);
+  useEffect(() => {
+    if (busy || !run) return;
+    const wait = run.id !== item.id || calm() ? 0 : Math.max(LAST, LEAST - (performance.now() - run.since));
+    const timer = setTimeout(() => setRun(null), wait);
+    return () => clearTimeout(timer);
+  }, [busy, run, item.id]);
+  if (busy || (done && run?.id === item.id)) return 'working';
+  return done && !again ? 'done' : 'choose';
+}
+
+/** While several files are converted, the one that is being worked on is shown, until another one is picked by hand. */
+function useFollow(conv: Converter, item: UploadedFileItem, phase: Phase) {
+  const follow = useRef<{ on: boolean; id: string } | null>(null);
+  const { items, setSelectedId } = conv;
+  useEffect(() => {
+    if (items.length < 2 || !items.some(isBusy)) {
+      follow.current = null;
+      return;
+    }
+    follow.current ??= { on: true, id: item.id };
+    if (item.id !== follow.current.id) follow.current.on = false;
+    if (!follow.current.on || item.status === 'converting' || (phase === 'working' && item.status !== 'queued')) return;
+    const next = items.find((i) => i.status === 'converting');
+    if (!next) return;
+    follow.current.id = next.id;
+    setSelectedId(next.id);
+  }, [items, item, phase, setSelectedId]);
+}
+
+const wide = (picture: string | null) => picture && `${picture}?wide=1`;
+
+/** What lies on the wing for a file: its picture, its sound, or how it begins. */
+const lookOf = (item: UploadedFileItem): string =>
+  wide(pictureOf(item.sourceFormat, item.category, item.previewUrl)) ??
+  (item.category === 'audio' ? soundOf(item.sourceFormat, item.previewUrl, item.size) : wordsOf(item.sourceFormat, item.textSnippet));
+
+function lookOfResult(item: UploadedFileItem): string {
+  const result = finishedOf(item);
+  if (result) {
+    const { outputFormat, outputCategory, previewUrl, outputSize, textPreview } = result;
+    return (
+      wide(pictureOf(outputFormat, outputCategory, previewUrl)) ??
+      (outputCategory === 'audio' ? soundOf(outputFormat, previewUrl, outputSize) : wordsOf(outputFormat, textPreview))
+    );
+  }
+  // Until it is there: a picture stays what it was, anything else shows what it is going to be
+  const from = pictureOf(item.sourceFormat, item.category, item.previewUrl);
+  return from && ['image', 'video'].includes(categoryOf(item.targetFormat)) ? wide(from)! : wordsOf(item.targetFormat);
+}
+
+export function Convert(props: ConvertProps) {
+  const { conv, reaching, onAdd, onMade, onInspect } = props;
   const item = conv.selectedItem!;
-  const { capabilities } = conv;
+  const { capabilities, items } = conv;
   const targets = useMemo(() => capabilities!.conversionMap[item.sourceFormat] ?? [], [capabilities, item.sourceFormat]);
   const groups = useMemo(() => groupTargets(item.sourceFormat, item.category, targets), [item.sourceFormat, item.category, targets]);
-  const similar = conv.items.filter((i) => i.category === item.category);
-  const twins = similar.filter((i) => i.targetFormat === item.targetFormat).length;
-  const family = categoryOf(item.targetFormat);
-  useAccent(family);
+  useAccent(categoryOf(item.targetFormat));
+
+  const [again, setAgain] = useState<string | null>(null);
+  const phase = usePhase(item, again === item.id);
+  useFollow(conv, item, phase);
+  useEffect(() => {
+    if (phase === 'working') setAgain(null);
+  }, [phase]);
+
+  const [width] = useWindowSize();
+  const several = items.length > 1;
+  const edge = Math.min(64, Math.max(24, width * 0.044));
+  const near: Near = {
+    ...{
+      choose: { margin: 'side', room: COLUMN + edge + Math.min(92, width * 0.05) } as const,
+      working: { margin: 'none', room: 0 } as const,
+      done: { margin: 'foot', room: 226 } as const,
+    }[phase],
+    left: several ? LIST : 0,
+  };
+  const target = { format: item.targetFormat, category: categoryOf(item.targetFormat) };
+  const result = finishedOf(item);
+  const progress = phase === 'choose' ? 0 : result ? 1 : item.status === 'converting' ? Math.min(0.97, item.progress / 100) : 0;
 
   return (
-    <div className="flex h-full px-3 pb-3">
-      <FileList conv={conv} selected={item} reaching={reaching} onAdd={onAdd} onMade={onMade} />
-      <Center conv={conv} item={item} groups={groups} reaching={reaching} onInspect={onInspect} />
-      <aside className="panel rise from-right relative z-10 flex max-h-full w-[304px] shrink-0 flex-col self-start" aria-label={tr('设置', 'Settings')}>
-        <div className="flex h-[60px] shrink-0 items-center gap-2.5 pl-5 pr-3">
-          <MorphIcon format={item.targetFormat} category={family} size={24} />
-          <h2 className="heading min-w-0 flex-1 truncate">{tr(`${labelOf(item.targetFormat)} 设置`, `${labelOf(item.targetFormat)} settings`)}</h2>
-          <PresetMenu
-            item={item}
-            presets={presets.presets}
-            allowedTargets={targets}
-            categoryOf={categoryOf}
-            similar={similar.length}
-            namingTemplate={conv.namingTemplate}
-            shortcut={shortcut}
-            onApply={(preset, scope) => conv.applyUserPreset(preset, scope, item.id)}
-            onCreate={async (input) => {
-              try {
-                const made = await presets.createPreset(input);
-                if (made) conv.showToast(tr(`预设「${made.name}」已保存`, `Preset "${made.name}" saved`), 'success');
-                return Boolean(made);
-              } catch (err) {
-                conv.showToast(err instanceof Error ? err.message : tr('预设没有保存', 'Could not save the preset'), 'error');
-                return false;
-              }
-            }}
-            onDelete={(id) => void presets.deletePreset(id)}
-          />
+    <section className="near dark relative h-full" style={{ '--edge-x': `${edge}px` } as CSSProperties} aria-label={item.originalName}>
+      <StageSlot
+        id={item.id}
+        near={near}
+        from={{ format: item.sourceFormat, category: item.category }}
+        to={target}
+        progress={progress}
+        working={phase === 'working'}
+        pictureFrom={lookOf(item)}
+        pictureTo={lookOfResult(item)}
+        reaching={reaching}
+        className="absolute inset-0 -top-[60px]"
+      />
+      {several && (
+        <div className="pointer-events-none absolute bottom-5 left-5 top-2 flex items-start [&>*]:pointer-events-auto" style={{ maxHeight: phase === 'choose' ? undefined : 'calc(100% - 240px)' }}>
+          <FileList conv={conv} selected={item} reaching={reaching} onAdd={onAdd} onMade={onMade} />
         </div>
-        <fieldset disabled={isBusy(item)} className="edge-fade min-h-0 flex-1 overflow-y-auto px-5 pb-6 pt-1 transition-opacity disabled:opacity-60">
-          <div key={`${item.id} ${item.targetFormat}`} className="bloom">
-            <OptionsPanel item={item} capabilities={capabilities!} onChange={(patch) => conv.updateItemOptions(item.id, patch)} />
-            {twins > 1 && (
-              <button type="button" className="btn btn-plain mt-6 w-full" onClick={() => conv.copyOptionsToSimilar(item.id)}>
-                {tr(`这些设置用于全部 ${twins} 个`, `Use these settings for all ${twins}`)}
-              </button>
-            )}
-          </div>
-        </fieldset>
-        <SavingRows conv={conv} sample={item} />
-      </aside>
-    </div>
+      )}
+      <Swap id={phase === 'choose' ? `choose ${item.id}` : phase} block className="pointer-events-none !absolute inset-0" inner="absolute inset-0 [&>*]:pointer-events-auto">
+        {phase === 'choose' ? (
+          <Choose {...props} item={item} targets={targets} groups={groups} done={Boolean(result)} onBack={() => setAgain(null)} />
+        ) : phase === 'working' ? (
+          <Working conv={conv} item={item} />
+        ) : (
+          <Done conv={conv} item={item} result={result!} onInspect={onInspect} onAgain={() => setAgain(item.id)} />
+        )}
+      </Swap>
+      {reaching && !several && (
+        <p className="glass pointer-events-none absolute left-1/2 top-4 -translate-x-1/2 rounded-full bg-sheet px-5 py-2.5 font-semibold">{tr('松手就加进来', 'Let go to add them')}</p>
+      )}
+    </section>
   );
 }
 
-function Center({
+const roughly = (bytes: number) => formatBytes(Number(bytes.toPrecision(2)));
+
+function Choose({
   conv,
+  presets,
+  shortcut,
+  onAdd,
   item,
+  targets,
   groups,
-  reaching,
-  onInspect,
-}: {
-  conv: Converter;
-  item: UploadedFileItem;
-  groups: TargetGroup[];
-  reaching: boolean;
-  onInspect: (item: UploadedFileItem) => void;
-}) {
+  done,
+  onBack,
+}: ConvertProps & { item: UploadedFileItem; targets: string[]; groups: TargetGroup[]; done: boolean; onBack: () => void }) {
+  const column = useRef<HTMLElement>(null);
   const formats = useMemo(() => groups.flatMap((g) => g.formats), [groups]);
   const target = formats.find((f) => f.id === item.targetFormat);
-  const busy = isBusy(item);
-  const done = item.status === 'done' && !item.paramsDirty && item.result;
+  const similar = conv.items.filter((i) => i.category === item.category);
+  const twins = similar.filter((i) => i.targetFormat === item.targetFormat).length;
   const facts = [labelOf(item.sourceFormat), formatBytes(item.size), ...describeFile(item.metadata)];
   const mismatch = item.detection?.extensionMismatch;
+  const estimates = useEstimates(item, formats);
+  const notes = useMemo(() => Object.fromEntries(Object.entries(estimates).map(([format, size]) => [format, tr(`约 ${roughly(size)}`, `about ${roughly(size)}`)])), [estimates]);
 
   return (
-    <section className="relative flex min-w-0 flex-1 flex-col" aria-label={item.originalName}>
-      <Swap id={item.id} block className="z-10 px-6 pt-1 text-center">
-        <h1 className="copyable truncate text-[17px] font-bold" title={item.nativePath ?? item.originalName}>
-          {item.originalName}
-        </h1>
-        <p className="flex flex-wrap justify-center gap-x-3 text-soft" title={item.detection && tr(item.detection.detailZh, item.detection.detailEn)}>
-          {facts.map((fact) => (
-            <span key={fact}>{fact}</span>
-          ))}
-        </p>
-        {mismatch && (
-          <p className="text-warn">
-            {tr(
-              `后缀写的是 .${item.detection!.originalExtension}，里面其实是 ${labelOf(item.sourceFormat)}`,
-              `Named .${item.detection!.originalExtension}, but it is really ${labelOf(item.sourceFormat)}`
-            )}
+    <aside ref={column} className="absolute bottom-[clamp(18px,5vh,46px)] right-[var(--edge-x)] top-3 flex w-[324px] flex-col" aria-label={tr('设置', 'Settings')}>
+      <header className="flex shrink-0 items-start gap-1.5">
+        <div className="min-w-0 flex-1">
+          <h1 className="copyable truncate text-[17px] font-bold" title={item.nativePath ?? item.originalName}>
+            {item.originalName}
+          </h1>
+          <p className="truncate text-[13px] text-soft" title={item.detection && tr(item.detection.detailZh, item.detection.detailEn)}>
+            {facts.join(tr('，', ', '))}
           </p>
+          {mismatch && (
+            <p className="text-[13px] text-warn">
+              {tr(
+                `后缀写的是 .${item.detection!.originalExtension}，里面其实是 ${labelOf(item.sourceFormat)}`,
+                `Named .${item.detection!.originalExtension}, but it is really ${labelOf(item.sourceFormat)}`
+              )}
+            </p>
+          )}
+          {item.chainFrom && <p className="truncate text-[13px] text-soft">{tr(`由 ${item.chainFrom.parentName} 转换而来`, `Made from ${item.chainFrom.parentName}`)}</p>}
+        </div>
+        {done && (
+          <IconButton label={tr('回到结果', 'Back to the result')} onClick={onBack}>
+            <ArrowUUpLeft size={17} />
+          </IconButton>
         )}
-        {item.chainFrom && <p className="truncate text-soft">{tr(`由 ${item.chainFrom.parentName} 转换而来`, `Made from ${item.chainFrom.parentName}`)}</p>}
-      </Swap>
-      <StageSlot
-        id={item.id}
-        from={{ format: item.sourceFormat, category: item.category }}
-        to={target ? { format: target.id, category: target.category } : null}
-        progress={done ? 1 : item.status === 'converting' ? item.progress / 100 : 0}
-        working={item.status === 'converting'}
-        pictureFrom={pictureOf(item.sourceFormat, item.category, item.previewUrl)}
-        pictureTo={done ? pictureOf(done.outputFormat, done.outputCategory, done.previewUrl) : null}
-        reaching={reaching}
-        className="-my-3 min-h-0 flex-1 cursor-grab active:cursor-grabbing"
-      />
-      <div className="rise relative z-10 px-2" style={{ '--d': 2 } as React.CSSProperties}>
+        {conv.items.length === 1 && (
+          <IconButton label={tr('再加几个文件', 'Add more files')} onClick={onAdd}>
+            <Plus size={17} weight="bold" />
+          </IconButton>
+        )}
+        <PresetMenu
+          item={item}
+          presets={presets.presets}
+          allowedTargets={targets}
+          categoryOf={categoryOf}
+          similar={similar.length}
+          namingTemplate={conv.namingTemplate}
+          shortcut={shortcut}
+          onApply={(preset, scope) => conv.applyUserPreset(preset, scope, item.id)}
+          onCreate={async (input) => {
+            try {
+              const made = await presets.createPreset(input);
+              if (made) conv.showToast(tr(`预设「${made.name}」已保存`, `Preset "${made.name}" saved`), 'success');
+              return Boolean(made);
+            } catch (err) {
+              conv.showToast(err instanceof Error ? err.message : tr('预设没有保存', 'Could not save the preset'), 'error');
+              return false;
+            }
+          }}
+          onDelete={(id) => void presets.deletePreset(id)}
+        />
+      </header>
+
+      <div className="h-[clamp(200px,calc(56vh-140px),330px)] shrink-0">
         <FormatWheel
           formats={formats}
           value={item.targetFormat}
-          disabled={busy}
-          onChange={(id) => conv.setTargetFormatForItem(item.id, id)}
+          notes={notes}
+          onChange={(id) => {
+            conv.setTargetFormatForItem(item.id, id);
+            const box = column.current?.getBoundingClientRect();
+            if (box) stage.ring(box.left - 40, box.top + 190, 0.3);
+          }}
           onTurn={(position) => {
             const at = Math.floor(position);
             const [a, b] = [formats[at], formats[Math.min(formats.length - 1, at + 1)]];
             if (a && b) stage.between({ format: a.id, category: a.category }, { format: b.id, category: b.category }, position - at);
           }}
-        />
+        >
+          <div className="flex items-baseline justify-between gap-4 pt-1">
+            <Outlook item={item} target={target} size={estimates[item.targetFormat]} />
+            <AllFormats conv={conv} item={item} groups={groups} />
+          </div>
+        </FormatWheel>
       </div>
-      <div className="@container relative z-10 h-[104px] shrink-0 px-4 pt-2" aria-live="polite">
-        <Status conv={conv} item={item} target={target} groups={groups} onInspect={onInspect} />
+
+      {item.status === 'error' && (
+        <div className="shrink-0 pb-4 pt-2 text-[13px]" role="alert">
+          {item.needs ? (
+            <>
+              <p className="pb-2">
+                {tr(`转这个要用 ${TOOL_NAMES[item.needs]}，这台电脑上还没有。装好后会接着转。`, `This needs ${TOOL_NAMES[item.needs]}, which is not on this computer yet. The conversion goes on once it is installed.`)}
+              </p>
+              <InstallTool key={item.needs} tool={item.needs} onDone={conv.refreshCapabilities} />
+            </>
+          ) : (
+            <p className="copyable line-clamp-4 text-bad" title={item.error && said(item.error)}>
+              {item.error && said(item.error)}
+            </p>
+          )}
+        </div>
+      )}
+
+      <div className="edge-fade -mx-3 min-h-0 flex-1 overflow-y-auto px-3 [scrollbar-width:none]">
+        <div key={`${item.id} ${item.targetFormat}`} className="bloom">
+          <OptionsPanel item={item} capabilities={conv.capabilities!} onChange={(patch) => conv.updateItemOptions(item.id, patch)} />
+        </div>
+        <SavingRows plain conv={conv} sample={item} />
+        {twins > 1 && (
+          <button type="button" className="btn btn-plain my-2 w-full" onClick={() => conv.copyOptionsToSimilar(item.id)}>
+            {tr(`这些设置用于全部 ${twins} 个`, `Use these settings for all ${twins}`)}
+          </button>
+        )}
       </div>
-      <Dock conv={conv} item={item} />
-    </section>
+
+      <Go conv={conv} item={item} />
+    </aside>
   );
 }
 
-/** Below the wheel: what the format is good for, then what happens, then what came of it. */
-function Status({
-  conv,
-  item,
-  target,
-  groups,
-  onInspect,
-}: {
-  conv: Converter;
-  item: UploadedFileItem;
-  target?: FormatDefinition;
-  groups: TargetGroup[];
-  onInspect: (item: UploadedFileItem) => void;
-}) {
-  const result = item.status === 'done' && !item.paramsDirty ? item.result : undefined;
-  const state = isBusy(item) ? 'busy' : result ? `done ${result.jobId}` : item.status === 'error' ? 'error' : 'idle';
+/** Below the chosen name: about how large the result will be, or what the format is good for. */
+function Outlook({ item, target, size }: { item: UploadedFileItem; target?: FormatDefinition; size?: number }) {
+  const change = size ? describeChange(item.size, size) : null;
   return (
-    <Swap id={`${item.id} ${state}`} block inner="flex w-full flex-col items-center gap-2.5 text-center">
-      {isBusy(item) ? (
-        <p className="max-w-full truncate pt-1 text-[15px] text-soft">{item.status === 'queued' ? tr('前面的完成后就开始', 'Starts when the ones before are done') : item.stageMessage}</p>
-      ) : result ? (
-        <Outcome conv={conv} item={item} result={result} onInspect={onInspect} />
-      ) : item.status === 'error' && item.needs ? (
-        <>
-          <p className="max-w-[56ch]">
-            {tr(`转这个要用 ${TOOL_NAMES[item.needs]}，这台电脑上还没有。装好后会接着转。`, `This needs ${TOOL_NAMES[item.needs]}, which is not on this computer yet. The conversion goes on once it is installed.`)}
-          </p>
-          <div className="flex flex-wrap items-start justify-center gap-1.5">
-            <div>
-              <InstallTool key={item.needs} tool={item.needs} onDone={conv.refreshCapabilities} />
-            </div>
-            <AllFormats conv={conv} item={item} groups={groups} />
-          </div>
-        </>
+    <Swap id={size ? 'size' : (target?.id ?? '')} block className="min-w-0 flex-1 text-[13px] leading-snug">
+      {size && change ? (
+        <span className={`text-[14px] font-semibold ${change.smaller ? 'text-good' : 'text-soft'}`}>{tr(`约 ${roughly(size)}，${change.text}`, `About ${roughly(size)}, ${change.text}`)}</span>
       ) : (
-        <>
-          {item.status === 'error' ? (
-            <p className="copyable line-clamp-2 max-w-[56ch] text-bad" title={item.error && said(item.error)}>
-              {item.error && said(item.error)}
-            </p>
-          ) : (
-            <p className="line-clamp-2 max-w-[44ch] text-soft">{target && tr(target.descriptionZh, target.descriptionEn)}</p>
-          )}
-          <AllFormats conv={conv} item={item} groups={groups} />
-        </>
+        <span className="line-clamp-2 text-soft">{target && tr(target.descriptionZh, target.descriptionEn)}</span>
       )}
     </Swap>
   );
 }
 
-function Outcome({ conv, item, result, onInspect }: { conv: Converter; item: UploadedFileItem; result: NonNullable<UploadedFileItem['result']>; onInspect: (item: UploadedFileItem) => void }) {
-  const change = describeChange(result.sourceSize, result.outputSize);
-  const warnings = (result.warnings ?? []).map(said);
-  // With a single file, the dock below already offers this
-  const several = conv.items.length > 1;
-  return (
-    <>
-      <p className="flex max-w-full flex-wrap items-baseline justify-center gap-x-3">
-        <span className={`text-[24px] font-extrabold leading-tight tracking-[-0.01em] ${change.smaller ? 'text-good' : ''}`}>{change.text || tr('完成', 'Done')}</span>
-        <span className="text-soft">
-          {tr(
-            `${formatBytes(result.sourceSize)} 变成 ${formatBytes(result.outputSize)}，用时 ${seconds(result.durationMs)}`,
-            `${formatBytes(result.sourceSize)} to ${formatBytes(result.outputSize)} in ${seconds(result.durationMs)}`
-          )}
-        </span>
-        {warnings.length > 0 && (
-          <span className="line-clamp-1 max-w-full basis-full text-[13px] text-warn" title={warnings.join('\n')}>
-            <Warning size={14} weight="fill" className="mr-1 inline align-[-2px]" />
-            {warnings.join(' ')}
-          </span>
-        )}
-      </p>
-      <div className="flex max-w-full justify-center gap-1.5">
-        <button type="button" className="btn btn-raised" onClick={() => onInspect(item)}>
-          <ArrowsHorizontal size={16} />
-          {tr('对比', 'Compare')}
-        </button>
-        {several &&
-          (window.morphoDesktop && result.savedPath ? (
-            <button type="button" className="btn btn-raised min-w-0 shrink" title={result.savedPath} onClick={() => void conv.revealOutput(result)}>
-              <FolderOpen size={16} className="shrink-0" />
-              <span className="truncate">{tr(`在 ${parentFolder(result.savedPath)} 中查看`, `Show in ${parentFolder(result.savedPath)}`)}</span>
-            </button>
-          ) : (
-            <button type="button" className="btn btn-raised" onClick={() => void conv.saveOrDownloadResult(result)}>
-              <DownloadSimple size={16} />
-              {tr('下载', 'Download')}
-            </button>
-          ))}
-        <button type="button" className="btn btn-raised" aria-label={tr('接着转换', 'Convert it again')} title={tr('接着转换', 'Convert it again')} onClick={() => void conv.chainOutputToInput(result.jobId)}>
-          <ArrowClockwise size={16} />
-          <span className="hidden @min-[370px]:inline">{tr('接着转换', 'Convert it again')}</span>
+/** The one button that starts everything. */
+function Go({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
+  const pending = conv.items.filter(isPending);
+  const busy = conv.items.filter(isBusy);
+  const big = 'h-[54px] rounded-full';
+  if (busy.length > 0) {
+    return (
+      <div className={`glass mt-4 flex shrink-0 items-center gap-3 bg-sheet pl-6 pr-2 ${big}`}>
+        <span className="min-w-0 flex-1 truncate">{tr(`正在转另外 ${busy.length} 个`, `Converting ${busy.length} others`)}</span>
+        <button type="button" className="btn btn-raised h-10 rounded-full px-4" onClick={() => busy.forEach((i) => void conv.cancelItem(i.id))}>
+          <Stop size={14} weight="fill" />
+          {tr('停止', 'Stop')}
         </button>
       </div>
-    </>
+    );
+  }
+  const all = pending.length > 1 || (pending.length === 1 && !isPending(item));
+  const one = (
+    <span className="flex items-baseline gap-1.5">
+      {tr('变成', 'Turn into')}
+      <Swap id={item.targetFormat}>{labelOf(item.targetFormat)}</Swap>
+    </span>
+  );
+  return (
+    <div className="mt-4 flex shrink-0 gap-2">
+      {all && (
+        <button type="button" className={`btn btn-raised px-5 ${big}`} onClick={() => void conv.convertSingleItem(item)}>
+          {tr('只转这个', 'Only this one')}
+        </button>
+      )}
+      <button type="button" className={`btn btn-main min-w-0 flex-1 text-[16px] ${big}`} title="Ctrl+Enter" onClick={() => void (all ? conv.convertAllPending() : conv.convertSingleItem(item))}>
+        {all ? tr(`转换 ${pending.length} 个文件`, `Convert ${pending.length} files`) : one}
+      </button>
+    </div>
+  );
+}
+
+function Working({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
+  const busy = conv.items.filter(isBusy);
+  const share = finishedOf(item) ? 100 : item.status === 'converting' ? Math.round(item.progress) : 0;
+  const several = conv.items.length > 1;
+  const from = labelOf(item.sourceFormat);
+  const to = labelOf(item.targetFormat);
+  const pill = 'name glass absolute top-5 rounded-full bg-sheet px-[18px] py-2 text-[14px] font-extrabold leading-tight [font-stretch:125%]';
+  return (
+    <div>
+      <span className={pill} style={{ left: several ? LIST + 40 : 40 }}>
+        {to}
+      </span>
+      <span className={`${pill} right-10`}>{from}</span>
+      <div className="absolute inset-x-[var(--edge-x)] bottom-9 flex items-end justify-between gap-8" aria-live="polite">
+        <div className="min-w-0">
+          <div
+            role="progressbar"
+            aria-label={item.originalName}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={share}
+            className="name flex text-[clamp(72px,8vw,116px)] font-extrabold leading-none tracking-[-0.01em] [font-stretch:140%]"
+          >
+            <Digits value={String(share)} />
+            <span className="leading-[1.1]">%</span>
+          </div>
+          <p className="mt-3 truncate text-[15px]">{tr(`${item.originalName} 正在变成 ${to}`, `Turning ${item.originalName} into ${to}`)}</p>
+          <p className="mt-0.5 min-h-[21px] truncate text-soft">
+            {[
+              item.status === 'queued' ? tr('前面的完成后就开始', 'Starts when the ones before are done') : item.status === 'converting' && item.stageMessage,
+              busy.length > 1 && tr(`还剩 ${busy.length} 个`, `${busy.length} to go`),
+            ]
+              .filter(Boolean)
+              .join(tr('，', ', '))}
+          </p>
+        </div>
+        <button type="button" className="btn btn-raised mb-1 h-12 shrink-0 rounded-full px-7" disabled={busy.length === 0} onClick={() => busy.forEach((i) => void conv.cancelItem(i.id))}>
+          <Stop size={14} weight="fill" />
+          {tr('停止', 'Stop')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function Done({
+  conv,
+  item,
+  result,
+  onInspect,
+  onAgain,
+}: {
+  conv: Converter;
+  item: UploadedFileItem;
+  result: NonNullable<UploadedFileItem['result']>;
+  onInspect: (item: UploadedFileItem) => void;
+  onAgain: () => void;
+}) {
+  const change = describeChange(result.sourceSize, result.outputSize);
+  const warnings = (result.warnings ?? []).map(said);
+  const finished = conv.items.filter(finishedOf);
+  const pending = conv.items.filter(isPending);
+  const saved = window.morphoDesktop && result.savedPath;
+  const name = result.savedPath?.split(/[\\/]/).pop() ?? result.outputName;
+  const original = item.category === 'image' ? tr('原图', 'the original') : tr('原文件', 'the original');
+  const beside = saved && item.nativePath && folderOf(item.nativePath) === folderOf(result.savedPath!);
+  const allDone = finished.length > 1 && finished.length === conv.items.length;
+  return (
+    <div className="absolute inset-x-[var(--edge-x)] bottom-6">
+      <div className="flex items-start justify-between gap-8">
+        <div className="min-w-0 max-w-[36%] flex-1">
+          <h1 className="text-[clamp(28px,2.7vw,38px)] font-bold leading-[1.25] tracking-[-0.01em]">{allDone ? tr(`${finished.length} 个都转好了`, `All ${finished.length} are done`) : tr('转好了', 'Done')}</h1>
+          <p className="mt-1.5 truncate text-soft" title={result.savedPath ?? name}>
+            {beside
+              ? tr(`${name} 就在${original}旁边`, `${name} is next to ${original}`)
+              : saved
+                ? tr(`${name} 在 ${parentFolder(result.savedPath!)} 里`, `${name} is in ${parentFolder(result.savedPath!)}`)
+                : name}
+          </p>
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="name truncate text-[clamp(34px,3.6vw,52px)] font-extrabold leading-[1.1] [font-stretch:140%]">{formatBytes(result.outputSize)}</p>
+          <p className={`mt-1 truncate font-semibold ${change.smaller ? 'text-good' : 'text-soft'}`}>
+            {tr(`原来 ${formatBytes(result.sourceSize)}，${change.text}`, `Was ${formatBytes(result.sourceSize)}, ${change.text}`)}
+            <span className="font-normal text-soft">{tr(`，用时 ${seconds(result.durationMs)}`, `, in ${seconds(result.durationMs)}`)}</span>
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-3 pt-1.5">
+          <button type="button" className="btn btn-raised h-12 rounded-full px-[30px]" onClick={() => onInspect(item)}>
+            {item.category === 'image' ? tr('对比原图', 'Compare') : tr('对比', 'Compare')}
+          </button>
+          {pending.length > 0 ? (
+            <button type="button" className="btn btn-white h-12 rounded-full px-9 text-[15px]" onClick={() => void conv.convertAllPending()}>
+              {tr(`转换剩下 ${pending.length} 个`, `Convert the other ${pending.length}`)}
+            </button>
+          ) : (
+            <button type="button" className="btn btn-white h-12 rounded-full px-9 text-[15px]" onClick={conv.clearQueue}>
+              {allDone ? tr('再转一批', 'Convert more') : tr('再转一个', 'Convert another')}
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="mt-4 flex items-center justify-between gap-6">
+        <div className="-ml-3 flex">
+          {saved ? (
+            <Also icon={<FolderOpen size={17} />} onClick={() => void conv.revealOutput(result)}>
+              {tr('打开所在文件夹', 'Show in folder')}
+            </Also>
+          ) : (
+            <Also icon={<DownloadSimple size={17} />} onClick={() => void conv.saveOrDownloadResult(result)}>
+              {tr('下载', 'Download')}
+            </Also>
+          )}
+          <Also icon={<Repeat size={17} />} onClick={onAgain}>
+            {tr('换个格式再转', 'Another format')}
+          </Also>
+          <Also icon={<ArrowClockwise size={17} />} onClick={() => void conv.chainOutputToInput(result.jobId)}>
+            {tr('拿结果接着转', 'Convert the result')}
+          </Also>
+          {finished.length > 1 && (
+            <Also icon={<Package size={17} />} onClick={() => void conv.downloadBatchZip()}>
+              {tr('打包成 ZIP', 'Pack into a ZIP')}
+            </Also>
+          )}
+        </div>
+        {warnings.length > 0 && (
+          <p className="line-clamp-2 min-w-0 text-right text-[13px] text-warn" title={warnings.join('\n')}>
+            <Warning size={14} weight="fill" className="mr-1 inline align-[-2px]" />
+            {warnings.join(' ')}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, '');
+
+function Also({ icon, onClick, children }: { icon: ReactNode; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" className="btn h-10 rounded-full px-3 font-medium text-soft hover:text-ink" onClick={onClick}>
+      {icon}
+      {children}
+    </button>
   );
 }
 
@@ -268,11 +512,11 @@ function AllFormats({ conv, item, groups }: { conv: Converter; item: UploadedFil
   const pdfTools = item.sourceFormat === 'pdf' && groups.some((g) => g.formats.some((f) => f.id === 'pdf'));
   return (
     <>
-      <button ref={button} type="button" aria-expanded={open} className="btn btn-raised" onClick={() => setOpen(!open)}>
-        <SquaresFour size={16} />
+      <button ref={button} type="button" aria-expanded={open} className="-my-1 -mr-2 flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-soft transition-colors hover:text-ink" onClick={() => setOpen(!open)}>
+        <SquaresFour size={15} />
         {tr(`全部 ${groups.reduce((n, g) => n + g.formats.length, 0)} 种`, `All ${groups.reduce((n, g) => n + g.formats.length, 0)} formats`)}
       </button>
-      <Popover anchor={button} open={open} side="above" align="center" width={480} label={tr('选择格式', 'Choose a format')} onClose={() => setOpen(false)}>
+      <Popover anchor={button} open={open} side="below" align="end" width={480} label={tr('选择格式', 'Choose a format')} onClose={() => setOpen(false)}>
         <div className="space-y-3 p-2">
           {pdfTools && (
             <div className="flex gap-2">
@@ -316,104 +560,5 @@ function AllFormats({ conv, item, groups }: { conv: Converter; item: UploadedFil
         </div>
       </Popover>
     </>
-  );
-}
-
-/** One thing at the foot of the page that is a button, then the progress, then what can be done with the results. */
-function Dock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
-  const pending = conv.items.filter(isPending);
-  const busy = conv.items.filter(isBusy);
-  const finished = conv.items.filter((i) => i.status === 'done' && !i.paramsDirty);
-
-  // Everything that has been under way since the last time nothing was
-  const run = useRef(new Set<string>());
-  useEffect(() => {
-    if (busy.length === 0) run.current.clear();
-  }, [busy.length]);
-  busy.forEach((i) => run.current.add(i.id));
-  const taken = conv.items.filter((i) => run.current.has(i.id));
-  const share = taken.length ? taken.reduce((sum, i) => sum + (isBusy(i) ? (i.status === 'converting' ? i.progress : 0) : 100), 0) / taken.length : 0;
-
-  const state = busy.length > 0 ? 'busy' : pending.length > 0 || finished.length === 0 ? 'ready' : 'done';
-  const round = 'h-[52px] rounded-full';
-  return (
-    <div className="rise from-below relative z-20 flex h-[68px] shrink-0 items-center justify-center" style={{ '--d': 4 } as React.CSSProperties}>
-      <Island id={state} className="-m-6 p-6">
-        {state === 'busy' ? (
-          <div className={`panel relative w-[320px] overflow-hidden ${round}`} role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share)}>
-            <Progress share={share} left={busy.length} />
-            <div aria-hidden="true" className="absolute inset-0 bg-hue text-on-hue transition-[clip-path] duration-500 ease-linear" style={{ clipPath: `inset(0 ${100 - share}% 0 0)` }}>
-              <span className="shimmer absolute inset-0" />
-              <Progress share={share} left={busy.length} />
-            </div>
-            <button
-              type="button"
-              className="btn absolute right-1.5 top-1.5 h-10 rounded-full bg-sheet px-4 text-ink shadow-[var(--raise)]"
-              onClick={() => busy.forEach((i) => void conv.cancelItem(i.id))}
-            >
-              <Stop size={14} weight="fill" />
-              {tr('停止', 'Stop')}
-            </button>
-          </div>
-        ) : state === 'done' ? (
-          <div className="flex items-center gap-2">
-            {finished.length > 1 && (
-              <button type="button" className={`btn btn-raised ${round} px-5`} onClick={() => void conv.downloadBatchZip()}>
-                <Package size={18} />
-                {tr('打包成 ZIP', 'Pack into a ZIP')}
-              </button>
-            )}
-            {window.morphoDesktop && conv.outputMode !== 'source' ? (
-              <button type="button" className={`btn btn-main ${round} px-7 text-[15px]`} onClick={() => void conv.openOutputDirectory()}>
-                <FolderOpen size={18} />
-                {tr(`打开 ${folderName(conv.outputMode === 'custom' ? conv.customOutputDir : conv.defaultOutputDir)}`, 'Open the folder')}
-              </button>
-            ) : (
-              <button type="button" className={`btn btn-main ${round} px-7 text-[15px]`} onClick={() => finished[0].result && void conv.revealOutput((item.result ?? finished[0].result)!)}>
-                {window.morphoDesktop ? <FolderOpen size={18} /> : <DownloadSimple size={18} />}
-                {window.morphoDesktop ? tr('打开所在文件夹', 'Show in folder') : tr('下载', 'Download')}
-              </button>
-            )}
-            <button type="button" className={`btn btn-raised ${round} w-[52px] px-0`} aria-label={tr('全部重新转换', 'Convert all again')} title={tr('全部重新转换', 'Convert all again')} onClick={() => void conv.reconvertAll()}>
-              <ArrowClockwise size={18} />
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2">
-            {pending.length > 1 && isPending(item) && (
-              <button type="button" className={`btn btn-raised ${round} px-5`} onClick={() => void conv.convertSingleItem(item)}>
-                {tr('只转这个', 'Only this one')}
-              </button>
-            )}
-            <button type="button" className={`btn btn-main ${round} px-8 text-[16px]`} title="Ctrl+Enter" onClick={() => void conv.convertAllPending()}>
-              {pending.length > 1 ? (
-                tr(`转换 ${pending.length} 个文件`, `Convert ${pending.length} files`)
-              ) : (
-                <span className="flex items-baseline gap-1.5">
-                  {tr('转换成', 'Convert to')}
-                  <Swap id={pending[0]?.targetFormat ?? ''}>{labelOf(pending[0]?.targetFormat ?? '')}</Swap>
-                </span>
-              )}
-            </button>
-          </div>
-        )}
-      </Island>
-    </div>
-  );
-}
-
-function Progress({ share, left }: { share: number; left: number }) {
-  return (
-    <div className="absolute inset-0 flex items-center gap-3 pl-6">
-      <span className="flex items-baseline text-[22px] font-extrabold tracking-[-0.01em]">
-        <Digits value={String(Math.round(share))} />
-        <span className="text-[15px]">%</span>
-      </span>
-      {left > 1 && (
-        <span className="flex items-baseline gap-1 font-medium opacity-80">
-          {tr('还剩', '')} <Digits value={String(left)} /> {tr('个', 'to go')}
-        </span>
-      )}
-    </div>
   );
 }

@@ -5,7 +5,17 @@ import { stage, type Slot, type Subject } from './stage';
 export function StageCanvas() {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => stage.attach(host.current!), []);
-  return <div ref={host} aria-hidden="true" className="pointer-events-none absolute inset-0 z-0" />;
+  return (
+    <div aria-hidden="true" className="stage pointer-events-none absolute inset-0 z-0">
+      <div className="stage-ground" />
+      <div ref={host} className="absolute inset-0" />
+      {/* Close by: only one plane is sharp, and words stay readable */}
+      <div className="stage-soft" />
+      <div className="stage-shade" data-at="top" />
+      <div className="stage-shade" data-at="foot" />
+      <div className="stage-shade" data-at="side" />
+    </div>
+  );
 }
 
 interface StageSlotProps extends Subject {

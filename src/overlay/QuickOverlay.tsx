@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CaretRight, Check, Lightning, SquaresFour, StackSimple, Stop, X } from '@phosphor-icons/react';
 import type { ConversionOptions, ConversionResult, FormatCategory, QuickGroup, QuickInspectFile, QuickOverlayPayload } from '../../shared/types';
@@ -12,6 +12,7 @@ import { useSize } from '../ui/useSize';
 import { shortTag } from '../utils/formatUtils';
 import { soundEngine } from '../utils/soundEngine';
 import { folderName, parentFolder } from '../views/Saving';
+import { ScaleRing } from './ScaleRing';
 import { Wheel, type WheelForm } from './Wheel';
 
 /** What to turn files into: a format as it is, or a preset. */
@@ -300,7 +301,7 @@ export function QuickOverlay() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="relative h-screen w-screen overflow-hidden" onPointerDown={(e) => e.target === e.currentTarget && dismiss()}>
+      <div className="dark relative h-screen w-screen overflow-hidden text-ink" onPointerDown={(e) => e.target === e.currentTarget && dismiss()}>
         <div
           className="pointer-events-none absolute size-0"
           style={payload.status === 'ready' ? { left: place.x, top: place.y } : { left: within(place.x, 140, place.width), top: within(place.y, 140, place.height) }}
@@ -492,30 +493,19 @@ function Disc({ radius, children, ...hover }: { radius: number; children: ReactN
 
 /** The wheel draws together into a ring, which closes around the files as they are converted. */
 function Ring({ radius, run, open, hover, ref }: { radius: number; run: Run; open: boolean; hover: { onPointerMove: (e: React.PointerEvent) => void; onPointerLeave: () => void }; ref?: React.Ref<HTMLDivElement> }) {
-  const [shown, setShown] = useState(false);
-  useLayoutEffect(() => setShown(true), []);
   const none = run.finished && run.results.length === 0;
   const share = run.finished ? 1 : Math.max(0.03, run.progress);
   const [first] = run.jobs;
   const form = run.progress > 0.5 && !none ? (run.into ?? first.action) : { format: first.file.sourceFormat, category: first.file.category };
-  const size = 2 * (radius + 10);
+  const [inner, outer] = [radius - 14, radius + 14];
+  const colour = none ? '--bad' : run.finished ? (run.failed.length > 0 ? '--warn' : '--good') : `--wave-${(run.into ?? first.action).category}`;
+  const size = 2 * outer;
   return (
     <motion.div ref={ref} initial={{ scale: 1.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.12 } }} transition={SETTLE} className="relative grid place-items-center rounded-full" style={{ width: size, height: size }} {...hover}>
-      <svg width={size} height={size} viewBox={`${-size / 2} ${-size / 2} ${size} ${size}`} className="absolute inset-0 -rotate-90 overflow-visible" aria-hidden="true">
-        <circle r={radius} fill={open ? 'none' : 'var(--sheet)'} stroke="var(--sheet)" strokeWidth="18" style={{ filter: 'drop-shadow(0 0 0.8px color-mix(in srgb, var(--ink) 45%, transparent)) drop-shadow(-6px 0 10px rgb(15 18 28 / 0.2))' }} />
-        <circle r={radius} fill="none" stroke="var(--line)" strokeWidth="7" />
-        <circle
-          r={radius}
-          fill="none"
-          stroke={none ? 'var(--bad)' : run.finished ? (run.failed.length > 0 ? 'var(--warn)' : 'var(--good)') : `var(--wave-${(run.into ?? first.action).category})`}
-          strokeWidth="7"
-          strokeLinecap="round"
-          pathLength={1}
-          strokeDasharray={1}
-          strokeDashoffset={1 - (shown ? share : 0)}
-          style={{ transition: 'stroke-dashoffset 260ms var(--ease-out), stroke 200ms' }}
-        />
+      <svg width={size} height={size} viewBox={`${-outer} ${-outer} ${size} ${size}`} className="absolute inset-0 overflow-visible" aria-hidden="true">
+        <circle r={radius} fill={open ? 'none' : '#0f111c'} stroke="#0a0c15" strokeWidth="26" style={{ filter: 'drop-shadow(0 0 1px rgb(255 255 255 / 0.22)) drop-shadow(0 8px 14px rgb(6 8 16 / 0.36))' }} />
       </svg>
+      <ScaleRing inner={inner} outer={outer} start={Math.PI} slice={Math.PI * 2} parts={1} share={share} colour={colour} />
       {!open && <MorphIcon format={form.format} category={form.category} size={radius} className="relative" />}
     </motion.div>
   );

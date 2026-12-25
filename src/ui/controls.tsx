@@ -1,4 +1,6 @@
-import { useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
+import { Children, createContext, isValidElement, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
+import { CaretDown } from '@phosphor-icons/react';
 import { soundEngine } from '../utils/soundEngine';
 
 /** Pressing Enter to pick a word from an input method is not a command to the program. */
@@ -65,11 +67,12 @@ export function SwitchLine({
   disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
+  const rows = useContext(Rows);
   return (
-    <div className="flex items-center gap-4">
+    <div className={`flex items-center gap-4 ${rows ? 'min-h-10 py-1' : ''}`} title={rows && typeof hint === 'string' ? hint : undefined}>
       <div className="min-w-0 flex-1" onClick={() => !disabled && onChange(!checked)}>
-        <p className="font-medium">{label}</p>
-        {hint && <p className="text-[13px] text-soft">{hint}</p>}
+        <p className={rows ? 'text-soft' : 'font-medium'}>{label}</p>
+        {hint && (!rows || checked) && <p className="text-[13px] text-soft">{hint}</p>}
       </div>
       <Switch label={label} checked={checked} disabled={disabled} onChange={onChange} />
     </div>
@@ -215,16 +218,89 @@ export function Tick({ label, checked, onChange }: { label: string; checked: boo
   );
 }
 
+interface RowsState {
+  open: string | null;
+  toggle: (label: string) => void;
+}
+const Rows = createContext<RowsState | null>(null);
+
+/** Every setting in here takes a single line with what is chosen, and opens when it is clicked, one at a time. */
+export function SettingRows({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const state = useMemo(() => ({ open, toggle: (label: string) => setOpen((now) => (now === label ? null : label)) }), [open]);
+  return <Rows.Provider value={state}>{children}</Rows.Provider>;
+}
+
+/** The name of what is chosen in the first group of buttons. */
+function chosenIn(children: ReactNode): string | undefined {
+  for (const child of Children.toArray(children)) {
+    if (!isValidElement<{ children?: ReactNode }>(child)) continue;
+    if (child.type === Choice) {
+      const { options, value } = child.props as unknown as { options: Array<ChoiceOption<unknown>>; value: unknown };
+      return options.find((o) => o.value === value)?.label;
+    }
+    const inside = chosenIn(child.props.children);
+    if (inside) return inside;
+  }
+  return undefined;
+}
+
+interface SettingProps {
+  label: string;
+  /** Something to know about it, at the end of the line. */
+  value?: ReactNode;
+  /** What is chosen, where it cannot be told from the buttons. */
+  now?: ReactNode;
+  hint?: ReactNode;
+  children: ReactNode;
+}
+
 /** A labelled setting: name, optional value at the end of the line, control below. */
-export function Setting({ label, value, hint, children }: { label: string; value?: ReactNode; hint?: ReactNode; children: ReactNode }) {
-  return (
-    <div className="space-y-2">
-      <div className="flex items-baseline justify-between gap-3">
-        <span className="font-medium">{label}</span>
-        {value !== undefined && <span className="text-[13px] text-soft">{value}</span>}
-      </div>
+export function Setting({ label, value, now, hint, children }: SettingProps) {
+  const rows = useContext(Rows);
+  const box = useRef<HTMLDivElement>(null);
+  const inside = (
+    <>
       {children}
       {hint && <p className="text-[13px] leading-snug text-soft">{hint}</p>}
+    </>
+  );
+  if (!rows) {
+    return (
+      <div className="space-y-2">
+        <div className="flex items-baseline justify-between gap-3">
+          <span className="font-medium">{label}</span>
+          {value !== undefined && <span className="text-[13px] text-soft">{value}</span>}
+        </div>
+        {inside}
+      </div>
+    );
+  }
+  const open = rows.open === label;
+  return (
+    <div ref={box} className="scroll-my-8">
+      <button type="button" aria-expanded={open} className="setting-row" onClick={() => rows.toggle(label)}>
+        <span className="shrink-0">{label}</span>
+        <span className="min-w-0 flex-1 truncate text-right font-semibold text-ink">{now ?? chosenIn(children)}</span>
+        <CaretDown size={12} weight="bold" className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
+      </button>
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            className="overflow-hidden"
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={{ type: 'spring', visualDuration: 0.28, bounce: 0 }}
+            onAnimationComplete={() => box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })}
+          >
+            <div className="space-y-2 pb-4 pt-1">
+              {inside}
+              {value !== undefined && <p className="text-[13px] text-soft">{value}</p>}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -287,7 +363,7 @@ export function Ruler({
   };
 
   return (
-    <div className={disabled ? 'opacity-50' : ''}>
+    <div className={`ruler-setting ${disabled ? 'opacity-50' : ''}`}>
       <div className="flex items-baseline justify-between gap-3">
         <label htmlFor={id} className="font-medium">
           {label}

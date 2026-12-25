@@ -30,6 +30,7 @@ import {
 import { sniffFileFormat, UnsupportedFileError } from './registry/fileSniffer.js';
 import { ConversionManager, ConversionValidationError, type ProgressEvent } from './engines/router.js';
 import { PdfPasswordRequiredError } from './engines/pdfiumEngine.js';
+import { estimateImageSizes } from './engines/estimate.js';
 import { drawPdfPage, hasPicture, PictureStore, pdfPageSizes } from './engines/pictures.js';
 import {
   ConversionCancelledError,
@@ -810,6 +811,22 @@ export async function startMorphoServer(options: {
     }
   });
 
+  // How large a picture is likely to become, for the formats next to the chosen one
+  app.post('/api/estimate/:uploadId', async (req, res) => {
+    const upload = manager.uploads.get(req.params.uploadId);
+    const { targets, options } = (req.body ?? {}) as { targets?: unknown; options?: ConversionOptions };
+    if (!upload || !existsSync(upload.filePath) || !Array.isArray(targets)) {
+      res.status(404).json({ error: '文件不存在或已过期' });
+      return;
+    }
+    const wanted = targets.filter((t): t is string => typeof t === 'string').slice(0, 4);
+    try {
+      res.json({ sizes: await estimateImageSizes(upload.filePath, upload.sourceFormat, wanted, options ?? {}, manager.tempRoot) });
+    } catch {
+      res.json({ sizes: {} }); // it is only a hint
+    }
+  });
+
   // 8b. Cancel an active conversion job immediately (kills underlying FFmpeg/Chromium child process)
   app.post('/api/cancel/:jobId', (req, res) => {
     const { jobId } = req.params;
@@ -1072,7 +1089,7 @@ export async function startMorphoServer(options: {
       return;
     }
     try {
-      const picture = await pictures.pictureOf(id, filePath, format, req.query.full === '1');
+      const picture = await pictures.pictureOf(id, filePath, format, req.query.full === '1' ? 'full' : req.query.wide === '1' ? 'wide' : 'small');
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.sendFile(picture, { dotfiles: 'allow' });
     } catch {

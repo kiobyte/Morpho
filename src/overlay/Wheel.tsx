@@ -2,9 +2,10 @@ import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { CaretRight, X } from '@phosphor-icons/react';
 import { motion } from 'motion/react';
 import type { FormatCategory } from '../../shared/types';
-import { FormIcon, MorphIcon } from '../form/FormIcon';
+import { MorphIcon } from '../form/FormIcon';
 import { tr } from '../i18n/lang';
 import { soundEngine } from '../utils/soundEngine';
+import { ScaleRing } from './ScaleRing';
 
 export interface WheelForm {
   format: string;
@@ -82,36 +83,24 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
     const i = Math.floor((((angle % TAU) + TAU) % TAU) / slice);
     return i < n ? i : null;
   };
-  // The lit slice goes round to the next one the short way
-  const turn = useRef(0);
-  const seen = useRef(false);
-  if (aimed !== null) {
-    const step = (((aimed - turn.current) % n) + n) % n;
-    turn.current = !seen.current ? aimed : turn.current + (whole && step > n / 2 ? step - n : whole ? step : aimed - turn.current);
-  }
-  useEffect(() => {
-    seen.current = aimed !== null;
-  }, [aimed]);
   const goal = aimed === null ? null : choices[aimed];
   const shown = goal ?? source;
 
   const half = Math.min(slice / 2, Math.PI * 0.499);
   const gap = 3 / orbit;
-  const pad = sector(hole + 6, outer - 6, gap - half, half - gap, 9);
   const back = whole
     ? `M0 ${-outer} A${outer} ${outer} 0 1 1 0 ${outer} A${outer} ${outer} 0 1 1 0 ${-outer}Z M0 ${-hole} A${hole} ${hole} 0 1 0 0 ${hole} A${hole} ${hole} 0 1 0 0 ${-hole}Z`
     : sector(hole, outer, start - half - gap, start + slice * (n - 1) + half + gap, 16);
   // Below the file, on the inner edge. An open arc has its label in the bar, as there is little room next to the file
   const side = from + sweep / 2;
   const middle = whole ? [0, hole + 2] : [Math.sin(side) * hole * 0.3, -Math.cos(side) * hole * 0.3];
-  const degrees = (a: number) => (a * 180) / Math.PI;
 
   return (
     <div
       ref={box}
       role="menu"
       aria-label={tr('变成', 'Turn into')}
-      className="relative shrink-0 rounded-full"
+      className="dark relative shrink-0 rounded-full text-ink"
       style={{ width: outer * 2, height: outer * 2 }}
       onPointerMove={(e) => {
         aim(at(e));
@@ -146,29 +135,15 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
           <circle r={hole - 1} fill="#000" />
         </mask>
         <g mask={`url(#${outside})`}>
-          <path d={back} fill="var(--sheet)" stroke="var(--sheet)" strokeWidth={whole ? 0 : 32} strokeLinejoin="round" style={{ filter: 'drop-shadow(0 0 0.8px color-mix(in srgb, var(--ink) 45%, transparent)) drop-shadow(0 10px 18px rgb(15 18 28 / 0.26))' }} />
+          <path d={back} fill="#0a0c15" stroke="#0a0c15" strokeWidth={whole ? 0 : 32} strokeLinejoin="round" style={{ filter: 'drop-shadow(0 0 1px rgb(255 255 255 / 0.22)) drop-shadow(0 12px 22px rgb(6 8 16 / 0.42))' }} />
         </g>
-        {source && <circle r={hole + 1} fill="var(--sheet)" />}
-        {choices.map((c, i) => (
-          <path key={c.id} d={pad} fill="var(--well)" stroke="var(--well)" strokeWidth="18" strokeLinejoin="round" transform={`rotate(${degrees(start + i * slice)})`} />
-        ))}
-        <path
-          d={pad}
-          fill="var(--tint)"
-          stroke="var(--tint)"
-          strokeWidth="18"
-          strokeLinejoin="round"
-          style={{
-            transform: `rotate(${degrees(start + turn.current * slice)}deg)`,
-            opacity: goal ? 1 : 0,
-            transition: `${aimed === null || !seen.current ? '' : 'transform 220ms var(--ease-out), '}opacity 110ms`,
-          }}
-        />
+        {source && <circle r={hole + 1} fill="#0f111c" />}
       </svg>
+      <ScaleRing inner={hole} outer={outer} start={start} slice={slice} parts={n} aimed={aimed} colour={`--wave-${goal?.category ?? 'image'}`} />
       {choices.map((c, i) => {
         const angle = start + i * slice;
         // They come out of the file, and lean towards the pointer
-        const reach = orbit + (i === aimed ? 5 : 0);
+        const reach = orbit + (i === aimed ? 8 : 0);
         return (
           <motion.button
             key={c.id}
@@ -178,10 +153,10 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
             aria-label={c.label}
             title={c.hint}
             initial={{ x: Math.sin(angle) * hole * 0.4, y: -Math.cos(angle) * hole * 0.4, opacity: 0, scale: 0.4 }}
-            animate={{ x: Math.sin(angle) * reach, y: -Math.cos(angle) * reach, opacity: 1, scale: i === aimed ? 1.12 : 1 }}
+            animate={{ x: Math.sin(angle) * reach, y: -Math.cos(angle) * reach, opacity: 1, scale: i === aimed ? 1.24 : 1 }}
             transition={{ type: 'spring', visualDuration: 0.3, bounce: 0.22, delay: aimed === null ? i * 0.016 : 0 }}
-            className="absolute flex w-[74px] flex-col items-center"
-            style={{ left: outer - 37, top: outer - 27, height: 54 }}
+            className="absolute flex w-[78px] flex-col items-center justify-center"
+            style={{ left: outer - 39, top: outer - 27, height: 54 }}
             onFocus={() => aim(i)}
             onKeyDown={(e) => {
               if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -189,8 +164,11 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
               onPick(c.id);
             }}
           >
-            <FormIcon format={c.format} category={c.category} size={34} />
-            <span className={`name mt-0.5 max-w-full truncate leading-tight ${c.label.length > 7 ? 'text-[10.5px]' : 'text-[12.5px]'}`}>{c.label}</span>
+            <span
+              className={`name max-w-full truncate font-extrabold leading-tight transition-colors duration-100 [font-stretch:125%] ${c.label.length > 7 ? 'text-[10.5px] [font-stretch:95%]' : 'text-[13.5px]'} ${i === aimed ? 'text-[#070a18]' : 'text-white [text-shadow:0_1px_3px_rgb(4_5_12/0.9)]'}`}
+            >
+              {c.label}
+            </span>
           </motion.button>
         );
       })}
@@ -199,7 +177,7 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
           initial={{ opacity: 0, scale: 0.8 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ type: 'spring', visualDuration: 0.26, bounce: 0.2, delay: 0.08 }}
-          className={`pointer-events-none absolute flex h-[30px] w-max items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold shadow-[var(--raise)] ${leaving ? 'bg-ink text-sheet' : 'bg-sheet text-ink'}`}
+          className={`pointer-events-none absolute flex h-[30px] w-max items-center gap-1.5 rounded-full px-3 text-[13px] font-semibold shadow-[0_4px_16px_rgb(4_5_12/0.45)] ${leaving ? 'bg-[#0b0d17] text-white' : 'bg-white text-[#0b0d17]'}`}
           style={{ left: outer + middle[0], top: outer + middle[1], translate: '-50% -50%', maxWidth: hole * 1.5 }}
         >
           {leaving ? (
@@ -212,11 +190,11 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
               <span className="truncate">{label}</span>
               {goal ? (
                 <>
-                  <CaretRight size={11} weight="bold" className="shrink-0 text-soft" />
+                  <CaretRight size={11} weight="bold" className="shrink-0 opacity-50" />
                   <span className="shrink-0">{goal.label}</span>
                 </>
               ) : (
-                <span className="-ml-1 shrink-0 font-normal text-soft">{tr('变成…', 'into…')}</span>
+                <span className="-ml-1 shrink-0 font-normal opacity-60">{tr('变成…', 'into…')}</span>
               )}
             </>
           )}
@@ -233,7 +211,7 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
               {source.hint}
             </span>
           )}
-          <span className="absolute grid place-items-center rounded-full bg-well text-ink" style={{ width: hole * 2 - 14, height: hole * 2 - 14, opacity: leaving ? 1 : 0, scale: leaving ? 1 : 0.86, transition: 'opacity 140ms, scale 220ms var(--ease-out)' }}>
+          <span className="absolute grid place-items-center rounded-full bg-[#1b1e2d] text-ink" style={{ width: hole * 2 - 14, height: hole * 2 - 14, opacity: leaving ? 1 : 0, scale: leaving ? 1 : 0.86, transition: 'opacity 140ms, scale 220ms var(--ease-out)' }}>
             <span className="flex flex-col items-center gap-1 text-[14px] font-semibold">
               <X size={hole * 0.42} weight="bold" />
               {tr('关闭', 'Close')}

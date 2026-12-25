@@ -1,6 +1,7 @@
 import { SCALES } from './layouts';
 import { SPECTRUM } from './structure';
 import { STRIDE } from './swarm';
+import { EYE, matrixOf, type View } from './view';
 
 /** Contents that can be on the scales at the same time: two of what is shown, and two of what was shown before. */
 export const CONTENTS = 4;
@@ -11,17 +12,11 @@ export interface Content {
   wave: number;
   /** 0–1: how far the picture has faded in. */
   shown: number;
-  /** Has the pattern of the butterfly. */
-  winged: boolean;
+  /** Middle of the picture in units, and how many pictures fit into one unit, across and up. */
+  at: { x: number; y: number; perX: number; perY: number };
 }
 
-export interface Scene {
-  /** Middle of the form in CSS pixels, and how many of them one unit is. */
-  x: number;
-  y: number;
-  unit: number;
-  /** Rotation about the axes across, up and towards the viewer. */
-  pose: [number, number, number];
+export interface Scene extends View {
   light: [number, number];
   /** How far the wings are raised, and how fast they move. */
   flap: number;
@@ -32,9 +27,18 @@ export interface Scene {
   dark: boolean;
   /** 0–1: how much of a shadow there is. */
   presence: number;
+  /** 0–1: seen as if through a macro lens, filling the window. */
+  near: number;
+  /** How bright the lamp is. */
+  lamp: number;
+  /** Seconds, and how much the wing breathes. */
+  time: number;
+  breath: number;
 }
 
 export interface ScaleRendering {
+  /** Every frame is a lot of work: nothing moves just for the looks. */
+  flat?: boolean;
   setPicture: (content: number, image: ImageBitmap | null) => void;
   resize: (width: number, height: number, density: number) => void;
   /** `data` is null as long as no scale has moved. */
@@ -60,6 +64,7 @@ const PLACE = `
 in vec4 iPlace;  // x, y, z, direction
 in vec4 iTurn;   // pitch, turn, size, width
 in vec4 iMore;   // place in the picture, faces, wing
+in vec2 iSkin;   // tone, tint
 uniform vec2 uView;
 uniform vec3 uSpot; // middle in pixels, size of a unit
 uniform mat3 uPose;
@@ -79,8 +84,8 @@ void beat(inout vec3 p, inout vec3 n) {
 
 vec4 project(vec3 p, out vec3 seen) {
   seen = uPose * p;
-  float depth = ${(5.2).toFixed(1)} - seen.z;
-  vec2 pixel = uSpot.xy + vec2(seen.x, -seen.y) * uSpot.z * 5.2 / depth;
+  float depth = ${EYE.toFixed(1)} - seen.z;
+  vec2 pixel = uSpot.xy + vec2(seen.x, -seen.y) * uSpot.z * ${EYE.toFixed(1)} / depth;
   vec2 clip = pixel / uView * 2.0 - 1.0;
   return vec4(clip.x, -clip.y, clamp(-seen.z / 6.0, -0.98, 0.98), 1.0);
 }`;
@@ -94,15 +99,17 @@ const VERTEX = `#version 300 es
 precision highp float;
 in vec2 corner;  // across -1..1, along 0..1
 in float half_;  // half the width here
-in float iTone;
 ${PLACE}
 uniform vec2 uLight;
-uniform vec4 uContent[${CONTENTS}]; // wavelength, picture, pattern, -
+uniform vec2 uContent[${CONTENTS}]; // wavelength, picture
+uniform vec4 uAt[${CONTENTS}];      // middle of the picture, pictures per unit
+uniform vec2 uBreath;    // time, strength
+uniform float uNear;
 out vec3 vWing;
 out vec3 vSheen;
 out vec2 vLit;   // light, turned away
 out vec2 vAt;
-out vec2 vHome;
+out vec2 vPicture;
 flat out int vFace;
 flat out float vPrint;
 ${SPECTRAL}
@@ -128,7 +135,8 @@ void main() {
   mat2 roll = spin(iTurn.y);
   p.yz = roll * p.yz;
   n.yz = roll * n.yz;
-  mat2 lift = spin(iTurn.x);
+  float breath = uBreath.y * (0.10 * sin(iPlace.x * 3.3 + iPlace.y * 2.1 - uBreath.x * 0.9) + 0.06 * sin(iPlace.y * 4.7 - iPlace.x * 1.7 - uBreath.x * 0.63));
+  mat2 lift = spin(iTurn.x + breath);
   p.xz = lift * p.xz;
   n.xz = lift * n.xz;
   mat2 aim = spin(iPlace.w);
@@ -145,18 +153,22 @@ void main() {
   int pack = int(iMore.z + 0.5);
   vFace = turned >= 0.0 ? pack % 8 : pack / 8;
   vAt = corner;
-  vHome = iMore.xy + aim * vec2((t - 0.36) * size * cos(iTurn.x), u * wide * size);
+  // A scale that has turned over shows its picture the right way round, too
+  vec2 home = iMore.xy + aim * vec2((t - 0.36) * size * cos(iTurn.x), u * wide * size * sign(turned));
+  vec4 at = uAt[vFace];
+  vPicture = 0.5 + vec2(home.x - at.x, at.y - home.y) * at.zw;
+  vec2 middle = abs(iMore.xy - at.xy) * at.zw;
 
   n = normalize(uPose * n);
-  vec3 v = normalize(vec3(0.0, 0.0, 5.2) - seen);
+  vec3 v = normalize(vec3(0.0, 0.0, ${EYE.toFixed(1)}) - seen);
   if (dot(n, v) < 0.0) n = -n;
-  vec4 content = uContent[vFace];
+  vec2 content = uContent[vFace];
   float chance = fract(sin(float(gl_InstanceID) * 12.9898) * 43758.5453);
   vec3 key = normalize(vec3(uLight * 0.8, 1.1));
   float facing = clamp(dot(n, normalize(key + v)), 0.0, 1.0);
   float lit = clamp(dot(n, key), 0.0, 1.0);
   float seenFlat = clamp(dot(n, v), 0.0, 1.0);
-  float wave = content.x + (chance - 0.5) * 13.0;
+  float wave = content.x + iSkin.y + (chance - 0.5) * 13.0;
   // Shorter the more obliquely light falls in; red and yellow would soon look like earth
   float shift = wave * (1.0 - sqrt(1.0 - (1.0 - facing * facing) / 5.4)) * mix(1.0, 0.42, smoothstep(520.0, 600.0, wave));
   vec3 hue = spectral(wave - shift + 6.0);
@@ -170,12 +182,15 @@ void main() {
   vLit = vec2(lit, 1.0 - seenFlat);
 
   // Black margins with pale marks
-  if (content.z > 0.5 && iTone > 0.0) {
+  float tone = iSkin.x;
+  if (tone > 0.0) {
     vec3 dark = vec3(0.0065, 0.006, 0.009) + hue * 0.035 * broad + vec3(0.030, 0.032, 0.046) * glow;
-    vWing = iTone > 1.5 ? vec3(0.86, 0.92, 1.0) * (0.22 + 0.78 * lit) : mix(vWing, dark, min(iTone, 1.0));
-    vSheen *= iTone > 1.5 ? 0.2 : 1.0 - 0.86 * iTone;
+    vWing = tone > 1.5 ? vec3(0.86, 0.92, 1.0) * (0.22 + 0.78 * lit) : mix(vWing, dark, min(tone, 1.0));
+    vSheen *= tone > 1.5 ? 0.2 : 1.0 - 0.86 * min(tone, 1.0);
   }
   vPrint = content.y * (0.45 + 0.55 * abs(turned));
+  // Close by a scale either has a part of the picture or not
+  if (uNear > 0.5) vPrint *= (1.0 - smoothstep(0.36, 0.5, tone)) * step(max(middle.x, middle.y), 0.5);
 }`;
 
 const FRAGMENT = `#version 300 es
@@ -184,19 +199,19 @@ in vec3 vWing;
 in vec3 vSheen;
 in vec2 vLit;
 in vec2 vAt;
-in vec2 vHome;
+in vec2 vPicture;
 flat in int vFace;
 flat in float vPrint;
-uniform vec2 uFit[${CONTENTS}];
 uniform sampler2D uPicture0, uPicture1, uPicture2, uPicture3;
 uniform float uFine; // how well single ridges can be seen
+uniform float uNear, uLamp;
 out vec4 color;
 
-vec3 picture(int which, vec2 at, vec2 dx, vec2 dy) {
-  if (which == 0) return textureGrad(uPicture0, at, dx, dy).rgb;
-  if (which == 1) return textureGrad(uPicture1, at, dx, dy).rgb;
-  if (which == 2) return textureGrad(uPicture2, at, dx, dy).rgb;
-  return textureGrad(uPicture3, at, dx, dy).rgb;
+vec4 picture(int which, vec2 at, vec2 dx, vec2 dy) {
+  if (which == 0) return textureGrad(uPicture0, at, dx, dy);
+  if (which == 1) return textureGrad(uPicture1, at, dx, dy);
+  if (which == 2) return textureGrad(uPicture2, at, dx, dy);
+  return textureGrad(uPicture3, at, dx, dy);
 }
 
 void main() {
@@ -206,16 +221,20 @@ void main() {
   float rim = smoothstep(0.72, 1.0, max(abs(u) * 0.92, t));
   vec3 c = vWing * (1.0 + 0.13 * ridge) + vSheen * (1.0 + 0.3 * ridge + 0.9 * rim);
   if (vPrint > 0.0) {
-    vec2 at = vec2(0.5) + vec2(vHome.x, -vHome.y) * uFit[vFace];
-    vec3 print = picture(vFace, at, dFdx(at), dFdy(at));
+    vec4 ink = picture(vFace, vPicture, dFdx(vPicture), dFdy(vPicture));
+    vec3 print = ink.rgb;
     print = print * (print * (print * 0.305306 + 0.682171) + 0.012523);
     vec3 shown = print * (0.70 + 0.42 * vLit.x) + vSheen * (0.10 + 0.25 * rim) + vWing * 0.05;
-    c = mix(c, shown, vPrint);
-    covered = mix(covered, 0.62 + 0.38 * smoothstep(0.2, 0.7, t), vPrint);
+    c = c * (1.0 - vPrint * ink.a) + shown * vPrint;
+    covered = mix(covered, 0.62 + 0.38 * smoothstep(0.2, 0.7, t), vPrint * ink.a);
   }
-  c *= covered * (1.0 - 0.5 * vLit.y * vLit.y);
+  c *= covered * (1.0 - 0.5 * vLit.y * vLit.y) * uLamp;
   c = c / (1.0 + 0.22 * dot(c, vec3(0.30, 0.55, 0.15))); // keeps highlights from burning out
-  color = vec4(pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+  c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+  // Through a macro lens everything has more contrast and more colour
+  vec3 rich = (c - 0.5) * 1.15 + 0.49;
+  rich = mix(vec3(dot(rich, vec3(0.2126, 0.7152, 0.0722))), rich, 1.2);
+  color = vec4(clamp(mix(c, rich, uNear), 0.0, 1.0), 1.0);
 }`;
 
 // The shadow: every scale as a plain leaf, drawn very small and then blurred
@@ -314,13 +333,13 @@ export class ScaleRenderer implements ScaleRendering {
   private readonly leafArray: WebGLVertexArrayObject;
   private readonly sheetArray: WebGLVertexArrayObject;
   private readonly indexCount: number;
-  private readonly pictures: Array<{ texture: WebGLTexture; aspect: number }>;
+  private readonly pictures: WebGLTexture[];
   private readonly soft: Array<{ texture: WebGLTexture; frame: WebGLFramebuffer }>;
   private softSize = [0, 0];
   private view = [1, 1];
 
   /** Throws where WebGL 2 is not available. */
-  constructor(private readonly canvas: HTMLCanvasElement, tone: Float32Array) {
+  constructor(private readonly canvas: HTMLCanvasElement) {
     const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, depth: true, powerPreference: 'high-performance' });
     if (!gl) throw new Error('WebGL 2 is not available');
     this.gl = gl;
@@ -341,8 +360,6 @@ export class ScaleRenderer implements ScaleRendering {
     this.point(this.scales, 'corner', 2, 12, 0);
     this.point(this.scales, 'half_', 1, 12, 8);
     this.fill(gl.ELEMENT_ARRAY_BUFFER, indices);
-    this.fill(gl.ARRAY_BUFFER, tone);
-    this.point(this.scales, 'iTone', 1, 4, 0, true);
     this.pointInstances(this.scales);
 
     this.leafArray = gl.createVertexArray();
@@ -357,7 +374,7 @@ export class ScaleRenderer implements ScaleRendering {
     for (const program of [this.blur, this.shadow]) this.point(program, 'corner', 2, 8, 0);
     gl.bindVertexArray(null);
 
-    this.pictures = Array.from({ length: CONTENTS }, () => ({ texture: this.newTexture(), aspect: 1 }));
+    this.pictures = Array.from({ length: CONTENTS }, () => this.newTexture());
     this.soft = [0, 1].map(() => {
       const texture = this.newTexture();
       const frame = gl.createFramebuffer();
@@ -406,6 +423,7 @@ export class ScaleRenderer implements ScaleRendering {
   private pointInstances(program: Program): void {
     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, this.instances);
     ['iPlace', 'iTurn', 'iMore'].forEach((name, i) => this.point(program, name, 4, STRIDE * 4, i * 16, true));
+    this.point(program, 'iSkin', 2, STRIDE * 4, 48, true);
   }
 
   private newTexture(): WebGLTexture {
@@ -420,10 +438,8 @@ export class ScaleRenderer implements ScaleRendering {
 
   setPicture(content: number, image: ImageBitmap | null): void {
     const { gl } = this;
-    const picture = this.pictures[content];
     if (!image) return;
-    picture.aspect = image.width / image.height;
-    gl.bindTexture(gl.TEXTURE_2D, picture.texture);
+    gl.bindTexture(gl.TEXTURE_2D, this.pictures[content]);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -446,29 +462,15 @@ export class ScaleRenderer implements ScaleRendering {
 
   private place({ at }: Program, scene: Scene): void {
     const { gl } = this;
-    const [rx, ry, rz] = scene.pose;
-    const [sx, cx, sy, cy, sz, cz] = [Math.sin(rx), Math.cos(rx), Math.sin(ry), Math.cos(ry), Math.sin(rz), Math.cos(rz)];
-    // First in the plane, then about the upright and the level axis; by columns
-    gl.uniformMatrix3fv(at('uPose'), false, [
-      cy * cz, sx * sy * cz + cx * sz, -cx * sy * cz + sx * sz,
-      -cy * sz, -sx * sy * sz + cx * cz, cx * sy * sz + sx * cz,
-      sy, -sx * cy, cx * cy,
-    ]);
+    gl.uniformMatrix3fv(at('uPose'), false, matrixOf(scene.pose));
     gl.uniform2f(at('uView'), this.view[0], this.view[1]);
     gl.uniform3f(at('uSpot'), scene.x, scene.y, scene.unit);
     gl.uniform2f(at('uFlap'), scene.flap, scene.flapSpeed);
   }
 
-  draw(scene: Scene, data: Float32Array | null): void {
-    const { gl, canvas } = this;
-    if (data) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
-    }
-    gl.disable(gl.BLEND);
-    gl.disable(gl.DEPTH_TEST);
-
-    // The shadow, small and soft
+  /** The shadow, small and soft. */
+  private shade(scene: Scene): void {
+    const { gl } = this;
     gl.viewport(0, 0, this.softSize[0], this.softSize[1]);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.soft[0].frame);
     gl.clearColor(0, 0, 0, 1);
@@ -489,11 +491,10 @@ export class ScaleRenderer implements ScaleRendering {
         gl.drawArrays(gl.TRIANGLES, 0, 3);
       }
     }
+  }
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  private cast(scene: Scene): void {
+    const { gl } = this;
     gl.useProgram(this.shadow.program);
     gl.bindTexture(gl.TEXTURE_2D, this.soft[0].texture);
     gl.uniform1i(this.shadow.at('uSource'), 0);
@@ -502,6 +503,23 @@ export class ScaleRenderer implements ScaleRendering {
     gl.uniform1f(this.shadow.at('uDark'), scene.dark ? 1 : 0);
     gl.uniform1f(this.shadow.at('uPresence'), scene.presence);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  draw(scene: Scene, data: Float32Array | null): void {
+    const { gl, canvas } = this;
+    if (data) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+    }
+    gl.disable(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+
+    if (scene.presence > 0) this.shade(scene);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    if (scene.presence > 0) this.cast(scene);
 
     // The scales themselves
     const { at, program } = this.scales;
@@ -511,14 +529,15 @@ export class ScaleRenderer implements ScaleRendering {
     this.place(this.scales, scene);
     gl.uniform2f(at('uLight'), scene.light[0], scene.light[1]);
     gl.uniform1f(at('uFine'), Math.min(1, Math.max(0, (scene.unit * canvas.width) / this.view[0] / 230 - 0.55)));
-    const reach = 0.42; // part of the picture per unit, so that it fills the form
+    gl.uniform1f(at('uNear'), scene.near);
+    gl.uniform1f(at('uLamp'), scene.lamp);
+    gl.uniform2f(at('uBreath'), scene.time % 10000, scene.breath);
     scene.contents.forEach((content, i) => {
-      const { texture, aspect } = this.pictures[i];
       gl.activeTexture(gl.TEXTURE0 + i);
-      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.bindTexture(gl.TEXTURE_2D, this.pictures[i]);
       gl.uniform1i(at(`uPicture${i}`), i);
-      gl.uniform4f(at(`uContent[${i}]`), content.wave, content.shown, content.winged ? 1 : 0, 0);
-      gl.uniform2f(at(`uFit[${i}]`), aspect > 1 ? reach / aspect : reach, aspect > 1 ? reach : reach * aspect);
+      gl.uniform2f(at(`uContent[${i}]`), content.wave, content.shown);
+      gl.uniform4f(at(`uAt[${i}]`), content.at.x, content.at.y, content.at.perX, content.at.perY);
     });
     gl.bindVertexArray(this.scaleArray);
     gl.drawElementsInstanced(gl.TRIANGLES, this.indexCount, gl.UNSIGNED_SHORT, 0, SCALES);

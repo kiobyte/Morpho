@@ -14,8 +14,8 @@ import { soundEngine } from '../utils/soundEngine';
 /** What stands for a family. */
 const FIRST_OF: Record<FormatCategory, string> = { image: 'png', video: 'mp4', audio: 'mp3', document: 'pdf', data: 'json', archive: 'zip', code: 'ts' };
 
-/** Letters and digits are about half as wide as Chinese characters. */
-const widthOf = (text: string) => Array.from(text).reduce((sum, c) => sum + (c.charCodeAt(0) > 0x2e80 ? 1 : 0.56), 0);
+/** The part of the window that is left to the words, so that nothing blue lies behind them. */
+const ROOM = 248;
 
 interface EmptyProps {
   conv: Converter;
@@ -47,63 +47,64 @@ export function Empty({ conv, dragged, onAdd, onPaste }: EmptyProps) {
   };
 
   const headline = dragged ? tr('松手就加进来', 'Let go to add them') : wanted ? tr(`放进来变成 ${labelOf(wanted)}`, `Drop to make ${labelOf(wanted)}`) : tr('把文件放进来', 'Drop files here');
-  const size = `clamp(26px, min(${Math.min(3.2, 34 / widthOf(headline))}vw, 5.4vh), 58px)`;
   const labels = family ? inputs[family].slice(0, 7).map((f) => f.label) : [];
 
   return (
-    <section className="flex h-full flex-col items-center px-6 pb-5">
-      <StageSlot id="start" from={form ?? undefined} reaching={dragged !== null} className="w-full min-h-0 flex-1" />
+    <section className="near dark relative h-full">
+      <StageSlot id="start" near={{ margin: 'foot', room: ROOM }} colour={form} reaching={dragged !== null} className="absolute inset-0 -top-[60px]" />
 
-      {/* Lies below the scales, so the wings reach over the letters */}
-      <h1 className="relative -z-10 -mt-[1.4vh] whitespace-nowrap text-center font-black leading-[1.15] tracking-[-0.03em]" style={{ fontSize: size }}>
-        <Swap id={headline} className="justify-items-center">
-          {headline}
-        </Swap>
-      </h1>
-
-      <div className="rise relative z-10 mt-[1.6vh] flex flex-col items-center text-center" style={{ '--d': 3 } as React.CSSProperties}>
-        <Swap id={family ?? 'all'} block className="flex min-h-[24px] w-[min(720px,90vw)] justify-center text-[14px] text-soft">
-          {family
-            ? tr(`${labels.join('、')}${inputs[family].length > labels.length ? ` 等 ${inputs[family].length} 种` : ''}`, `${labels.join(', ')}${inputs[family].length > labels.length ? ` and ${inputs[family].length - labels.length} more` : ''}`)
-            : tr(`${totalFormats} 种格式互相转换，文件不离开这台电脑。`, `${totalFormats} formats, converted into each other on this computer.`)}
-        </Swap>
-        <div className="mt-[2.2vh] flex items-center justify-center gap-2">
-          <button type="button" className="btn btn-main h-12 rounded-full px-7 text-[15px]" disabled={conv.uploading} onClick={() => onAdd()}>
-            <Swap id={String(conv.uploading)}>{conv.uploading ? tr('正在读取', 'Reading') : tr('选择文件', 'Choose files')}</Swap>
-          </button>
-          <button type="button" className="btn btn-raised h-12 rounded-full px-6 text-[14px]" onClick={onPaste}>
-            {tr('粘贴文字', 'Paste text')}
-          </button>
-          {wanted && (
-            <button type="button" className="btn btn-quiet h-12 rounded-full px-5 text-soft" onClick={() => conv.setPreferredTargetOverride(null)}>
-              <X size={14} weight="bold" />
-              {tr(`不指定 ${labelOf(wanted)}`, `Any format`)}
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 px-[clamp(28px,4.4vw,64px)] pb-7">
+        <div className="flex items-center justify-between gap-6">
+          <div className="rise min-w-0" style={{ '--d': 5 } as React.CSSProperties}>
+            <h1 className="whitespace-nowrap text-[clamp(28px,2.7vw,38px)] font-bold leading-[1.25] tracking-[-0.01em]">
+              <Swap id={headline}>{headline}</Swap>
+            </h1>
+            <Swap id={family ?? 'all'} block className="mt-1.5 min-h-[24px] text-[14px] text-soft">
+              {family
+                ? tr(`${labels.join('、')}${inputs[family].length > labels.length ? ` 等 ${inputs[family].length} 种` : ''}`, `${labels.join(', ')}${inputs[family].length > labels.length ? ` and ${inputs[family].length - labels.length} more` : ''}`)
+                : tr(`${totalFormats} 种格式互相转换，文件不离开这台电脑。`, `${totalFormats} formats, converted into each other on this computer.`)}
+            </Swap>
+          </div>
+          <div className="rise pointer-events-auto flex shrink-0 items-center gap-3" style={{ '--d': 7 } as React.CSSProperties}>
+            {wanted && (
+              <button type="button" className="btn btn-quiet h-12 rounded-full px-5 text-soft" onClick={() => conv.setPreferredTargetOverride(null)}>
+                <X size={14} weight="bold" />
+                {tr(`不指定 ${labelOf(wanted)}`, `Any format`)}
+              </button>
+            )}
+            <button type="button" className="btn btn-raised h-12 rounded-full px-[30px]" onClick={onPaste}>
+              {tr('粘贴文字', 'Paste text')}
             </button>
-          )}
+            <button type="button" className="btn btn-white h-12 rounded-full px-9 text-[15px]" disabled={conv.uploading} onClick={() => onAdd()}>
+              <Swap id={String(conv.uploading)}>{conv.uploading ? tr('正在读取', 'Reading') : tr('选择文件', 'Choose files')}</Swap>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-5 flex items-center justify-between gap-6">
+          <ul className="pointer-events-auto -ml-3 flex" onPointerLeave={() => look(null)}>
+            {CATEGORIES.map((c, i) => (
+              <li key={c} className="rise" style={{ '--d': 8 + i } as React.CSSProperties}>
+                <button
+                  type="button"
+                  title={tr(`选择${categoryName(c)}`, `Choose ${categoryName(c).toLowerCase()}`)}
+                  onPointerEnter={(e) => e.pointerType === 'mouse' && look(c)}
+                  onFocus={(e) => e.currentTarget.matches(':focus-visible') && look(c)}
+                  onBlur={() => look(null)}
+                  onClick={() => onAdd({ label: categoryName(c), ext: inputs[c][0]?.ext ?? '', aliases: inputs[c].flatMap((f) => [f.ext, ...(f.aliases ?? [])]).slice(1) })}
+                  className={`btn h-10 gap-2.5 rounded-full px-3 font-medium ${family === c ? 'text-ink' : 'text-soft'}`}
+                >
+                  <FormIcon format={FIRST_OF[c]} category={c} size={18} className={`transition-[scale,rotate] duration-300 ease-out ${family === c ? 'rotate-[30deg] scale-[1.35]' : ''}`} />
+                  {categoryName(c)}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="rise hidden shrink-0 text-soft opacity-80 min-[1060px]:block" style={{ '--d': 15 } as React.CSSProperties}>
+            {tr('也可以直接拖到翅膀上', 'Or drop them right on the wing')}
+          </p>
         </div>
       </div>
-
-      <ul className="relative z-10 mt-[3vh] flex justify-center" onPointerLeave={() => look(null)}>
-        {CATEGORIES.map((c, i) => (
-          <li key={c} className="rise from-below" style={{ '--d': 5 + i } as React.CSSProperties}>
-            <button
-              type="button"
-              title={tr(`选择${categoryName(c)}`, `Choose ${categoryName(c).toLowerCase()}`)}
-              onPointerEnter={(e) => e.pointerType === 'mouse' && look(c)}
-              onFocus={(e) => e.currentTarget.matches(':focus-visible') && look(c)}
-              onBlur={() => look(null)}
-              onClick={() => onAdd({ label: categoryName(c), ext: inputs[c][0]?.ext ?? '', aliases: inputs[c].flatMap((f) => [f.ext, ...(f.aliases ?? [])]).slice(1) })}
-              className="group flex w-[clamp(84px,8.4vw,122px)] flex-col items-center gap-1.5 rounded-2xl py-2 active:scale-[0.96]"
-              style={{ transition: 'scale 160ms var(--ease-out)' }}
-            >
-              <span className="transition-[scale,translate] duration-300 ease-out group-hover:-translate-y-1 group-hover:scale-[1.16] group-focus-visible:-translate-y-1 group-focus-visible:scale-[1.16]">
-                <FormIcon format={FIRST_OF[c]} category={c} size={30} />
-              </span>
-              <span className={`text-[13px] font-medium transition-colors duration-200 ${family === c ? 'text-hue-ink' : 'text-soft'}`}>{categoryName(c)}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
     </section>
   );
 }

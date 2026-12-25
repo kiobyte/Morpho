@@ -8,8 +8,9 @@ import { normalizeInputForSharp } from './imageEngine.js';
 import { runFfmpeg } from './mediaEngine.js';
 import { withPdfDocument } from './pdfiumEngine.js';
 
-const THUMBNAIL = 1024;
-const FULL = 6000;
+/** Longest side in pixels: next to a name, filling the window, and to look at every detail. */
+const SIZES = { small: 1024, wide: 2048, full: 6000 } as const;
+export type PictureSize = keyof typeof SIZES;
 const PAGE_WIDTH = { min: 80, max: 2400 };
 
 /** Whether a file has something to look at: the picture itself, a frame of the film, the first page. */
@@ -25,32 +26,34 @@ export class PictureStore {
 
   constructor(private readonly dir: string) {}
 
-  /** `full` keeps the resolution, to compare a picture with what it was turned into. */
-  async pictureOf(id: string, filePath: string, format: string, full = false): Promise<string> {
-    const target = path.join(this.dir, `${path.basename(id)}${full ? '-full.png' : '.webp'}`);
+  async pictureOf(id: string, filePath: string, format: string, size: PictureSize = 'small'): Promise<string> {
+    const target = path.join(this.dir, `${path.basename(id)}-${size}.${size === 'full' ? 'png' : 'webp'}`);
     if (existsSync(target)) return target;
     let made = this.making.get(target);
     if (!made) {
-      made = this.make(filePath, format, target, full).finally(() => this.making.delete(target));
+      made = this.make(filePath, format, target, size).finally(() => this.making.delete(target));
       this.making.set(target, made);
     }
     return made;
   }
 
-  private async make(filePath: string, format: string, target: string, full: boolean): Promise<string> {
+  private async make(filePath: string, format: string, target: string, size: PictureSize): Promise<string> {
     await fs.mkdir(this.dir, { recursive: true });
     const part = path.join(this.dir, `making-${nanoid(8)}`);
     const frame = `${part}.png`;
     let decoded: string | undefined;
+    const full = size === 'full';
+    const most = SIZES[size];
+    const drawn = Math.min(most, SIZES.wide); // films and pages have no more to show
     try {
       let source: string | Buffer = filePath;
       if (format === 'pdf') {
         source = await withPdfDocument(await fs.readFile(filePath), async (doc) => {
           const { width, height } = doc.getPageSize(0);
-          return (await doc.renderPagePng(0, THUMBNAIL / Math.max(width, height))).png;
+          return (await doc.renderPagePng(0, drawn / Math.max(width, height))).png;
         });
       } else if (FORMAT_BY_ID[format]?.category === 'video') {
-        const still = ['-frames:v', '1', '-vf', `scale=${THUMBNAIL}:${THUMBNAIL}:force_original_aspect_ratio=decrease`, frame];
+        const still = ['-frames:v', '1', '-vf', `scale=${drawn}:${drawn}:force_original_aspect_ratio=decrease`, frame];
         // The very first frame is often black, but a clip may also be shorter than a second
         await runFfmpeg(['-y', '-ss', '1', '-i', filePath, ...still]).catch(() => {});
         if (!existsSync(frame)) await runFfmpeg(['-y', '-i', filePath, ...still]);
@@ -60,8 +63,7 @@ export class PictureStore {
         decoded = readable.cleanup;
         source = readable.path;
       }
-      const size = full ? FULL : THUMBNAIL;
-      const picture = sharp(source).rotate().resize(size, size, { fit: 'inside', withoutEnlargement: true }).toColourspace('srgb');
+      const picture = sharp(source).rotate().resize(most, most, { fit: 'inside', withoutEnlargement: true }).toColourspace('srgb');
       await (full ? picture.png({ compressionLevel: 3 }) : picture.webp({ quality: 86, effort: 2 })).toFile(part);
       await fs.rename(part, target);
       return target;

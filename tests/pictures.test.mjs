@@ -50,8 +50,48 @@ describe('Pictures of files', () => {
     const file = await upload('wide.tiff', tiff);
     const small = await image(`/api/picture/upload/${file.id}`);
     assert.deepEqual([small.format, small.width, small.height], ['webp', 1024, 512]);
+    // Across the whole window
+    const wide = await image(`/api/picture/upload/${file.id}?wide=1`);
+    assert.deepEqual([wide.format, wide.width, wide.height], ['webp', 2048, 1024]);
     const full = await image(`/api/picture/upload/${file.id}?full=1`);
     assert.deepEqual([full.format, full.width, full.height], ['png', 2400, 1200]);
+  });
+
+  it('says beforehand about how large a picture becomes', async () => {
+    // Soft hills with some grain, so that the size depends on the settings as it does with a photo
+    const [w, h] = [1600, 1200];
+    const pixels = Buffer.alloc(w * h * 3);
+    let seed = 1;
+    for (let i = 0; i < pixels.length; i += 3) {
+      const [x, y] = [(i / 3) % w, Math.floor(i / 3 / w)];
+      seed = (seed * 16807) % 2147483647;
+      const v = 128 + 70 * Math.sin(x / 90 + Math.sin(y / 60)) + 40 * Math.cos(y / 45) + (seed % 17) - 8;
+      pixels.set([v, v * 0.8, 255 - v], i);
+    }
+    const file = await upload('hills.png', await sharp(pixels, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer());
+    const estimate = async (targets, options) => {
+      const res = await fetch(`${app.url}/api/estimate/${file.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targets, options }) });
+      return (await res.json()).sizes;
+    };
+    for (const options of [{ quality: 82 }, { quality: 40 }, { quality: 82, resizePercent: 50 }]) {
+      const sizes = await estimate(['webp', 'jpg'], options);
+      for (const target of ['webp', 'jpg']) {
+        const { outputSize } = await convert(file.id, target, options);
+        const off = sizes[target] / outputSize;
+        assert.ok(off > 0.7 && off < 1.4, `${target} ${JSON.stringify(options)}: said ${sizes[target]}, was ${outputSize}`);
+      }
+    }
+    // What was asked for is never exceeded, and nothing is claimed about formats that cannot be judged
+    assert.ok((await estimate(['jpg'], { quality: 95, targetSizeKB: 20 })).jpg <= 20 * 1024);
+    assert.deepEqual(await estimate(['pdf', 'gif', 'txt'], {}), {});
+  });
+
+  it('has no estimate for damaged and unknown files', async () => {
+    const ask = (id, body) => fetch(`${app.url}/api/estimate/${id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const broken = await upload('broken.png', (await sharp({ create: { width: 60, height: 60, channels: 3, background: 'red' } }).png().toBuffer()).subarray(0, 60));
+    if (broken) assert.deepEqual((await (await ask(broken.id, { targets: ['webp'] })).json()).sizes, {});
+    assert.equal((await ask('nobody', { targets: ['webp'] })).status, 404);
+    assert.equal((await ask(broken?.id ?? 'nobody', {})).status, 404);
   });
 
   it('draws the first page of a PDF and every page of a result on its own', async () => {

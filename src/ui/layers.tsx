@@ -111,7 +111,7 @@ export function Popover({
             exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.12 } }}
             transition={{ ...SETTLE, visualDuration: 0.22, opacity: { duration: 0.12 } }}
             style={{ ...at, width }}
-            className="float no-drag fixed z-50 overflow-y-auto p-2"
+            className={`float no-drag fixed z-50 overflow-y-auto p-2 ${anchor.current?.closest('.near') ? 'near dark' : ''}`}
           >
             {children}
           </motion.div>

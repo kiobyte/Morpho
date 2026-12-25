@@ -12,13 +12,15 @@ interface TitleBarProps {
   /** Number of files, of watched folders and so on. */
   counts: Partial<Record<Page, number>>;
   dark: boolean;
+  /** Lies on the wing itself. */
+  near: boolean;
   onGo: (page: Page) => void;
   onSearch: () => void;
   /** With the place it was asked for, where the other theme spreads from. */
   onToggleTheme: (x: number, y: number) => void;
 }
 
-export function TitleBar({ page, pages, counts, dark, onGo, onSearch, onToggleTheme }: TitleBarProps) {
+export function TitleBar({ page, pages, counts, dark, near, onGo, onSearch, onToggleTheme }: TitleBarProps) {
   const desktop = window.morphoDesktop;
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
@@ -28,7 +30,7 @@ export function TitleBar({ page, pages, counts, dark, onGo, onSearch, onToggleTh
   }, [desktop]);
 
   return (
-    <header className="drag relative z-30 grid h-[60px] shrink-0 grid-cols-[1fr_auto_1fr] items-center">
+    <header className={`drag ${near ? 'near dark' : ''} relative z-30 grid h-[60px] shrink-0 grid-cols-[1fr_auto_1fr] items-center`}>
       <button type="button" aria-label={tr('回到开始', 'Back to the start')} onClick={() => onGo('convert')} className="no-drag ml-4 w-fit rounded-[10px] transition-[scale] duration-150 ease-out active:scale-[0.92]">
         <BrandMark size={30} />
       </button>
@@ -122,7 +124,7 @@ function Pages({ page, pages, counts, onGo }: Pick<TitleBarProps, 'page' | 'page
   );
   const shape = 'flex h-[34px] items-center whitespace-nowrap rounded-[17px] px-4 font-semibold';
   return (
-    <nav ref={box} aria-label={tr('页面', 'Pages')} className="no-drag relative flex rounded-full bg-sheet p-1 shadow-[var(--raise)]">
+    <nav ref={box} aria-label={tr('页面', 'Pages')} className="glass no-drag relative flex rounded-full bg-sheet p-1 shadow-[var(--raise)] transition-colors duration-500">
       {pages.map(([id, label]) => (
         <button key={id} type="button" aria-current={page === id ? 'page' : undefined} onClick={() => onGo(id)} className={`${shape} text-soft transition-colors duration-150 hover:text-ink`}>
           {name(id, label)}
@@ -131,7 +133,7 @@ function Pages({ page, pages, counts, onGo }: Pick<TitleBarProps, 'page' | 'page
       <div
         ref={over}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 flex rounded-full bg-ink p-1 text-sheet transition-[clip-path,opacity] duration-[340ms] ease-out"
+        className="pointer-events-none absolute inset-0 flex rounded-full bg-ink p-1 text-[var(--on-ink,var(--sheet))] transition-[clip-path,opacity] duration-[340ms] ease-out"
       >
         {pages.map(([id, label]) => (
           <span key={id} className={shape}>

@@ -21,11 +21,17 @@ export interface Layout {
   aspect: Float32Array;
   /** How much a scale takes part when the wings beat. */
   wing: Float32Array;
+  /** What it looks like: 0 in the colour of what it shows, 1 black, 2 pale. */
+  tone: Float32Array;
+  /** By how many nanometres its colour differs from the others. */
+  tint: Float32Array;
 }
+
+export const PARTS = ['x', 'y', 'z', 'dir', 'pitch', 'size', 'aspect', 'wing', 'tone', 'tint'] as const satisfies ReadonlyArray<keyof Layout>;
 
 export function newLayout(): Layout {
   const array = () => new Float32Array(SCALES);
-  return { x: array(), y: array(), z: array(), dir: array(), pitch: array(), size: array(), aspect: array(), wing: array() };
+  return Object.fromEntries(PARTS.map((part) => [part, array()])) as unknown as Layout;
 }
 
 /** The same series of numbers between 0 and 1 every time. */
@@ -39,7 +45,7 @@ export function dice(seed: number): () => number {
   };
 }
 
-const smooth = (from: number, to: number, v: number) => {
+export const smooth = (from: number, to: number, v: number) => {
   const t = Math.min(1, Math.max(0, (v - from) / (to - from)));
   return t * t * (3 - 2 * t);
 };
@@ -98,7 +104,7 @@ export function layForm(into: Layout, outline: ArrayLike<number>, category: Form
     into.pitch[i] = Math.atan(slope / radius) * 0.82 + 0.34 + open;
     into.size[i] = SPACING * (3.7 - 0.8 * rho);
     into.aspect[i] = 0.31;
-    into.wing[i] = 0;
+    into.wing[i] = into.tone[i] = into.tint[i] = 0;
   }
 }
 
@@ -272,7 +278,7 @@ function coverBody(random: () => number): Scale[] {
 }
 
 /** A number for a place that is close to those of places nearby. */
-function along(x: number, y: number): number {
+export function along(x: number, y: number): number {
   let [a, b] = [Math.floor(((x + 1.5) / 3) * 1023), Math.floor(((y + 1.5) / 3) * 1023)];
   let index = 0;
   for (let s = 512; s > 0; s >>= 1) {
@@ -286,10 +292,20 @@ function along(x: number, y: number): number {
   return index;
 }
 
-let butterfly: { layout: Layout; tone: Float32Array } | null = null;
+let nearby: number[] | null = null;
 
-/** The butterfly, and what each of its scales looks like: 0 blue, 1 black, 2 pale. */
-export function layButterfly(): { layout: Layout; tone: Float32Array } {
+/** The scales in the order in which `along` counts places: whoever is near a place in one form should be near it in the next one. */
+export function fitting(): number[] {
+  nearby ??= Array.from({ length: SCALES }, (_, i) => i).sort(
+    (a, b) => along(RHO[a] * COS[a] * 1.2, RHO[a] * SIN[a]) - along(RHO[b] * COS[b] * 1.2, RHO[b] * SIN[b])
+  );
+  return nearby;
+}
+
+let butterfly: Layout | null = null;
+
+/** The butterfly. */
+export function layButterfly(): Layout {
   if (butterfly) return butterfly;
   const body = coverBody(dice(7));
   const room = (SCALES - body.length) / 2;
@@ -307,19 +323,12 @@ export function layButterfly(): { layout: Layout; tone: Float32Array } {
   const all = [...body, ...half, ...half.map((s) => ({ ...s, x: -s.x, dir: Math.PI - s.dir }))];
   // Too few for everyone: the rest hides under others
   for (let i = 0; all.length < SCALES; i++) all.push({ ...all[body.length + ((i * 37) % half.length)], size: 0.001 });
-
-  // Whoever is near a place in one form should be near it in the next one
-  const order = Array.from({ length: SCALES }, (_, i) => i).sort(
-    (a, b) => along(RHO[a] * COS[a] * 1.2, RHO[a] * SIN[a]) - along(RHO[b] * COS[b] * 1.2, RHO[b] * SIN[b])
-  );
   all.sort((a, b) => along(a.x, a.y) - along(b.x, b.y));
   const layout = newLayout();
-  const tone = new Float32Array(SCALES);
-  order.forEach((i, k) => {
+  fitting().forEach((i, k) => {
     const s = all[k];
-    for (const part of ['x', 'y', 'z', 'dir', 'pitch', 'size', 'aspect', 'wing'] as const) layout[part][i] = s[part];
-    tone[i] = s.tone;
+    for (const part of ['x', 'y', 'z', 'dir', 'pitch', 'size', 'aspect', 'wing', 'tone'] as const) layout[part][i] = s[part];
   });
-  butterfly = { layout, tone };
+  butterfly = layout;
   return butterfly;
 }
