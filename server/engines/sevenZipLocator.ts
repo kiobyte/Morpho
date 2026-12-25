@@ -170,7 +170,7 @@ export async function detectSevenZip(forceRefresh = false): Promise<SevenZipDete
 export async function resolveSevenZipCommand(): Promise<string> {
   const det = await detectSevenZip();
   if (!det.available) {
-    throw new Error('未检测到 7-Zip 引擎，请在「设置 → 引擎状态」一键下载或安装 7-Zip 后重试');
+    throw new Error('未检测到 7-Zip 引擎，请到“设置”里的“转换用的组件”安装 7-Zip 后重试');
   }
   return det.command;
 }

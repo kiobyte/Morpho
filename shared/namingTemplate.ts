@@ -17,11 +17,11 @@ export const NAMING_TEMPLATE_PRESETS: Array<{
   labelZh: string;
   labelEn: string;
 }> = [
-  { id: 'default', template: '{name}', labelZh: '原文件名', labelEn: 'Original Name' },
-  { id: 'dims', template: '{name}_{width}x{height}', labelZh: '含尺寸分辨率', labelEn: 'With Dimensions' },
-  { id: 'date', template: '{name}_{date}', labelZh: '含日期后缀', labelEn: 'With Date' },
-  { id: 'seq', template: '{name}_{seq:03}', labelZh: '三位数序号', labelEn: '3-Digit Sequence' },
-  { id: 'date-seq', template: '{date}_{seq:03}_{name}', labelZh: '日期 + 序号', labelEn: 'Date + Sequence' },
+  { id: 'default', template: '{name}', labelZh: '原文件名', labelEn: 'as the original' },
+  { id: 'dims', template: '{name}_{width}x{height}', labelZh: '加上尺寸', labelEn: 'with size' },
+  { id: 'date', template: '{name}_{date}', labelZh: '加上日期', labelEn: 'with date' },
+  { id: 'seq', template: '{name}_{seq:03}', labelZh: '加上序号', labelEn: 'with number' },
+  { id: 'date-seq', template: '{date}_{seq:03}_{name}', labelZh: '日期加序号', labelEn: 'date and number' },
 ];
 
 export function stripOriginalExtension(originalName: string): string {

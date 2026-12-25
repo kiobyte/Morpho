@@ -457,7 +457,7 @@ async function renderPdfToRasterImage(
     if (totalPages === 1) mode = 'first';
     if (mode === 'stitch' && !canStitch) {
       throw new Error(
-        `共 ${totalPages} 页，拼接后的长图 (${stitched.width}×${stitched.height}) 超出 ${targetFormat.toUpperCase()} 的尺寸上限，请改用「每页一张」导出`
+        `共 ${totalPages} 页，拼接后的长图 (${stitched.width}×${stitched.height}) 超出 ${targetFormat.toUpperCase()} 的尺寸上限，请改选“每页一张”`
       );
     }
 
@@ -809,7 +809,7 @@ export async function convertDocument(
         const advice = !ocrAvailable
           ? '本机还没有离线 OCR 引擎或语言包，装好后可自动识别'
           : isTextDocTarget
-            ? '请把识别策略改为“自动检测扫描件”'
+            ? '请把“文字从哪来”改为“自动判断”'
             : '转成 TXT、MD 或 DOCX 时可自动识别文字';
         warnings.push(`这份 PDF 没有可提取的文字，可能是扫描件；${advice}`);
       }

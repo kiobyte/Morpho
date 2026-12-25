@@ -125,7 +125,7 @@ export async function convertOfficeViaLibreOffice(
   const det = await detectLibreOffice();
   if (!det.available || !det.command) {
     throw new Error(
-      '该办公文档格式（PPTX / DOC / ODT）需要本机安装 LibreOffice。安装 LibreOffice 后 Morpho 将自动探测解锁无头转换。'
+      '该办公文档格式（PPTX / DOC / ODT）需要本机安装 LibreOffice。装好后重新打开 Morpho 就能用。'
     );
   }
 

@@ -122,18 +122,6 @@ export interface FormatDetectionInfo {
   originalExtension?: string;
 }
 
-export interface ConversionRecipe {
-  id: string;
-  nameZh: string;
-  nameEn: string;
-  descZh: string;
-  descEn: string;
-  applicableCategories: FormatCategory[];
-  targetFormat: string;
-  options: Partial<ConversionOptions>;
-  badge: string;
-}
-
 export interface FileMetadata {
   width?: number;
   height?: number;
@@ -253,7 +241,6 @@ export interface EngineCapabilities {
   totalPaths: number;
   formats: FormatDefinition[];
   conversionMap: Record<string, string[]>;
-  recipes: ConversionRecipe[];
   samples: SamplePreset[];
   /** Problems found at startup that the user should know about, such as a damaged settings file. */
   notices?: string[];
@@ -396,6 +383,9 @@ export interface PipelineDefinition {
   id: string;
   name: string;
   description?: string;
+  /** Only on the built-in ones. */
+  nameEn?: string;
+  descriptionEn?: string;
   steps: PipelineStep[];
   namingTemplate?: string;
   builtin?: boolean;

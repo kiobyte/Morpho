@@ -19,7 +19,6 @@ import {
   CONVERSION_MAP,
   FORMAT_BY_ID,
   FORMAT_REGISTRY,
-  RECIPES,
   SAMPLE_PRESETS,
   detectFormatFromFilename,
   detectFormatFromTextContent,
@@ -30,6 +29,7 @@ import {
 import { sniffFileFormat, UnsupportedFileError } from './registry/fileSniffer.js';
 import { ConversionManager, ConversionValidationError, type ProgressEvent } from './engines/router.js';
 import { PdfPasswordRequiredError } from './engines/pdfiumEngine.js';
+import { drawPdfPage, hasPicture, PictureStore, pdfPageSizes } from './engines/pictures.js';
 import {
   ConversionCancelledError,
   detectFfmpeg,
@@ -345,7 +345,6 @@ export async function startMorphoServer(options: {
       totalPaths,
       formats: FORMAT_REGISTRY,
       conversionMap: CONVERSION_MAP,
-      recipes: RECIPES,
       samples: SAMPLE_PRESETS,
       notices: [presetStore.notice, pipelineEngine.notice, watchManager.notice].filter((n) => n !== undefined),
     };
@@ -661,7 +660,7 @@ export async function startMorphoServer(options: {
       const record = await manager.registerOutputAsNewUpload(req.params.jobId);
       res.json({ file: serializeUpload(record) });
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : '无法回投产物' });
+      res.status(404).json({ error: err instanceof Error ? err.message : '没能继续转换' });
     }
   });
 
@@ -1004,6 +1003,27 @@ export async function startMorphoServer(options: {
     res.json({ filePath: resolved, outputName: out?.outputName });
   });
 
+  // The history outlives this process, the results it lists may not
+  app.post('/api/results/check', (req, res) => {
+    const { results } = req.body as { results?: Array<{ jobId?: unknown; savedPath?: unknown }> };
+    if (!Array.isArray(results)) {
+      res.status(400).json({ error: '缺少 results' });
+      return;
+    }
+    const states: Record<string, 'ready' | 'saved' | 'gone'> = {};
+    for (const { jobId, savedPath } of results.slice(0, 1000)) {
+      if (typeof jobId !== 'string') continue;
+      const out = manager.outputs.get(jobId);
+      states[jobId] =
+        out && existsSync(out.outputPath)
+          ? 'ready'
+          : typeof savedPath === 'string' && existsSync(savedPath)
+            ? 'saved'
+            : 'gone';
+    }
+    res.json({ states });
+  });
+
   // 10. Inline Previews
   app.get('/api/preview/upload/:uploadId', (req, res) => {
     const rec = manager.uploads.get(req.params.uploadId);
@@ -1027,6 +1047,55 @@ export async function startMorphoServer(options: {
     applyPreviewSecurityHeaders(res, out.mimeType);
     res.setHeader('Cache-Control', 'private, max-age=3600');
     res.sendFile(out.outputPath, { dotfiles: 'allow' });
+  });
+
+  // What a file looks like, whether or not the browser can draw its format
+  const pictures = new PictureStore(path.join(manager.tempRoot, 'pictures'));
+  app.get('/api/picture/:kind/:id', async (req, res) => {
+    const { kind, id } = req.params;
+    const upload = kind === 'upload' ? manager.uploads.get(id) : undefined;
+    const output = kind === 'output' ? manager.outputs.get(id) : undefined;
+    const filePath = upload?.filePath ?? output?.outputPath;
+    const format = upload?.sourceFormat ?? output?.outputFormat;
+    if (!filePath || !format || !hasPicture(format) || !existsSync(filePath)) {
+      res.status(404).end();
+      return;
+    }
+    try {
+      const picture = await pictures.pictureOf(id, filePath, format, req.query.full === '1');
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.sendFile(picture, { dotfiles: 'allow' });
+    } catch {
+      // A broken or locked file: the interface shows its plain form
+      res.status(404).end();
+    }
+  });
+
+  app.get('/api/pages/:jobId', async (req, res) => {
+    const out = manager.outputs.get(req.params.jobId);
+    if (out?.outputFormat !== 'pdf' || !existsSync(out.outputPath)) {
+      res.status(404).json({ error: '找不到这份 PDF' });
+      return;
+    }
+    try {
+      res.json({ pages: await pdfPageSizes(out.outputPath) });
+    } catch (err) {
+      res.status(422).json({ error: err instanceof Error ? err.message : '无法读取这份 PDF' });
+    }
+  });
+
+  app.get('/api/pages/:jobId/:index', async (req, res) => {
+    const out = manager.outputs.get(req.params.jobId);
+    const page =
+      out?.outputFormat === 'pdf' && existsSync(out.outputPath)
+        ? await drawPdfPage(out.outputPath, Number(req.params.index), Number(req.query.width)).catch(() => null)
+        : null;
+    if (!page) {
+      res.status(404).end();
+      return;
+    }
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.type('webp').send(page);
   });
 
   // 11. Download Single Output

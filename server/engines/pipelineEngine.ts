@@ -14,6 +14,7 @@ import type {
 } from '../../shared/types.js';
 import {
   BUILTIN_PIPELINE_TEMPLATES,
+  MAX_PIPELINE_STEPS,
   PIPELINE_STEP_META_BY_TYPE,
 } from '../../shared/pipeline.js';
 import { formatOutputFilename } from '../../shared/namingTemplate.js';
@@ -42,7 +43,6 @@ const VALID_STEP_TYPES = new Set<PipelineStepType>([
 ]);
 
 const MAX_PIPELINES = 60;
-const MAX_STEPS = 12;
 
 export class PipelineValidationError extends Error {
   statusCode: number;
@@ -93,8 +93,8 @@ function sanitizeSteps(raw: unknown): PipelineStep[] {
   if (!Array.isArray(raw) || raw.length === 0) {
     throw new PipelineValidationError('流水线至少需要包含 1 个有效步骤', 400);
   }
-  if (raw.length > MAX_STEPS) {
-    throw new PipelineValidationError(`流水线最多 ${MAX_STEPS} 个步骤，现在有 ${raw.length} 个`, 400);
+  if (raw.length > MAX_PIPELINE_STEPS) {
+    throw new PipelineValidationError(`流水线最多 ${MAX_PIPELINE_STEPS} 个步骤，现在有 ${raw.length} 个`, 400);
   }
   const steps: PipelineStep[] = [];
   for (const item of raw) {
@@ -510,7 +510,7 @@ export class PipelineEngine {
             );
           } else if (step.type === 'archive-pack') {
             const archFmt = step.archiveFormat || 'zip';
-            const archBase = (step.archiveName || 'morpho-pipeline-bundle').replace(/[<>:"/\\|?*]/g, '_');
+            const archBase = (step.archiveName || 'morpho-results').replace(/[<>:"/\\|?*]/g, '_');
             const archExt = archFmt === 'targz' ? 'tar.gz' : archFmt;
 
             // Prepare uniquely named files for archive entries

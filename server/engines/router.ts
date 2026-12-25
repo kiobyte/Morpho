@@ -238,7 +238,7 @@ export class ConversionManager {
     providedJobId?: string
   ): Promise<ConversionResult> {
     const upload = this.uploads.get(uploadId);
-    if (!upload) throw new ConversionValidationError('源文件已失效，请重新装载', 404);
+    if (!upload) throw new ConversionValidationError('源文件已失效，请重新添加', 404);
 
     const targetDef = FORMAT_BY_ID[targetFormat];
     if (!targetDef) throw new ConversionValidationError(`未知目标格式: ${targetFormat}`, 400);
@@ -741,7 +741,7 @@ export class ConversionManager {
     const records: StoredUpload[] = [];
     for (const id of uploadIds) {
       const rec = this.uploads.get(id);
-      if (!rec) throw new ConversionValidationError(`找不到待合并的文件 (${id})，请重新装载`, 404);
+      if (!rec) throw new ConversionValidationError(`找不到待合并的文件 (${id})，请重新添加`, 404);
       if (rec.sourceFormat !== 'pdf') {
         throw new ConversionValidationError(`文件 ${rec.originalName} 不是 PDF 格式，无法参与 PDF 合并`, 400);
       }
@@ -784,7 +784,7 @@ export class ConversionManager {
     const records: StoredUpload[] = [];
     for (const id of uploadIds) {
       const rec = this.uploads.get(id);
-      if (!rec) throw new ConversionValidationError(`找不到待合成的图片 (${id})，请重新装载`, 404);
+      if (!rec) throw new ConversionValidationError(`找不到待合成的图片 (${id})，请重新添加`, 404);
       if (getCategoryForFormat(rec.sourceFormat) !== 'image') {
         throw new ConversionValidationError(`文件 ${rec.originalName} 不是图像格式，无法合成 PDF`, 400);
       }
@@ -827,7 +827,7 @@ export class ConversionManager {
     providedJobId?: string
   ): Promise<ConversionResult> {
     const rec = this.uploads.get(uploadId);
-    if (!rec) throw new ConversionValidationError('源 PDF 文件已失效，请重新装载', 404);
+    if (!rec) throw new ConversionValidationError('源 PDF 文件已失效，请重新添加', 404);
     if (rec.sourceFormat !== 'pdf') {
       throw new ConversionValidationError(`文件 ${rec.originalName} 不是 PDF 格式，无法执行拆分`, 400);
     }
@@ -870,7 +870,7 @@ export class ConversionManager {
     providedJobId?: string
   ): Promise<ConversionResult> {
     const rec = this.uploads.get(uploadId);
-    if (!rec) throw new ConversionValidationError('源 PDF 文件已失效，请重新装载', 404);
+    if (!rec) throw new ConversionValidationError('源 PDF 文件已失效，请重新添加', 404);
     if (rec.sourceFormat !== 'pdf') {
       throw new ConversionValidationError(`文件 ${rec.originalName} 不是 PDF 格式，无法执行压缩`, 400);
     }

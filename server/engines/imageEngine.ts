@@ -624,7 +624,7 @@ export async function convertImage(
       !(targetFormat === 'pdf' && sourceFormat !== 'jpg') &&
       hasGpsLocation(origMeta.exif)
     ) {
-      warnings.push('照片带有拍摄地点（GPS），结果中同样保留；分享前如需去掉，请打开「清除元数据」');
+      warnings.push('照片带有拍摄地点（GPS），结果中同样保留；分享前如需去掉，请打开“去掉拍摄信息”');
     }
     const isAnimatable = sourceFormat === 'gif' || sourceFormat === 'webp';
     const sourcePages = isAnimatable || sourceFormat === 'tiff' ? (origMeta.pages ?? 1) : 1;
