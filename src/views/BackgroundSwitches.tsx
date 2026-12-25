@@ -1,0 +1,32 @@
+import { useEffect, useState } from 'react';
+import type { BackgroundSettings } from '../types/desktop';
+import { tr } from '../i18n/lang';
+import { SwitchLine } from '../ui/controls';
+
+/** What goes on without a window. Only the desktop app has this. */
+export function BackgroundSwitches() {
+  const [settings, setSettings] = useState<BackgroundSettings | null>(null);
+  useEffect(() => {
+    void window.morphoDesktop?.getBackgroundSettings().then(setSettings);
+  }, []);
+  if (!settings) return null;
+  const change = (patch: Partial<BackgroundSettings>) => void window.morphoDesktop!.updateBackgroundSettings(patch).then(setSettings);
+  return (
+    <div className="space-y-4">
+      <SwitchLine
+        label={tr('关掉窗口后继续监控', 'Keep watching after the window is closed')}
+        hint={tr('缩到任务栏右下角的托盘里', 'Morpho stays in the tray')}
+        checked={settings.keepWatching}
+        onChange={(keepWatching) => change({ keepWatching })}
+      />
+      {settings.canOpenAtLogin && (
+        <SwitchLine
+          label={tr('开机后自动开始', 'Start when you log in')}
+          hint={tr('不弹出窗口', 'Without showing a window')}
+          checked={settings.openAtLogin}
+          onChange={(openAtLogin) => change({ openAtLogin })}
+        />
+      )}
+    </div>
+  );
+}

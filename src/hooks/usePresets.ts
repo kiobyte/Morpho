@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { ConversionOptions, FormatCategory, UserPreset } from '../../shared/types';
+import { tr } from '../i18n/lang';
 
 const PRESETS_CACHE_KEY = 'morpho-user-presets-v1';
 
@@ -29,6 +30,8 @@ export interface CreateUserPresetPayload {
   namingTemplate?: string;
   pinToQuickOverlay?: boolean;
 }
+
+export type PresetStore = ReturnType<typeof usePresets>;
 
 export function usePresets() {
   const [presets, setPresets] = useState<UserPreset[]>(() => loadCachedPresets());
@@ -76,7 +79,7 @@ export function usePresets() {
     });
     const data = (await resp.json().catch(() => ({}))) as { preset?: UserPreset; error?: string };
     if (!resp.ok || !data.preset) {
-      throw new Error(data.error || '保存预设失败');
+      throw new Error(data.error || tr('预设没有保存', 'Could not save the preset'));
     }
     setPresets((prev) => {
       const next = [data.preset!, ...prev.filter((p) => p.id !== data.preset!.id)];
@@ -95,7 +98,7 @@ export function usePresets() {
       });
       const data = (await resp.json().catch(() => ({}))) as { preset?: UserPreset; error?: string };
       if (!resp.ok || !data.preset) {
-        throw new Error(data.error || '更新预设失败');
+        throw new Error(data.error || tr('预设没有更新', 'Could not update the preset'));
       }
       setPresets((prev) => {
         const next = prev.map((p) => (p.id === id ? data.preset! : p));
@@ -132,7 +135,7 @@ export function usePresets() {
       error?: string;
     };
     if (!resp.ok || !Array.isArray(data.presets)) {
-      throw new Error(data.error || '导入预设失败');
+      throw new Error(data.error || tr('预设没有导入', 'Could not import the presets'));
     }
     setPresets(data.presets);
     saveCachedPresets(data.presets);

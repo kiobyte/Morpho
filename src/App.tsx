@@ -1,668 +1,374 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
-import { CheckCircle, WarningCircle } from '@phosphor-icons/react';
-import type { ConversionResult, FormatDefinition, QuickConvertSettings, UploadedFileItem } from '../shared/types';
+import { CheckCircle, Info, WarningCircle, X } from '@phosphor-icons/react';
+import type { FormatCategory, FormatDefinition, QuickConvertSettings, UploadedFileItem } from '../shared/types';
 import { useTheme } from './hooks/useTheme';
 import { useConverter, type HistoryRecord } from './hooks/useConverter';
+import { usePipeline } from './hooks/usePipeline';
 import { usePresets } from './hooks/usePresets';
+import { rememberFormats } from './form/formats';
+import { applyLang, getLang, said, saveLang, tr, type Lang } from './i18n/lang';
+import { Inspector } from './inspect/Inspector';
+import { CommandPalette } from './overlay/CommandPalette';
+import { PasteDialog } from './overlay/PasteDialog';
+import { ErrorBoundary } from './ui/ErrorBoundary';
+import { TitleBar, type Page } from './ui/TitleBar';
+import { IconButton, isComposing, isTyping } from './ui/controls';
+import { layerOpen } from './ui/layers';
+import { Convert } from './views/Convert';
+import { Empty } from './views/Empty';
+import { isBusy } from './views/FileList';
+import { Formats } from './views/Formats';
+import { History } from './views/History';
+import { Pipeline } from './views/Pipeline';
+import { Settings } from './views/Settings';
+import { Watch } from './views/Watch';
+import { fromFiles, pickFiles, type Picked } from './utils/readFiles';
 import { soundEngine } from './utils/soundEngine';
-import { EASE_EXPO_OUT } from './utils/motionConfig';
-import type { Lang } from './i18n/strings';
-import { Sidebar, type AppSection } from './components/Sidebar';
-import { TitleBar } from './components/TitleBar';
-import { ConvertWorkspace } from './components/ConvertWorkspace';
-import { PipelineStudioView } from './components/PipelineStudioView';
-import { WatchFolderView } from './components/WatchFolderView';
-import { FormatDirectoryView } from './components/FormatDirectoryView';
-import { HistoryView } from './components/HistoryView';
-import { SettingsView } from './components/SettingsView';
-import { InspectorDrawer } from './components/InspectorDrawer';
-import { PasteCodeModal } from './components/PasteCodeModal';
-import { CommandPalette } from './components/CommandPalette';
-import { DropPortalOverlay } from './components/DropPortalOverlay';
+
+/** The system names the type of a dragged file, but not its name. */
+function categoryOfDrag(data: DataTransfer | null): FormatCategory | 'unknown' {
+  const type = Array.from(data?.items ?? []).find((i) => i.kind === 'file')?.type ?? '';
+  if (/^image\//.test(type)) return 'image';
+  if (/^video\//.test(type)) return 'video';
+  if (/^audio\//.test(type)) return 'audio';
+  if (/zip|compressed|tar|rar|7z/.test(type)) return 'archive';
+  if (/json|xml|csv|yaml|spreadsheet|excel/.test(type)) return 'data';
+  if (/pdf|word|document|^text\//.test(type)) return 'document';
+  return 'unknown';
+}
 
 export function App() {
-  const { theme, setTheme, toggleTheme } = useTheme();
-  const [lang, setLang] = useState<Lang>(() => {
-    try {
-      return localStorage.getItem('morpho-lang') === 'en' ? 'en' : 'zh';
-    } catch {
-      return 'zh';
+  const { theme, setTheme } = useTheme();
+  const dark = theme === 'dark';
+  const [lang, setLangState] = useState<Lang>(getLang);
+  applyLang(lang);
+
+  const [page, setPage] = useState<Page>('convert');
+  const [watching, setWatching] = useState(0);
+  const [dragged, setDragged] = useState<FormatCategory | 'unknown' | null>(null);
+  const [pasting, setPasting] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [inspected, setInspected] = useState<{ id: string } | { snapshot: UploadedFileItem } | null>(null);
+  const [quick, setQuick] = useState<QuickConvertSettings>({ enabled: true, shortcut: 'Alt+Q', holdMode: 'smart', registered: false });
+  const [sound, setSoundState] = useState(soundEngine.enabled);
+
+  const conv = useConverter();
+  const presets = usePresets();
+  const pipeline = usePipeline(conv);
+  if (conv.capabilities) rememberFormats(conv.capabilities.formats);
+
+  const latest = useRef({ conv, page });
+  latest.current = { conv, page };
+  const dropRef = useRef<((picked: Picked) => void) | null>(null);
+
+  const browse = useCallback(async (target?: string, only?: FormatDefinition) => {
+    const picked = await pickFiles(only);
+    if (!picked) return;
+    setPage('convert');
+    await latest.current.conv.addFiles(picked, target);
+  }, []);
+
+  const inspect = useCallback((item: UploadedFileItem) => {
+    latest.current.conv.dismissToast();
+    setInspected({ id: item.id });
+  }, []);
+
+  const inspectRecord = useCallback((record: HistoryRecord) => {
+    const { conv } = latest.current;
+    conv.dismissToast();
+    const live = conv.items.find((i) => i.result?.jobId === record.result.jobId);
+    if (live) {
+      setInspected({ id: live.id });
+      return;
     }
-  });
-  const [activeSection, setActiveSection] = useState<AppSection>('convert');
-  const [activeWatchCount, setActiveWatchCount] = useState(0);
-  const [soundOn, setSoundOn] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('morpho-sound');
-      const val = saved === null ? true : saved === 'true';
-      soundEngine.enabled = val;
-      return val;
-    } catch {
-      return true;
-    }
-  });
-  const [isGlobalDragging, setIsGlobalDragging] = useState(false);
-  const [pasteOpen, setPasteOpen] = useState(false);
-  const [commandOpen, setCommandOpen] = useState(false);
-  const [inspectItemId, setInspectItemId] = useState<string | null>(null);
-  const [vaultInspectSnapshot, setVaultInspectSnapshot] = useState<UploadedFileItem | null>(null);
-  const [quickSettings, setQuickSettings] = useState<QuickConvertSettings>({
-    enabled: true,
-    shortcut: 'Alt+Q',
-    holdMode: 'smart',
-    registered: false,
-  });
+    const { result } = record;
+    setInspected({
+      snapshot: {
+        id: record.uploadId,
+        originalName: record.originalName,
+        sourceFormat: record.sourceFormat,
+        category: record.sourceCategory,
+        size: result.sourceSize,
+        mimeType: result.mimeType,
+        metadata: record.sourceMetadata,
+        previewUrl: record.sourcePreviewUrl,
+        textSnippet: record.sourceTextSnippet,
+        targetFormat: result.outputFormat,
+        options: {},
+        status: 'done',
+        progress: 100,
+        result,
+        createdAt: record.completedAt,
+      },
+    });
+  }, []);
+
+  // Files can be dropped, and pasted, anywhere
+  useEffect(() => {
+    let depth = 0;
+    const hasFiles = (e: DragEvent) => Boolean(e.dataTransfer?.types.includes('Files'));
+    const enter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      depth++;
+      if (depth === 1) setDragged(categoryOfDrag(e.dataTransfer));
+    };
+    const leave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDragged(null);
+    };
+    const over = (e: DragEvent) => hasFiles(e) && e.preventDefault();
+    const drop = (e: DragEvent) => {
+      depth = 0;
+      setDragged(null);
+      const files = Array.from(e.dataTransfer?.files ?? []);
+      if (files.length === 0) return;
+      e.preventDefault();
+      const picked = fromFiles(files);
+      if (dropRef.current) return dropRef.current(picked);
+      setPage('convert');
+      void latest.current.conv.addFiles(picked);
+    };
+    const key = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || isComposing(e)) return;
+      if (e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearching((v) => !v);
+      } else if (e.key === 'Enter' && latest.current.page === 'convert' && !layerOpen()) {
+        e.preventDefault();
+        if (!latest.current.conv.items.some(isBusy)) void latest.current.conv.convertAllPending();
+      }
+    };
+    const paste = (e: ClipboardEvent) => {
+      if (layerOpen() || isTyping(e.target)) return;
+      const files = Array.from(e.clipboardData?.files ?? []);
+      const text = e.clipboardData?.getData('text/plain') ?? '';
+      if (files.length === 0 && !text.trim()) return;
+      e.preventDefault();
+      setPage('convert');
+      if (files.length > 0) void latest.current.conv.addFiles(fromFiles(files));
+      else void latest.current.conv.uploadRawText(text);
+    };
+    window.addEventListener('dragenter', enter);
+    window.addEventListener('dragleave', leave);
+    window.addEventListener('dragover', over);
+    window.addEventListener('drop', drop);
+    window.addEventListener('keydown', key);
+    window.addEventListener('paste', paste);
+    return () => {
+      window.removeEventListener('dragenter', enter);
+      window.removeEventListener('dragleave', leave);
+      window.removeEventListener('dragover', over);
+      window.removeEventListener('drop', drop);
+      window.removeEventListener('keydown', key);
+      window.removeEventListener('paste', paste);
+    };
+  }, []);
 
   useEffect(() => {
     fetch('/api/watch/rules')
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { rules?: Array<{ enabled?: boolean }> } | null) => {
-        if (data?.rules) {
-          setActiveWatchCount(data.rules.filter((x) => x.enabled).length);
-        }
-      })
+      .then((data: { rules?: Array<{ enabled?: boolean }> } | null) => data?.rules && setWatching(data.rules.filter((x) => x.enabled).length))
       .catch(() => {});
   }, []);
 
-  const conv = useConverter();
-  const presetStore = usePresets();
-  const convRef = useRef(conv);
-  convRef.current = conv;
-  const activeSectionRef = useRef(activeSection);
-  activeSectionRef.current = activeSection;
-  const pasteOpenRef = useRef(pasteOpen);
-  pasteOpenRef.current = pasteOpen;
-  const commandOpenRef = useRef(commandOpen);
-  commandOpenRef.current = commandOpen;
-
-  const formatById = useMemo<Record<string, FormatDefinition>>(() => {
-    if (!conv.capabilities) return {};
-    return Object.fromEntries(conv.capabilities.formats.map((f) => [f.id, f]));
-  }, [conv.capabilities]);
-
-  const inspectItem: UploadedFileItem | null = useMemo(() => {
-    if (vaultInspectSnapshot) return vaultInspectSnapshot;
-    return conv.items.find((i) => i.id === inspectItemId) ?? null;
-  }, [conv.items, inspectItemId, vaultInspectSnapshot]);
-
-  const openInspectorForItem = (item: UploadedFileItem) => {
-    conv.dismissToast();
-    setVaultInspectSnapshot(null);
-    setInspectItemId(item.id);
-  };
-
-  const openInspectorForHistory = (rec: HistoryRecord) => {
-    conv.dismissToast();
-    const live = conv.items.find((i) => i.result?.jobId === rec.result.jobId);
-    if (live) {
-      setVaultInspectSnapshot(null);
-      setInspectItemId(live.id);
-      return;
-    }
-    setInspectItemId(null);
-    setVaultInspectSnapshot({
-      id: rec.uploadId,
-      originalName: rec.originalName,
-      sourceFormat: rec.sourceFormat,
-      category: rec.sourceCategory,
-      size: rec.result.sourceSize,
-      mimeType: rec.result.mimeType,
-      metadata: rec.sourceMetadata,
-      previewUrl: rec.sourcePreviewUrl,
-      textSnippet: rec.sourceTextSnippet,
-      targetFormat: rec.result.outputFormat,
-      options: {},
-      status: 'done',
-      progress: 100,
-      result: rec.result,
-      createdAt: rec.completedAt,
-    });
-  };
-
-  const handleChangeLang = (next: Lang) => {
-    setLang(next);
-    try {
-      localStorage.setItem('morpho-lang', next);
-    } catch {}
-  };
-
-  const toggleSound = () => {
-    setSoundOn((prev) => {
-      const next = !prev;
-      soundEngine.enabled = next;
-      try {
-        localStorage.setItem('morpho-sound', String(next));
-      } catch {}
-      if (next) soundEngine.playClick(640);
-      return next;
-    });
-  };
-
-  // Single global drag-and-drop, Ctrl+K, Ctrl+Enter, Ctrl+V clipboard paste
+  // What the quick-convert window did
   useEffect(() => {
-    let dragDepth = 0;
-    const hasDraggedFiles = (dt: DataTransfer | null | undefined) =>
-      Boolean(dt && (dt.files?.length > 0 || Array.from(dt.types || []).includes('Files')));
-
-    const onDragEnter = (e: DragEvent) => {
-      if (hasDraggedFiles(e.dataTransfer)) {
-        dragDepth++;
-        setIsGlobalDragging(true);
-      }
-    };
-    const onDragLeave = (e: DragEvent) => {
-      if (hasDraggedFiles(e.dataTransfer)) {
-        dragDepth = Math.max(0, dragDepth - 1);
-        if (dragDepth === 0) setIsGlobalDragging(false);
-      }
-    };
-    const onDragOver = (e: DragEvent) => {
-      if (hasDraggedFiles(e.dataTransfer)) {
-        e.preventDefault();
-      }
-    };
-    const onDrop = (e: DragEvent) => {
-      dragDepth = 0;
-      setIsGlobalDragging(false);
-      if (e.dataTransfer?.files?.length) {
-        e.preventDefault();
-        if (activeSectionRef.current === 'pipeline') {
-          window.dispatchEvent(
-            new CustomEvent('morpho:pipeline-drop-files', {
-              detail: Array.from(e.dataTransfer.files),
-            })
-          );
-          return;
-        }
-        setActiveSection('convert');
-        convRef.current.uploadFiles(e.dataTransfer.files);
-      }
-    };
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setCommandOpen((v) => !v);
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && activeSectionRef.current === 'convert') {
-        e.preventDefault();
-        convRef.current.convertAllPending();
-      }
-    };
-
-    const onPaste = (e: ClipboardEvent) => {
-      if (pasteOpenRef.current || commandOpenRef.current) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
-        return;
-      }
-      const directFiles = e.clipboardData?.files ? Array.from(e.clipboardData.files) : [];
-      const itemFiles =
-        directFiles.length === 0 && e.clipboardData?.items
-          ? Array.from(e.clipboardData.items)
-              .filter((item) => item.kind === 'file')
-              .map((item) => item.getAsFile())
-              .filter((f): f is File => Boolean(f))
-          : [];
-      const files = directFiles.length > 0 ? directFiles : itemFiles;
-      if (files.length > 0) {
-        e.preventDefault();
-        setActiveSection('convert');
-        convRef.current.uploadFiles(files);
-        return;
-      }
-      const text = e.clipboardData?.getData('text/plain');
-      if (text && text.trim().length > 0) {
-        e.preventDefault();
-        setActiveSection('convert');
-        convRef.current.uploadRawText(text);
-      }
-    };
-
-    window.addEventListener('dragenter', onDragEnter);
-    window.addEventListener('dragleave', onDragLeave);
-    window.addEventListener('dragover', onDragOver);
-    window.addEventListener('drop', onDrop);
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('paste', onPaste);
-
+    const desktop = window.morphoDesktop;
+    if (!desktop) return;
+    desktop.getQuickSettings().then(setQuick).catch(() => {});
+    const stopPaths = desktop.onLoadNativePaths((paths) => {
+      if (paths.length === 0) return;
+      setPage('convert');
+      void latest.current.conv.addFiles({ paths });
+    });
+    const stopConverted = desktop.onQuickConverted(({ files, results }) => latest.current.conv.recordResults(files, results));
     return () => {
-      window.removeEventListener('dragenter', onDragEnter);
-      window.removeEventListener('dragleave', onDragLeave);
-      window.removeEventListener('dragover', onDragOver);
-      window.removeEventListener('drop', onDrop);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('paste', onPaste);
+      stopPaths();
+      stopConverted();
     };
   }, []);
 
-  // Sync Explorer Quick-Convert settings & events from Electron main process
-  useEffect(() => {
-    const api = window.morphoDesktop;
-    if (!api) return;
-    api.getQuickSettings?.().then((s) => setQuickSettings(s)).catch(() => {});
+  const changeLang = (next: Lang) => {
+    applyLang(next);
+    saveLang(next);
+    setLangState(next);
+  };
+  const changeSound = (on: boolean) => {
+    soundEngine.setEnabled(on);
+    setSoundState(on);
+    soundEngine.playClick(640);
+  };
+  const toggleTheme = () => setTheme(dark ? 'light' : 'dark');
+  const goConvert = useCallback(() => setPage('convert'), []);
 
-    const unsubPaths = api.onLoadNativePaths?.((paths) => {
-      if (paths.length > 0) {
-        setActiveSection('convert');
-        void convRef.current.registerNativePaths(paths);
-      }
-    });
-    const unsubConverted = api.onQuickConverted?.(({ files, results }) => {
-      convRef.current.recordQuickConversions(files, results);
-    });
+  const pages: Array<[Page, string]> = [
+    ['convert', tr('转换', 'Convert')],
+    ['pipeline', tr('流水线', 'Pipelines')],
+    ['watch', tr('监控', 'Watch')],
+    ['history', tr('记录', 'History')],
+    ['formats', tr('格式', 'Formats')],
+  ];
+  const openItem = inspected && ('snapshot' in inspected ? inspected.snapshot : (conv.items.find((i) => i.id === inspected.id) ?? null));
+  const reaching = dragged !== null;
 
-    return () => {
-      unsubPaths?.();
-      unsubConverted?.();
-    };
-  }, []);
-
-  const handleUpdateQuickSettings = async (patch: Partial<QuickConvertSettings>) => {
-    const api = window.morphoDesktop;
-    if (!api?.updateQuickSettings) return;
-    const updated = await api.updateQuickSettings(patch);
-    setQuickSettings(updated);
-    if (updated.enabled && updated.registered === false) {
-      conv.showToast(`快捷键 ${updated.shortcut} 已被其他程序占用，请更换组合`, 'error');
-    } else if (patch.shortcut) {
-      conv.showToast(`资源管理器快转快捷键已更新为 ${updated.shortcut}`, 'success');
+  const body = () => {
+    if (!conv.capabilities) {
+      return conv.loadingCaps ? null : (
+        <section role="alert" className="mx-3 mb-3 grid h-[calc(100%-12px)] place-items-center rounded-[28px] bg-sheet">
+          <div className="text-center">
+            <h1 className="title">{tr('转换引擎没有响应', 'The converter is not answering')}</h1>
+            <button type="button" className="btn btn-main mt-6 h-11 rounded-full px-6" onClick={() => void conv.refreshCapabilities()}>
+              {tr('再试一次', 'Try again')}
+            </button>
+          </div>
+        </section>
+      );
     }
-  };
-
-  const handleTestQuickOverlay = async () => {
-    await window.morphoDesktop?.testQuickOverlay?.();
-  };
-
-  const activeItem = conv.selectedItem;
-  const availableTargets = useMemo(() => {
-    if (!activeItem || !conv.capabilities) return [];
-    return conv.capabilities.conversionMap[activeItem.sourceFormat] || [];
-  }, [activeItem, conv.capabilities]);
-
-  const pendingCount = conv.items.filter((i) => i.status === 'idle' || i.status === 'error' || i.paramsDirty).length;
-  const doneCount = conv.items.filter((i) => i.status === 'done').length;
-
-  const openInspectorForPipelineResult = (
-    result: ConversionResult,
-    inputName: string,
-    sourceFormat: string
-  ) => {
-    conv.dismissToast();
-    setInspectItemId(null);
-    setVaultInspectSnapshot({
-      id: result.jobId,
-      originalName: inputName,
-      sourceFormat,
-      category: result.outputCategory,
-      size: result.sourceSize,
-      mimeType: result.mimeType,
-      metadata: result.metadata,
-      previewUrl: result.previewUrl,
-      textSnippet: result.textPreview,
-      targetFormat: result.outputFormat,
-      options: {},
-      status: 'done',
-      progress: 100,
-      result,
-      createdAt: Date.now(),
-    });
+    switch (page) {
+      case 'pipeline':
+        return <Pipeline pipeline={pipeline} conv={conv} reaching={reaching} dropRef={dropRef} onInspect={inspectRecord} />;
+      case 'watch':
+        return <Watch conv={conv} presets={presets.presets} onCount={setWatching} />;
+      case 'history':
+        return <History conv={conv} onInspect={inspectRecord} onGoConvert={goConvert} />;
+      case 'formats':
+        return <Formats conv={conv} reaching={reaching} dropRef={dropRef} onBrowse={(target, only) => void browse(target, only)} onGoConvert={goConvert} />;
+      case 'settings':
+        return (
+          <Settings
+            conv={conv}
+            presets={presets}
+            lang={lang}
+            onLang={changeLang}
+            theme={theme}
+            onTheme={setTheme}
+            sound={sound}
+            onSound={changeSound}
+            quick={quick}
+            onQuick={async (patch) => {
+              const updated = await window.morphoDesktop?.updateQuickSettings(patch);
+              if (!updated) return;
+              setQuick(updated);
+              if (updated.enabled && updated.registered === false) {
+                conv.showToast(tr(`${updated.shortcut} 已经被别的程序占用，换一个试试`, `${updated.shortcut} is taken by another program. Try a different one`), 'error');
+              }
+            }}
+          />
+        );
+      default:
+        return conv.selectedItem ? (
+          <Convert
+            conv={conv}
+            presets={presets}
+            reaching={reaching}
+            shortcut={quick.enabled && quick.registered ? quick.shortcut : undefined}
+            onAdd={() => void browse()}
+            onInspect={inspect}
+            onMade={inspectRecord}
+          />
+        ) : (
+          <Empty conv={conv} dragged={dragged} onAdd={() => void browse()} onPaste={() => setPasting(true)} />
+        );
+    }
   };
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink)]">
-        {/* Left Spacious Navigation Sidebar (256px, shared-element spring pill) */}
-        <Sidebar
-          activeSection={activeSection}
-          onChangeSection={setActiveSection}
-          lang={lang}
-          queueCount={conv.items.length}
-          activeWatchCount={activeWatchCount}
-          historyCount={conv.history.length}
-          totalFormats={conv.capabilities?.totalFormats ?? 74}
-          outputMode={conv.outputMode}
-          customOutputDir={conv.customOutputDir}
-          defaultOutputDir={conv.defaultOutputDir}
-          onPickOutputFolder={conv.pickOutputFolder}
-          onOpenOutputFolder={conv.openOutputDirectory}
-        />
-
-        {/* Right Main Shell: Clean Top TitleBar + Focused Workspace */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <TitleBar
-            lang={lang}
-            theme={theme}
-            onToggleTheme={() => {
-              soundEngine.playClick(580);
-              toggleTheme();
-            }}
-            onOpenCommand={() => setCommandOpen(true)}
-          />
-
-          <main className="relative min-h-0 flex-1 overflow-hidden">
-            <AnimatePresence mode="wait" initial={false}>
-              {activeSection === 'convert' && (
-                <motion.div
-                  key="sec-convert"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: EASE_EXPO_OUT }}
-                  className="h-full w-full"
-                >
-                  <ConvertWorkspace
-                    items={conv.items}
-                    selectedId={activeItem?.id ?? null}
-                    conversionMap={conv.capabilities?.conversionMap || {}}
-                    formatById={formatById}
-                    hwEncoders={conv.capabilities?.hwEncoders || []}
-                    totalFormats={conv.capabilities?.totalFormats ?? 74}
-                    isGlobalDragging={isGlobalDragging}
-                    uploading={conv.uploading}
-                    pdfToolboxBusy={conv.pdfToolboxBusy}
-                    preferredTarget={conv.preferredTargetOverride}
-                    outputMode={conv.outputMode}
-                    customOutputDir={conv.customOutputDir}
-                    defaultOutputDir={conv.defaultOutputDir}
-                    namingTemplate={conv.namingTemplate}
-                    userPresets={presetStore.presets}
-                    quickShortcut={quickSettings.enabled && quickSettings.registered ? quickSettings.shortcut : undefined}
-                    lang={lang}
-                    onSelect={(id) => conv.setSelectedId(id)}
-                    onSelectTarget={(itemId, tgt) => conv.setTargetFormatForItem(itemId, tgt, false)}
-                    onUpdateOptions={(itemId, patch) => conv.updateItemOptions(itemId, patch)}
-                    onApplyPreset={(preset, scope, itemId) => conv.applyUserPreset(preset, scope, itemId)}
-                    onCreatePreset={async (input) => {
-                      try {
-                        const created = await presetStore.createPreset(input);
-                        if (created) {
-                          conv.showToast(
-                            lang === 'zh'
-                              ? `已保存预设「${created.name}」${created.pinToQuickOverlay ? '（已同步至 Alt+Q）' : ''}`
-                              : `Saved preset "${created.name}"`,
-                            'success'
-                          );
-                        }
-                      } catch (err) {
-                        conv.showToast(err instanceof Error ? err.message : '保存预设失败', 'error');
-                      }
-                    }}
-                    onDeletePreset={async (id) => {
-                      const ok = await presetStore.deletePreset(id);
-                      if (ok) {
-                        conv.showToast(lang === 'zh' ? '已删除预设' : 'Preset deleted', 'info');
-                      }
-                    }}
-                    onRemove={conv.removeItem}
-                    onMoveItem={conv.moveItem}
-                    onClearAll={conv.clearQueue}
-                    onConvertSingle={conv.convertSingleItem}
-                    onCancelSingle={conv.cancelItem}
-                    onConvertAll={conv.convertAllPending}
-                    onReconvertAll={conv.reconvertAll}
-                    onInspect={openInspectorForItem}
-                    onChainBack={conv.chainOutputToInput}
-                    onRevealOutput={(it) => it.result && conv.revealOutput(it.result)}
-                    onSaveOutput={(it) => it.result && conv.saveOrDownloadResult(it.result)}
-                    onOpenOutputDir={conv.openOutputDirectory}
-                    onDownloadZip={() => conv.downloadBatchZip()}
-                    onMergePdfs={async (ids) => {
-                      const rec = await conv.mergePdfItems(ids);
-                      if (rec) openInspectorForHistory(rec);
-                    }}
-                    onCombineImagesToPdf={async (ids, opts) => {
-                      const rec = await conv.combineImagesToPdf(ids, opts);
-                      if (rec) openInspectorForHistory(rec);
-                    }}
-                    onChangeOutputMode={conv.setOutputMode}
-                    onChangeNamingTemplate={conv.setNamingTemplate}
-                    onPickOutputFolder={conv.pickOutputFolder}
-                    onClearPreferredTarget={() => conv.setPreferredTargetOverride(null)}
-                    onBrowseFiles={() => conv.pickNativeFiles()}
-                    onDropFiles={conv.uploadFiles}
-                    onOpenPasteModal={() => setPasteOpen(true)}
-                    onLoadBatchDemo={conv.loadBatchDemo}
-                  />
-                </motion.div>
-              )}
-
-              {activeSection === 'pipeline' && (
-                <motion.div
-                  key="sec-pipeline"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: EASE_EXPO_OUT }}
-                  className="h-full w-full"
-                >
-                  <PipelineStudioView
-                    queueItems={conv.items}
-                    outputMode={conv.outputMode}
-                    customOutputDir={conv.customOutputDir}
-                    lang={lang}
-                    onInspectResult={openInspectorForPipelineResult}
-                    onRevealResult={(r) => conv.revealOutput(r)}
-                    onSaveResult={(r) => conv.saveOrDownloadResult(r)}
-                    onToast={conv.showToast}
-                  />
-                </motion.div>
-              )}
-
-              {activeSection === 'watch' && (
-                <motion.div
-                  key="sec-watch"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: EASE_EXPO_OUT }}
-                  className="h-full w-full"
-                >
-                  <WatchFolderView
-                    userPresets={presetStore.presets}
-                    lang={lang}
-                    onActiveCountChange={setActiveWatchCount}
-                    onToast={conv.showToast}
-                  />
-                </motion.div>
-              )}
-
-              {activeSection === 'formats' && conv.capabilities && (
-                <motion.div
-                  key="sec-formats"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: EASE_EXPO_OUT }}
-                  className="h-full w-full"
-                >
-                  <FormatDirectoryView
-                    capabilities={conv.capabilities}
-                    lang={lang}
-                    onPickFilesForRoute={async (src, tgt) => {
-                      if (!window.morphoDesktop) return false;
-                      const exts = [src.ext, ...(src.aliases || [])];
-                      const outcome = await conv.pickNativeFiles(
-                        [{ name: `${src.label} 文件`, extensions: exts }],
-                        tgt
-                      );
-                      if (outcome === 'picked') setActiveSection('convert');
-                      return outcome !== 'unsupported';
-                    }}
-                    onDropFilesForRoute={async (_src, tgt, files) => {
-                      conv.setPreferredTargetOverride(tgt);
-                      setActiveSection('convert');
-                      await conv.uploadFiles(files, tgt);
-                    }}
-                    onSelectRoutePreset={(_src, tgt) => {
-                      conv.setPreferredTargetOverride(tgt);
-                      if (activeItem && conv.capabilities?.conversionMap[activeItem.sourceFormat]?.includes(tgt)) {
-                        conv.setTargetFormatForItem(activeItem.id, tgt, false);
-                      }
-                      setActiveSection('convert');
-                      conv.showToast(
-                        lang === 'zh'
-                          ? `目标格式已设为 ${tgt.toUpperCase()}`
-                          : `Target format set to ${tgt.toUpperCase()}`,
-                        'info'
-                      );
-                    }}
-                  />
-                </motion.div>
-              )}
-
-              {activeSection === 'history' && (
-                <motion.div
-                  key="sec-history"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: EASE_EXPO_OUT }}
-                  className="h-full w-full"
-                >
-                  <HistoryView
-                    history={conv.history}
-                    lang={lang}
-                    onDownloadAllZip={(ids) => conv.downloadBatchZip(ids)}
-                    onInspectHistory={openInspectorForHistory}
-                    onRevealHistory={(rec) => conv.revealOutput(rec.result)}
-                    onSaveHistory={(rec) => conv.saveOrDownloadResult(rec.result)}
-                    onChainBack={async (jobId) => {
-                      await conv.chainOutputToInput(jobId);
-                      setActiveSection('convert');
-                    }}
-                    onClearHistory={conv.clearHistory}
-                    onGoConvert={() => setActiveSection('convert')}
-                  />
-                </motion.div>
-              )}
-
-              {activeSection === 'settings' && (
-                <motion.div
-                  key="sec-settings"
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.16, ease: EASE_EXPO_OUT }}
-                  className="h-full w-full"
-                >
-                  <SettingsView
-                    lang={lang}
-                    onChangeLang={handleChangeLang}
-                    theme={theme}
-                    onChangeTheme={setTheme}
-                    soundOn={soundOn}
-                    onToggleSound={toggleSound}
-                    outputMode={conv.outputMode}
-                    customOutputDir={conv.customOutputDir}
-                    defaultOutputDir={conv.defaultOutputDir}
-                    namingTemplate={conv.namingTemplate}
-                    userPresets={presetStore.presets}
-                    capabilities={conv.capabilities}
-                    quickSettings={quickSettings}
-                    onUpdateQuickSettings={handleUpdateQuickSettings}
-                    onTestQuickOverlay={handleTestQuickOverlay}
-                    onChangeOutputMode={conv.setOutputMode}
-                    onChangeNamingTemplate={conv.setNamingTemplate}
-                    onTogglePresetPin={async (preset) => {
-                      await presetStore.updatePreset(preset.id, { pinToQuickOverlay: !preset.pinToQuickOverlay });
-                    }}
-                    onDeletePreset={async (id) => {
-                      const ok = await presetStore.deletePreset(id);
-                      if (ok) conv.showToast(lang === 'zh' ? '已删除预设' : 'Preset deleted', 'info');
-                    }}
-                    onImportPresets={presetStore.importPresets}
-                    onPickOutputFolder={conv.pickOutputFolder}
-                    onOpenOutputFolder={conv.openOutputDirectory}
-                    onRefreshCapabilities={conv.refreshCapabilities}
-                  />
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </main>
-        </div>
-
-        {/* Global Magnetic Drag-and-Drop Portal */}
-        <DropPortalOverlay
-          visible={isGlobalDragging}
-          targetMode={activeSection === 'pipeline' ? 'pipeline' : 'convert'}
-          lang={lang}
-        />
-
-        {/* Modals & Drawers */}
-        <InspectorDrawer
-          item={inspectItem}
-          lang={lang}
-          onClose={() => {
-            setInspectItemId(null);
-            setVaultInspectSnapshot(null);
-          }}
-          onChainBack={conv.chainOutputToInput}
-          onRevealOutput={(it) => it.result && conv.revealOutput(it.result)}
-          onSaveOutput={(it) => it.result && conv.saveOrDownloadResult(it.result)}
-          onLiveReconvert={vaultInspectSnapshot ? undefined : conv.reconvertWithChanges}
-        />
-
-        <PasteCodeModal
-          open={pasteOpen}
-          lang={lang}
-          onClose={() => setPasteOpen(false)}
-          onSubmit={async (content, filename) => {
-            setActiveSection('convert');
-            await conv.uploadRawText(content, filename);
-          }}
-        />
-
-        <CommandPalette
-          open={commandOpen}
-          capabilities={conv.capabilities}
-          hasActiveItem={Boolean(activeItem)}
-          validTargetsForActive={availableTargets}
-          pendingCount={pendingCount}
-          doneCount={doneCount}
-          lang={lang}
-          onClose={() => setCommandOpen(false)}
-          onRouteTarget={(tgt) => {
-            if (activeItem) conv.setTargetFormatForItem(activeItem.id, tgt, false);
-            else conv.setPreferredTargetOverride(tgt);
-            setActiveSection('convert');
-          }}
-          onLoadSample={(sid) => {
-            setActiveSection('convert');
-            conv.loadSample(sid);
-          }}
-          onOpenPaste={() => setPasteOpen(true)}
-          onOpenFiles={async () => {
-            const outcome = await conv.pickNativeFiles();
-            if (outcome === 'picked') setActiveSection('convert');
-          }}
-          onConvertAll={conv.convertAllPending}
-          onDownloadZip={() => conv.downloadBatchZip()}
-          onClearQueue={conv.clearQueue}
+      <div className="flex h-screen w-screen flex-col overflow-hidden">
+        <TitleBar
+          page={page}
+          pages={pages}
+          counts={{ convert: conv.items.length, watch: watching, pipeline: 0 }}
+          dark={dark}
+          onGo={setPage}
+          onSearch={() => setSearching(true)}
           onToggleTheme={toggleTheme}
-          onNavigateSection={(sec) => setActiveSection(sec)}
         />
-
-        {/* Non-Overlapping Floating Status Toast (Dynamic-Island style cleanly below TitleBar) */}
-        <AnimatePresence>
-          {conv.toast && !inspectItem && (
-            <motion.div
-              initial={{ opacity: 0, y: -10, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -8, scale: 0.96 }}
-              transition={{ duration: 0.18, ease: EASE_EXPO_OUT }}
-              role="status"
-              aria-live="polite"
-              className="desk-toast fixed top-[60px] left-[calc(50%+128px)] z-40 -translate-x-1/2 flex items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-canvas)]/95 px-4 py-2 text-[13px] font-medium text-[var(--ink)] backdrop-blur-md pointer-events-none"
-            >
-              {conv.toast.tone === 'success' && <CheckCircle size={16} weight="fill" className="text-[var(--success)]" />}
-              {conv.toast.tone === 'error' && <WarningCircle size={16} weight="fill" className="text-[var(--danger)]" />}
-              <span>{conv.toast.message}</span>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        <Notices list={conv.capabilities?.notices ?? []} />
+        <main className="relative min-h-0 flex-1">
+          <ErrorBoundary resetKey={page}>
+            <div key={page} className="page h-full">
+              {body()}
+            </div>
+          </ErrorBoundary>
+        </main>
       </div>
+
+      <Inspector
+        item={openItem}
+        conv={conv}
+        live={Boolean(inspected && 'id' in inspected)}
+        onClose={() => setInspected(null)}
+        onGoConvert={goConvert}
+      />
+      <PasteDialog
+        open={pasting}
+        onClose={() => setPasting(false)}
+        onSubmit={async (content, filename) => {
+          setPage('convert');
+          await conv.uploadRawText(content, filename);
+        }}
+      />
+      <CommandPalette
+        open={searching}
+        conv={conv}
+        dark={dark}
+        pages={[...pages, ['settings', tr('设置', 'Settings')]]}
+        onClose={() => setSearching(false)}
+        onGo={setPage}
+        onAdd={() => void browse()}
+        onPaste={() => setPasting(true)}
+        onToggleTheme={toggleTheme}
+      />
+      <Toast toast={conv.toast} onClose={conv.dismissToast} />
     </MotionConfig>
   );
 }
+
+/** Problems found at startup, such as a damaged settings file. */
+function Notices({ list }: { list: string[] }) {
+  const [closed, setClosed] = useState(false);
+  if (closed || list.length === 0) return null;
+  return (
+    <div role="alert" className="mx-3 mb-2 flex items-start gap-3 rounded-2xl bg-sheet py-2.5 pl-5 pr-2">
+      <WarningCircle size={18} weight="fill" className="mt-1.5 shrink-0 text-warn" />
+      <div className="copyable flex-1 self-center">
+        {list.map((text) => (
+          <p key={text}>{said(text)}</p>
+        ))}
+      </div>
+      <IconButton label={tr('知道了', 'Dismiss')} onClick={() => setClosed(true)}>
+        <X size={16} />
+      </IconButton>
+    </div>
+  );
+}
+
+function Toast({ toast, onClose }: { toast: { message: string; tone: 'info' | 'success' | 'error' } | null; onClose: () => void }) {
+  const Symbol = toast?.tone === 'success' ? CheckCircle : toast?.tone === 'error' ? WarningCircle : Info;
+  return (
+    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex justify-center px-6">
+      <AnimatePresence mode="popLayout">
+        {toast && (
+          <motion.div
+            key={toast.message}
+            initial={{ opacity: 0, y: 14, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
+            transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}
+            className="pointer-events-auto flex max-w-[640px] items-center gap-2.5 rounded-2xl bg-ink py-2.5 pl-4 pr-2 text-sheet shadow-[var(--lift)]"
+          >
+            <Symbol size={18} weight="fill" className="shrink-0" />
+            <span className="copyable">{toast.message}</span>
+            <button type="button" aria-label={tr('关闭', 'Close')} onClick={onClose} className="grid size-7 shrink-0 place-items-center rounded-lg opacity-70 hover:opacity-100">
+              <X size={14} weight="bold" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+

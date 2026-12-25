@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ConversionOptions,
-  ConversionRecipe,
   ConversionResult,
   EngineCapabilities,
   PdfImageEncoding,
@@ -11,8 +10,11 @@ import type {
   UserPreset,
 } from '../../shared/types';
 import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
+import { plural, said, tr } from '../i18n/lang';
+import { readFiles, type Picked, type SkippedFile } from '../utils/readFiles';
 import { soundEngine } from '../utils/soundEngine';
 
+const HISTORY_LIMIT = 200;
 const HISTORY_STORAGE_KEY = 'morpho-history-v1';
 const PREFS_STORAGE_KEY = 'morpho-prefs-v1';
 
@@ -49,7 +51,7 @@ function loadPersistedHistory(): HistoryRecord[] {
     const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as HistoryRecord[]).slice(0, 100) : [];
+    return Array.isArray(parsed) ? (parsed as HistoryRecord[]).slice(0, HISTORY_LIMIT) : [];
   } catch {
     return [];
   }
@@ -57,7 +59,7 @@ function loadPersistedHistory(): HistoryRecord[] {
 
 function persistHistorySafe(records: HistoryRecord[]): void {
   try {
-    const compact = records.slice(0, 100).map((r) => ({
+    const compact = records.slice(0, HISTORY_LIMIT).map((r) => ({
       ...r,
       sourceTextSnippet: r.sourceTextSnippet?.slice(0, 3000),
       result: {
@@ -85,13 +87,6 @@ export interface HistoryRecord {
   chainFrom?: UploadedFileItem['chainFrom'];
   result: ConversionResult;
   completedAt: number;
-}
-
-export interface BakeOffEntry {
-  targetFormat: string;
-  status: 'running' | 'done' | 'error';
-  result?: ConversionResult;
-  error?: string;
 }
 
 function makeDefaultOptions(targetFormat: string, sourceFormat?: string): ConversionOptions {
@@ -136,13 +131,14 @@ function makeDefaultOptions(targetFormat: string, sourceFormat?: string): Conver
   return {};
 }
 
+export type Converter = ReturnType<typeof useConverter>;
+
 export function useConverter() {
   const initialPrefs = useMemo(() => loadPersistedPrefs(), []);
   const [capabilities, setCapabilities] = useState<EngineCapabilities | null>(null);
   const [loadingCaps, setLoadingCaps] = useState(true);
   const [items, setItems] = useState<UploadedFileItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [syncSameCategory, setSyncSameCategory] = useState(false);
   const [history, setHistory] = useState<HistoryRecord[]>(() => loadPersistedHistory());
   const [uploading, setUploading] = useState(false);
   const [pdfToolboxBusy, setPdfToolboxBusy] = useState<'merge' | 'images-to-pdf' | null>(null);
@@ -158,7 +154,7 @@ export function useConverter() {
   const cancelledItemIdsRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
-    setToast({ message, tone });
+    setToast({ message: tone === 'error' ? said(message) : message, tone });
   }, []);
 
   const dismissToast = useCallback(() => setToast(null), []);
@@ -178,7 +174,7 @@ export function useConverter() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), 3000);
+    const t = window.setTimeout(() => setToast(null), toast.tone === 'error' ? 7000 : 4000);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -230,98 +226,45 @@ export function useConverter() {
     [capabilities, preferredTargetOverride]
   );
 
-  const reportLoaded = useCallback(
-    (count: number, skipped: Array<{ name: string; reason: string }> = []) => {
-      if (skipped.length === 0) return showToast(`已装载 ${count} 个文件`, 'success');
-      const more = skipped.length > 1 ? ` 等 ${skipped.length} 个文件` : '';
-      showToast(`已装载 ${count} 个文件；跳过 ${skipped[0].name}${more}：${skipped[0].reason}`, 'info');
+  const reportSkipped = useCallback(
+    (count: number, skipped: SkippedFile[]) => {
+      if (skipped.length === 0) return; // the files appear in the list
+      const [first] = skipped;
+      const more = skipped.length > 1 ? tr(` 等 ${skipped.length} 个文件`, ` and ${skipped.length - 1} more`) : '';
+      showToast(
+        tr(`加入了 ${count} 个文件，跳过 ${first.name}${more}：${first.reason}`, `Added ${plural(count, 'file')}. Skipped ${first.name}${more}: ${said(first.reason)}`),
+        'info'
+      );
     },
     [showToast]
   );
 
-  const registerNativePaths = useCallback(
-    async (paths: string[], explicitTarget?: string) => {
-      if (!paths.length) return;
+  /** New files go to the end of the list and the first of them is shown. */
+  const addItems = useCallback((added: UploadedFileItem[]) => {
+    if (added.length === 0) return;
+    setItems((prev) => [...prev, ...added]);
+    setSelectedId(added[0].id);
+    soundEngine.playSnap();
+  }, []);
+
+  const addFiles = useCallback(
+    async (picked: Picked, explicitTarget?: string) => {
       setUploading(true);
       try {
-        const res = await fetch('/api/register-paths', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ paths }),
+        let first: string | undefined;
+        const { files, skipped } = await readFiles(picked, (batch) => {
+          addItems(batch.map((f) => hydrateUploaded(f, explicitTarget)));
+          first ??= batch[0]?.id;
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || '装载失败');
-        const newItems: UploadedFileItem[] = data.files.map(
-          (f: Omit<UploadedFileItem, 'options' | 'status' | 'progress'>) =>
-            hydrateUploaded(f, explicitTarget)
-        );
-        setItems((prev) => [...newItems, ...prev]);
-        setSelectedId(newItems[0]?.id ?? null);
-        soundEngine.playSnap();
-        reportLoaded(newItems.length, data.skipped);
+        if (first) setSelectedId(first);
+        reportSkipped(files.length, skipped);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '文件装载失败', 'error');
+        showToast(err instanceof Error ? err.message : tr('没能读取文件', 'Could not read the files'), 'error');
       } finally {
         setUploading(false);
       }
     },
-    [hydrateUploaded, reportLoaded, showToast]
-  );
-
-  const uploadFiles = useCallback(
-    async (files: FileList | File[], explicitTarget?: string) => {
-      const list = Array.from(files);
-      if (list.length === 0) return;
-
-      // In Electron desktop mode, resolve native OS file paths directly (zero copy!)
-      if (window.morphoDesktop) {
-        const resolvedPaths = list
-          .map((f) => window.morphoDesktop!.getPathForFile(f))
-          .filter((p) => p.length > 0);
-        if (resolvedPaths.length === list.length) {
-          await registerNativePaths(resolvedPaths, explicitTarget);
-          return;
-        }
-      }
-
-      setUploading(true);
-      try {
-        const form = new FormData();
-        list.forEach((f) => form.append('files', f));
-        const res = await fetch('/api/upload', { method: 'POST', body: form });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || '装载失败');
-        const newItems: UploadedFileItem[] = data.files.map(
-          (f: Omit<UploadedFileItem, 'options' | 'status' | 'progress'>) =>
-            hydrateUploaded(f, explicitTarget)
-        );
-        setItems((prev) => [...newItems, ...prev]);
-        setSelectedId(newItems[0]?.id ?? null);
-        soundEngine.playSnap();
-        reportLoaded(newItems.length, data.skipped);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : '文件装载失败', 'error');
-      } finally {
-        setUploading(false);
-      }
-    },
-    [hydrateUploaded, registerNativePaths, reportLoaded, showToast]
-  );
-
-  const pickNativeFiles = useCallback(
-    async (
-      filters?: Array<{ name: string; extensions: string[] }>,
-      explicitTarget?: string
-    ): Promise<'picked' | 'canceled' | 'unsupported'> => {
-      if (!window.morphoDesktop) return 'unsupported';
-      const paths = await window.morphoDesktop.openFiles(filters);
-      if (paths.length > 0) {
-        await registerNativePaths(paths, explicitTarget);
-        return 'picked';
-      }
-      return 'canceled';
-    },
-    [registerNativePaths]
+    [addItems, hydrateUploaded, reportSkipped, showToast]
   );
 
   const pickOutputFolder = useCallback(async () => {
@@ -331,7 +274,7 @@ export function useConverter() {
       setCustomOutputDir(folder);
       setOutputMode('custom');
       soundEngine.playSnap();
-      showToast(`输出目录已设为 ${folder}`, 'info');
+      showToast(tr(`以后保存到 ${folder}`, `Files will be saved to ${folder}`), 'info');
     }
   }, [showToast]);
 
@@ -345,21 +288,18 @@ export function useConverter() {
           body: JSON.stringify({ content, filename, formatHint }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || '装载失败');
+        if (!res.ok) throw new Error(data.error || tr('装载失败', 'Could not add the files'));
         const item = hydrateUploaded(data.file);
-        setItems((prev) => [item, ...prev]);
-        setSelectedId(item.id);
-        soundEngine.playSnap();
-        showToast(`已识别为 ${item.sourceFormat.toUpperCase()} 并装载`, 'success');
+        addItems([item]);
         return item;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '文本装载失败', 'error');
+        showToast(err instanceof Error ? err.message : tr('文本装载失败', 'Could not add the text'), 'error');
         return null;
       } finally {
         setUploading(false);
       }
     },
-    [hydrateUploaded, showToast]
+    [addItems, hydrateUploaded, showToast]
   );
 
   const loadSample = useCallback(
@@ -368,19 +308,16 @@ export function useConverter() {
       try {
         const res = await fetch(`/api/sample/${encodeURIComponent(sampleId)}`, { method: 'POST' });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || '样本加载失败');
+        if (!res.ok) throw new Error(data.error || tr('示例没有载入', 'Could not load the sample'));
         const item = hydrateUploaded(data.file, explicitTarget);
-        setItems((prev) => [item, ...prev]);
-        setSelectedId(item.id);
-        soundEngine.playSnap();
-        showToast(`已载入 ${item.originalName}`, 'success');
+        addItems([item]);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '样本加载失败', 'error');
+        showToast(err instanceof Error ? err.message : tr('示例没有载入', 'Could not load the sample'), 'error');
       } finally {
         setUploading(false);
       }
     },
-    [hydrateUploaded, showToast]
+    [addItems, hydrateUploaded, showToast]
   );
 
   const loadBatchDemo = useCallback(async () => {
@@ -397,18 +334,15 @@ export function useConverter() {
       );
       const loaded = results.filter((x): x is UploadedFileItem => Boolean(x));
       if (loaded.length > 0) {
-        setItems((prev) => [...loaded, ...prev]);
-        setSelectedId(loaded[0].id);
-        soundEngine.playSnap();
-        showToast(`已装入 ${loaded.length} 个跨模态测试样本`, 'success');
+        addItems(loaded);
       }
     } finally {
       setUploading(false);
     }
-  }, [hydrateUploaded, showToast]);
+  }, [addItems, hydrateUploaded]);
 
   const chainOutputToInput = useCallback(
-    async (jobId: string) => {
+    async (jobId: string, savedPath?: string) => {
       setUploading(true);
       try {
         const parentItem = items.find((i) => i.result?.jobId === jobId);
@@ -417,105 +351,80 @@ export function useConverter() {
         const parentName = parentItem?.originalName ?? parentHist?.originalName ?? 'output';
         const parentFormat = parentItem?.sourceFormat ?? parentHist?.sourceFormat ?? '';
 
-        const res = await fetch(`/api/chain/${encodeURIComponent(jobId)}`, { method: 'POST' });
+        const res = savedPath
+          ? await fetch('/api/register-paths', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ paths: [savedPath] }),
+            })
+          : await fetch(`/api/chain/${encodeURIComponent(jobId)}`, { method: 'POST' });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || '回投失败');
-        const item = hydrateUploaded(data.file, undefined, {
+        if (!res.ok) throw new Error(data.error || tr('没能继续转换', 'Could not pick up the result'));
+        const item = hydrateUploaded(data.file ?? data.files[0], undefined, {
           parentName,
           parentFormat,
           stage: parentStage + 1,
         });
-        setItems((prev) => [item, ...prev]);
-        setSelectedId(item.id);
-        soundEngine.playSnap();
-        showToast(`已将 ${item.originalName} 加入待转换列表`, 'success');
+        addItems([item]);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '回投失败', 'error');
+        showToast(err instanceof Error ? err.message : tr('没能继续转换', 'Could not pick up the result'), 'error');
       } finally {
         setUploading(false);
       }
     },
-    [history, hydrateUploaded, items, showToast]
+    [addItems, history, hydrateUploaded, items, showToast]
   );
 
+  /** `scope: 'category'` changes every file of the same kind that can become this format. */
   const setTargetFormatForItem = useCallback(
-    (itemId: string, targetFormat: string, applyBatchOverride?: boolean) => {
-      soundEngine.playClick(640);
-      const shouldSync = applyBatchOverride ?? syncSameCategory;
+    (itemId: string, targetFormat: string, scope: 'item' | 'category' = 'item') => {
       setItems((prev) => {
         const active = prev.find((i) => i.id === itemId);
         if (!active) return prev;
         return prev.map((it) => {
-          const isMatch =
+          const included =
             it.id === itemId ||
-            (shouldSync &&
+            (scope === 'category' &&
               it.category === active.category &&
               capabilities?.conversionMap[it.sourceFormat]?.includes(targetFormat));
-          if (!isMatch) return it;
-          const changed = it.targetFormat !== targetFormat;
+          if (!included || it.targetFormat === targetFormat) return it;
           return {
             ...it,
             targetFormat,
-            options: { ...makeDefaultOptions(targetFormat, it.sourceFormat) },
-            paramsDirty: it.status === 'done' && changed ? true : it.paramsDirty,
+            options: makeDefaultOptions(targetFormat, it.sourceFormat),
+            paramsDirty: it.status === 'done' || it.paramsDirty,
             status: it.status === 'error' ? 'idle' : it.status,
             error: undefined,
           };
         });
       });
     },
-    [capabilities, syncSameCategory]
+    [capabilities]
   );
 
-  const updateItemOptions = useCallback(
-    (itemId: string, patch: Partial<ConversionOptions>) => {
-      setItems((prev) => {
-        const active = prev.find((i) => i.id === itemId);
-        if (!active) return prev;
-        return prev.map((it) => {
-          const isMatch =
-            it.id === itemId ||
-            (syncSameCategory && it.targetFormat === active.targetFormat && it.category === active.category);
-          if (!isMatch) return it;
-          return {
-            ...it,
-            options: { ...it.options, ...patch },
-            paramsDirty: it.status === 'done' ? true : it.paramsDirty,
-          };
-        });
-      });
-    },
-    [syncSameCategory]
-  );
+  const updateItemOptions = useCallback((itemId: string, patch: Partial<ConversionOptions>) => {
+    setItems((prev) =>
+      prev.map((it) =>
+        it.id === itemId
+          ? { ...it, options: { ...it.options, ...patch }, paramsDirty: it.status === 'done' || it.paramsDirty }
+          : it
+      )
+    );
+  }, []);
 
-  const applyRecipe = useCallback(
-    (itemId: string, recipe: ConversionRecipe) => {
-      soundEngine.playSnap();
-      setItems((prev) => {
-        const active = prev.find((i) => i.id === itemId);
-        if (!active) return prev;
-        return prev.map((it) => {
-          const applicable =
-            it.id === itemId ||
-            (syncSameCategory && recipe.applicableCategories.includes(it.category));
-          if (!applicable) return it;
-          if (!capabilities?.conversionMap[it.sourceFormat]?.includes(recipe.targetFormat)) {
-            return it;
-          }
-          return {
-            ...it,
-            targetFormat: recipe.targetFormat,
-            options: { ...makeDefaultOptions(recipe.targetFormat, it.sourceFormat), ...recipe.options },
-            paramsDirty: it.status === 'done' ? true : false,
-            status: it.status === 'error' ? 'idle' : it.status,
-            error: undefined,
-          };
-        });
-      });
-      showToast(`已应用配方：${recipe.nameZh}`, 'info');
-    },
-    [capabilities, syncSameCategory, showToast]
-  );
+  /** Gives every file of the same kind and with the same target the options of this one. */
+  const copyOptionsToSimilar = useCallback((itemId: string) => {
+    soundEngine.playSnap();
+    setItems((prev) => {
+      const active = prev.find((i) => i.id === itemId);
+      if (!active) return prev;
+      return prev.map((it) =>
+        it.id !== itemId && it.category === active.category && it.targetFormat === active.targetFormat
+          ? { ...it, options: { ...active.options }, paramsDirty: it.status === 'done' || it.paramsDirty }
+          : it
+      );
+    });
+  }, []);
 
   const applyUserPreset = useCallback(
     (
@@ -554,12 +463,9 @@ export function useConverter() {
       if (preset.namingTemplate && scope === 'category') {
         setNamingTemplate(preset.namingTemplate);
       }
-      showToast(
-        scope === 'category'
-          ? `已将预设「${preset.name}」批量应用到同类文件`
-          : `已应用预设「${preset.name}」`,
-        'success'
-      );
+      if (scope === 'category') {
+        showToast(tr(`「${preset.name}」已用于同类文件`, `Applied "${preset.name}" to all files of this kind`), 'success');
+      }
       return appliedCount;
     },
     [capabilities, showToast]
@@ -585,17 +491,11 @@ export function useConverter() {
     });
   }, [stopJob]);
 
-  const moveItem = useCallback((itemId: string, direction: 'up' | 'down') => {
-    soundEngine.playClick(540);
+  const reorderItems = useCallback((ids: string[]) => {
     setItems((prev) => {
-      const idx = prev.findIndex((i) => i.id === itemId);
-      if (idx === -1) return prev;
-      const nextIdx = direction === 'up' ? idx - 1 : idx + 1;
-      if (nextIdx < 0 || nextIdx >= prev.length) return prev;
-      const copy = [...prev];
-      const [moved] = copy.splice(idx, 1);
-      copy.splice(nextIdx, 0, moved);
-      return copy;
+      const byId = new Map(prev.map((it) => [it.id, it]));
+      const ordered = ids.map((id) => byId.get(id)).filter((it): it is UploadedFileItem => Boolean(it));
+      return ordered.length === prev.length ? ordered : prev;
     });
   }, []);
 
@@ -611,27 +511,34 @@ export function useConverter() {
     setHistory([]);
   }, []);
 
-  const recordQuickConversions = useCallback(
-    (files: QuickInspectFile[], results: ConversionResult[]) => {
+  const removeHistory = useCallback((id: string) => setHistory((prev) => prev.filter((r) => r.id !== id)), []);
+
+  const addHistory = useCallback((records: HistoryRecord[]) => {
+    if (records.length > 0) setHistory((prev) => [...records, ...prev].slice(0, HISTORY_LIMIT));
+  }, []);
+
+  /** Results that did not come from the list on the convert page. */
+  const recordResults = useCallback(
+    (sources: Array<Partial<QuickInspectFile> & { id?: string }>, results: ConversionResult[]) => {
       const now = Date.now();
-      const newRecords: HistoryRecord[] = results.map((result, idx) => {
-        const src = files[idx] || files[0];
-        return {
-          id: result.jobId,
-          uploadId: src?.uploadId || result.jobId,
-          originalName: src?.originalName || result.outputName,
-          sourceFormat: src?.sourceFormat || 'txt',
-          sourceCategory: src?.category || result.outputCategory,
-          sourcePreviewUrl: src?.uploadId ? `/api/preview/upload/${src.uploadId}` : undefined,
-          result,
-          completedAt: now + idx,
-        };
-      });
-      if (newRecords.length > 0) {
-        setHistory((prev) => [...newRecords, ...prev].slice(0, 100));
-      }
+      addHistory(
+        results.map((result, i) => {
+          const src = sources[i] ?? sources[0];
+          const uploadId = src?.uploadId ?? src?.id;
+          return {
+            id: result.jobId,
+            uploadId: uploadId ?? result.jobId,
+            originalName: src?.originalName ?? result.outputName,
+            sourceFormat: src?.sourceFormat ?? result.outputFormat,
+            sourceCategory: src?.category ?? result.outputCategory,
+            sourcePreviewUrl: uploadId ? `/api/preview/upload/${uploadId}` : undefined,
+            result,
+            completedAt: now,
+          };
+        })
+      );
     },
-    []
+    [addHistory]
   );
 
   const cancelItem = useCallback(
@@ -652,9 +559,8 @@ export function useConverter() {
             : it
         )
       );
-      showToast('已取消该转换任务', 'info');
     },
-    [showToast, stopJob]
+    [stopJob]
   );
 
   const convertSingleItem = useCallback(
@@ -674,7 +580,7 @@ export function useConverter() {
                 progress: 8,
                 activeJobId: jobId,
                 paramsDirty: false,
-                stageMessage: '正在接入本地引擎...',
+                stageMessage: tr('正在开始', 'Starting'),
                 error: undefined,
               }
             : it
@@ -768,7 +674,7 @@ export function useConverter() {
           );
           return 'cancelled';
         }
-        if (!res.ok) throw new Error(data.error || '转换失败');
+        if (!res.ok) throw new Error(data.error || tr('转换失败', 'Conversion failed'));
 
         const result: ConversionResult = data.result;
         setItems((prev) =>
@@ -780,7 +686,7 @@ export function useConverter() {
                   progress: 100,
                   activeJobId: undefined,
                   paramsDirty: false,
-                  stageMessage: `完成 · ${result.durationMs} ms`,
+                  stageMessage: undefined,
                   engineUsed: result.engineUsed,
                   result,
                 }
@@ -803,7 +709,7 @@ export function useConverter() {
               completedAt: Date.now(),
             },
             ...prev,
-          ].slice(0, 100)
+          ].slice(0, HISTORY_LIMIT)
         );
         return 'done';
       } catch (err) {
@@ -824,11 +730,11 @@ export function useConverter() {
           );
           return 'cancelled';
         }
-        const msg = err instanceof Error ? err.message : '转换发生未知错误';
+        const msg = err instanceof Error ? err.message : tr('转换发生未知错误', 'Something went wrong');
         setItems((prev) =>
           prev.map((it) =>
             it.id === item.id
-              ? { ...it, status: 'error', progress: 0, activeJobId: undefined, error: msg, stageMessage: '失败' }
+              ? { ...it, status: 'error', progress: 0, activeJobId: undefined, error: msg, stageMessage: undefined }
               : it
           )
         );
@@ -864,7 +770,7 @@ export function useConverter() {
     setItems((prev) =>
       prev.map((it) =>
         it.status === 'idle' || it.status === 'error' || it.paramsDirty
-          ? { ...it, status: 'queued', progress: 0, stageMessage: '排队中...' }
+          ? { ...it, status: 'queued', progress: 0, stageMessage: tr('排队中', 'Waiting') }
           : it
       )
     );
@@ -872,29 +778,23 @@ export function useConverter() {
     const { done, failed } = await convertQueue(targets);
     if (failed > 0) {
       soundEngine.playClick(340);
-      showToast(done > 0 ? `部分完成：${done} 个成功，${failed} 个失败` : '文件转换失败，请检查错误详情', 'error');
+      showToast(
+        done > 0
+          ? tr(`${done} 个转换完成，${failed} 个失败`, `${done} converted, ${failed} failed`)
+          : tr(`${failed} 个文件没有转换成功`, `${plural(failed, 'file')} could not be converted`),
+        'error'
+      );
     } else if (done > 0) {
       soundEngine.playComplete();
-      const allVirtual = targets.every((t) => !t.nativePath);
-      const destNote =
-        outputMode === 'custom' && customOutputDir
-          ? customOutputDir.split(/[\\/]/).pop() || '指定目录'
-          : outputMode === 'source' && !allVirtual
-            ? '源文件同目录'
-            : defaultOutputDir.split(/[\\/]/).pop() || 'Morpho Output';
-      showToast(`转换完成：${done} 个文件已保存至 ${destNote}`, 'success');
     }
-  }, [items, convertQueue, showToast, outputMode, customOutputDir, defaultOutputDir]);
+  }, [items, convertQueue, showToast]);
 
   const reconvertAll = useCallback(async () => {
     if (items.length === 0) return;
     soundEngine.playClick(540);
     const { done, failed } = await convertQueue(items);
-    if (failed > 0) showToast(`重新转换：${done} 个已更新，${failed} 个失败`, 'error');
-    else if (done > 0) {
-      soundEngine.playComplete();
-      showToast(`重新转换完成：${done} 个文件已更新`, 'success');
-    }
+    if (failed > 0) showToast(tr(`${done} 个已更新，${failed} 个失败`, `${done} updated, ${failed} failed`), 'error');
+    else if (done > 0) soundEngine.playComplete();
   }, [items, convertQueue, showToast]);
 
   const reconvertWithChanges = useCallback(
@@ -922,88 +822,13 @@ export function useConverter() {
     [items, convertSingleItem]
   );
 
-  const runBakeOff = useCallback(
-    async (item: UploadedFileItem, codecs: string[]): Promise<BakeOffEntry[]> => {
-      return Promise.all(
-        codecs.map(async (fmt): Promise<BakeOffEntry> => {
-          try {
-            const res = await fetch('/api/convert', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uploadId: item.id,
-                targetFormat: fmt,
-                options: { ...makeDefaultOptions(fmt), ...item.options },
-                outputMode,
-                customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
-              }),
-            });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || '转换失败');
-            return { targetFormat: fmt, status: 'done', result: data.result };
-          } catch (err) {
-            return {
-              targetFormat: fmt,
-              status: 'error',
-              error: err instanceof Error ? err.message : '失败',
-            };
-          }
-        })
-      );
-    },
-    [customOutputDir, outputMode]
-  );
-
-  const applyBakeOffWinner = useCallback(
-    (itemId: string, result: ConversionResult) => {
-      soundEngine.playComplete();
-      setItems((prev) =>
-        prev.map((it) =>
-          it.id === itemId
-            ? {
-                ...it,
-                targetFormat: result.outputFormat,
-                status: 'done',
-                progress: 100,
-                paramsDirty: false,
-                engineUsed: result.engineUsed,
-                stageMessage: `竞速胜出 · ${result.durationMs} ms`,
-                result,
-              }
-            : it
-        )
-      );
-      const item = items.find((i) => i.id === itemId);
-      if (item) {
-        setHistory((prev) => [
-          {
-            id: result.jobId,
-            uploadId: item.id,
-            originalName: item.originalName,
-            sourceFormat: item.sourceFormat,
-            sourceCategory: item.category,
-            sourcePreviewUrl: item.previewUrl,
-            sourceTextSnippet: item.textSnippet,
-            sourceMetadata: item.metadata,
-            chainFrom: item.chainFrom,
-            result,
-            completedAt: Date.now(),
-          },
-          ...prev,
-        ]);
-      }
-      showToast(`已采用 ${result.outputFormat.toUpperCase()} 方案`, 'success');
-    },
-    [items, showToast]
-  );
-
   const saveOrDownloadResult = useCallback(
     async (result: ConversionResult) => {
       if (window.morphoDesktop) {
         const dest = await window.morphoDesktop.saveAs(result.jobId, result.outputName);
         if (dest) {
           soundEngine.playSnap();
-          showToast(`已另存至 ${dest}`, 'success');
+          showToast(tr(`已另存到 ${dest}`, `Saved to ${dest}`), 'success');
         }
         return;
       }
@@ -1030,7 +855,7 @@ export function useConverter() {
     const target = outputMode === 'custom' && customOutputDir ? customOutputDir : defaultOutputDir;
     if (window.morphoDesktop && target) {
       const opened = await window.morphoDesktop.openPath(target);
-      if (!opened) showToast(`无法打开文件夹，可能已被移动或删除：${target}`, 'error');
+      if (!opened) showToast(tr(`打不开文件夹，可能已被移动或删除：${target}`, `Could not open the folder. It may have been moved or deleted: ${target}`), 'error');
     }
   }, [customOutputDir, defaultOutputDir, outputMode, showToast]);
 
@@ -1046,7 +871,7 @@ export function useConverter() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jobIds: ids }),
         });
-        if (!res.ok) throw new Error('批量打包失败');
+        if (!res.ok) throw new Error(tr('打包失败', 'Could not make the ZIP'));
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -1056,7 +881,7 @@ export function useConverter() {
         URL.revokeObjectURL(url);
         soundEngine.playSnap();
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '打包失败', 'error');
+        showToast(err instanceof Error ? err.message : tr('打包失败', 'Could not make the ZIP'), 'error');
       }
     },
     [items, showToast]
@@ -1068,7 +893,7 @@ export function useConverter() {
         .map((id) => items.find((i) => i.id === id))
         .filter((i): i is UploadedFileItem => Boolean(i && i.sourceFormat === 'pdf'));
       if (targetItems.length < 2) {
-        showToast('请至少选择 2 份 PDF 文件进行合并', 'error');
+        showToast(tr('至少选 2 份 PDF 才能合并', 'Pick at least 2 PDFs to merge'), 'error');
         return null;
       }
 
@@ -1086,13 +911,13 @@ export function useConverter() {
           }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'PDF 合并失败');
+        if (!res.ok) throw new Error(data.error || tr('PDF 合并失败', 'Could not merge the PDFs'));
         const result: ConversionResult = data.result;
 
         const record: HistoryRecord = {
           id: result.jobId,
           uploadId: targetItems[0].id,
-          originalName: `${targetItems.length} 份 PDF 合并 (${targetItems[0].originalName})`,
+          originalName: tr(`${targetItems[0].originalName} 等 ${targetItems.length} 份 PDF`, `${targetItems[0].originalName} and ${targetItems.length - 1} more`),
           sourceFormat: 'pdf',
           sourceCategory: 'document',
           sourcePreviewUrl: targetItems[0].previewUrl,
@@ -1103,13 +928,11 @@ export function useConverter() {
           result,
           completedAt: Date.now(),
         };
-        setHistory((prev) => [record, ...prev].slice(0, 100));
+        setHistory((prev) => [record, ...prev].slice(0, HISTORY_LIMIT));
         soundEngine.playComplete();
-        const pagesNote = result.metadata?.pages ? `，共 ${result.metadata.pages} 页` : '';
-        showToast(`已合并 ${targetItems.length} 份 PDF${pagesNote}`, 'success');
         return record;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'PDF 合并失败', 'error');
+        showToast(err instanceof Error ? err.message : tr('PDF 合并失败', 'Could not merge the PDFs'), 'error');
         return null;
       } finally {
         setPdfToolboxBusy(null);
@@ -1132,7 +955,7 @@ export function useConverter() {
         .map((id) => items.find((i) => i.id === id))
         .filter((i): i is UploadedFileItem => Boolean(i && i.category === 'image'));
       if (targetItems.length < 1) {
-        showToast('请至少选择 1 张图片以生成多页 PDF', 'error');
+        showToast(tr('先选几张图片', 'Pick some pictures first'), 'error');
         return null;
       }
 
@@ -1153,13 +976,13 @@ export function useConverter() {
           }),
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || '多图合 PDF 失败');
+        if (!res.ok) throw new Error(data.error || tr('图片没能合成 PDF', 'Could not make a PDF of the pictures'));
         const result: ConversionResult = data.result;
 
         const record: HistoryRecord = {
           id: result.jobId,
           uploadId: targetItems[0].id,
-          originalName: `${targetItems.length} 张图片合成 PDF (${targetItems[0].originalName})`,
+          originalName: tr(`${targetItems[0].originalName} 等 ${targetItems.length} 张图片`, `${targetItems[0].originalName} and ${targetItems.length - 1} more`),
           sourceFormat: targetItems[0].sourceFormat,
           sourceCategory: 'image',
           sourcePreviewUrl: targetItems[0].previewUrl,
@@ -1167,12 +990,11 @@ export function useConverter() {
           result,
           completedAt: Date.now(),
         };
-        setHistory((prev) => [record, ...prev].slice(0, 100));
+        setHistory((prev) => [record, ...prev].slice(0, HISTORY_LIMIT));
         soundEngine.playComplete();
-        showToast(`已将 ${targetItems.length} 张图片合成为 ${result.metadata?.pages || targetItems.length} 页 PDF`, 'success');
         return record;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : '多图合 PDF 失败', 'error');
+        showToast(err instanceof Error ? err.message : tr('图片没能合成 PDF', 'Could not make a PDF of the pictures'), 'error');
         return null;
       } finally {
         setPdfToolboxBusy(null);
@@ -1193,8 +1015,6 @@ export function useConverter() {
     selectedItem,
     selectedId,
     setSelectedId,
-    syncSameCategory,
-    setSyncSameCategory,
     history,
     uploading,
     pdfToolboxBusy,
@@ -1211,30 +1031,28 @@ export function useConverter() {
     setNamingTemplate,
     pickOutputFolder,
     openOutputDirectory,
-    pickNativeFiles,
-    registerNativePaths,
-    uploadFiles,
+    addFiles,
+    reportSkipped,
     uploadRawText,
     loadSample,
     loadBatchDemo,
     chainOutputToInput,
     setTargetFormatForItem,
     updateItemOptions,
-    applyRecipe,
+    copyOptionsToSimilar,
     applyUserPreset,
     removeItem,
-    moveItem,
+    reorderItems,
     clearQueue,
     clearHistory,
+    removeHistory,
     refreshCapabilities,
-    recordQuickConversions,
+    recordResults,
     cancelItem,
     convertSingleItem,
     convertAllPending,
     reconvertAll,
     reconvertWithChanges,
-    runBakeOff,
-    applyBakeOffWinner,
     saveOrDownloadResult,
     revealOutput,
     downloadBatchZip,

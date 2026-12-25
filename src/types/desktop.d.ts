@@ -31,6 +31,7 @@ export interface MorphoDesktopAPI {
   getPathForFile: (file: File) => string;
 
   // Folder watching while the window is closed
+  setLanguage?: (lang: 'zh' | 'en') => void;
   getBackgroundSettings: () => Promise<BackgroundSettings>;
   updateBackgroundSettings: (patch: Partial<BackgroundSettings>) => Promise<BackgroundSettings>;
 

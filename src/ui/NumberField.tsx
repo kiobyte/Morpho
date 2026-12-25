@@ -1,4 +1,5 @@
 import { useState, type InputHTMLAttributes } from 'react';
+import { isComposing } from './controls';
 
 interface NumberFieldProps
   extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'value' | 'onChange' | 'min' | 'max'> {
@@ -50,6 +51,7 @@ export function NumberField({
     <input
       {...rest}
       type="number"
+      className={`field ${rest.className ?? ''}`}
       min={min}
       max={Number.isFinite(max) ? max : undefined}
       value={draft ?? value ?? ''}
@@ -59,7 +61,7 @@ export function NumberField({
         onBlur?.(e);
       }}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') finish();
+        if (e.key === 'Enter' && !isComposing(e)) finish();
         onKeyDown?.(e);
       }}
     />

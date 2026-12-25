@@ -1,6 +1,30 @@
+const STORAGE_KEY = 'morpho-sound';
+
 class TactileSoundEngine {
   private ctx: AudioContext | null = null;
-  public enabled = true;
+  enabled = true;
+
+  constructor() {
+    this.recall();
+  }
+
+  /** The quick-convert window stays open for long, so it asks again each time. */
+  recall(): void {
+    try {
+      this.enabled = localStorage.getItem(STORAGE_KEY) !== 'false';
+    } catch {
+      // Storage is blocked: keep the sound on
+    }
+  }
+
+  setEnabled(on: boolean): void {
+    this.enabled = on;
+    try {
+      localStorage.setItem(STORAGE_KEY, String(on));
+    } catch {
+      // Not remembered, but still used
+    }
+  }
 
   private getContext(): AudioContext | null {
     if (!this.enabled || typeof window === 'undefined') return null;

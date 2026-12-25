@@ -1,0 +1,154 @@
+import { useRef, useState } from 'react';
+import { CaretDown, Check, FolderOpen } from '@phosphor-icons/react';
+import type { UploadedFileItem } from '../../shared/types';
+import { DEFAULT_NAMING_TEMPLATE, NAMING_TEMPLATE_PRESETS, formatOutputFilename } from '../../shared/namingTemplate';
+import type { Converter, OutputMode } from '../hooks/useConverter';
+import { tr } from '../i18n/lang';
+import { Popover } from '../ui/layers';
+
+export const folderName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+/** The folder a file lies in. */
+export const parentFolder = (path: string): string => folderName(path.replace(/[\\/][^\\/]*$/, ''));
+
+export function SaveChoice({ conv, onDone }: { conv: Converter; onDone?: () => void }) {
+  const { outputMode, customOutputDir, defaultOutputDir } = conv;
+  const choices: Array<[OutputMode, string, string]> = [
+    ['source', tr('原文件旁边', 'Next to the original'), tr('每个结果放在它自己的原文件旁', 'Each result goes where its original is')],
+    ['default', tr('Morpho 文件夹', 'The Morpho folder'), defaultOutputDir],
+  ];
+  if (customOutputDir) choices.push(['custom', folderName(customOutputDir), customOutputDir]);
+  return (
+    <div role="radiogroup" aria-label={tr('保存到', 'Save to')}>
+      {choices.map(([mode, label, hint]) => (
+        <button
+          key={mode}
+          type="button"
+          role="radio"
+          aria-checked={outputMode === mode}
+          className="menu-item"
+          onClick={() => {
+            conv.setOutputMode(mode);
+            onDone?.();
+          }}
+        >
+          <Check size={16} weight="bold" className={outputMode === mode ? 'text-blue-ink' : 'invisible'} />
+          <span className="min-w-0 flex-1">
+            <span className="block font-medium">{label}</span>
+            <span className="block truncate text-[13px] text-soft" title={hint}>
+              {hint}
+            </span>
+          </span>
+        </button>
+      ))}
+      <button
+        type="button"
+        className="menu-item font-medium"
+        onClick={() => {
+          void conv.pickOutputFolder();
+          onDone?.();
+        }}
+      >
+        <FolderOpen size={16} />
+        {tr('选别的文件夹', 'Choose another folder')}
+      </button>
+    </div>
+  );
+}
+
+export function NamingChoice({ conv, sample }: { conv: Converter; sample?: UploadedFileItem | null }) {
+  const template = conv.namingTemplate.trim() || DEFAULT_NAMING_TEMPLATE;
+  const example = (t: string) =>
+    formatOutputFilename(t, {
+      originalName: sample?.originalName ?? tr('海报.png', 'poster.png'),
+      targetExt: sample?.targetFormat ?? 'webp',
+      sourceFormat: sample?.sourceFormat ?? 'png',
+      width: sample?.metadata?.width ?? 1920,
+      height: sample?.metadata?.height ?? 1080,
+      seq: 1,
+    });
+  const parts: Array<[string, string]> = [
+    ['{name}', tr('原名', 'Name')],
+    ['{width}x{height}', tr('宽x高', 'Size')],
+    ['{date}', tr('日期', 'Date')],
+    ['{time}', tr('时间', 'Time')],
+    ['{seq:03}', tr('序号', 'Number')],
+  ];
+  return (
+    <div>
+      <div role="radiogroup" aria-label={tr('文件命名', 'File names')}>
+        {NAMING_TEMPLATE_PRESETS.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            role="radio"
+            aria-checked={template === preset.template}
+            className="menu-item"
+            onClick={() => conv.setNamingTemplate(preset.template)}
+          >
+            <Check size={16} weight="bold" className={template === preset.template ? 'text-blue-ink' : 'invisible'} />
+            <span className="min-w-0 truncate">{example(preset.template)}</span>
+          </button>
+        ))}
+      </div>
+      <div className="mt-2 space-y-2 border-t border-line px-2.5 pb-2 pt-3">
+        <label className="block space-y-1.5">
+          <span className="font-medium">{tr('自己拼', 'Make your own')}</span>
+          <input className="field font-mono text-[13px]" value={conv.namingTemplate} placeholder="{name}" onChange={(e) => conv.setNamingTemplate(e.target.value)} />
+        </label>
+        <div className="flex flex-wrap gap-1.5">
+          {parts.map(([token, label]) => (
+            <button key={token} type="button" className="chip" title={token} onClick={() => conv.setNamingTemplate(`${conv.namingTemplate.trim()}${conv.namingTemplate.trim() ? '_' : ''}${token}`)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="truncate text-[13px] text-soft">{tr(`例如 ${example(template)}`, `Such as ${example(template)}`)}</p>
+      </div>
+    </div>
+  );
+}
+
+function BarMenu({ label, value, width, children }: { label: string; value: string; width: number; children: (close: () => void) => React.ReactNode }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  return (
+    <>
+      <button ref={button} type="button" aria-expanded={open} className="btn btn-quiet min-w-0 shrink px-2.5 font-medium" onClick={() => setOpen(!open)}>
+        <span className="text-soft">{label}</span>
+        <span className="max-w-36 truncate">{value}</span>
+        <CaretDown size={12} weight="bold" className="shrink-0 text-soft" />
+      </button>
+      <Popover anchor={button} open={open} side="above" width={width} label={label} onClose={close}>
+        {children(close)}
+      </Popover>
+    </>
+  );
+}
+
+/** Where results go and what they are called, for the bar at the bottom. */
+export function SavingBar({ conv, sample, naming = true }: { conv: Converter; sample?: UploadedFileItem | null; naming?: boolean }) {
+  const template = conv.namingTemplate.trim() || DEFAULT_NAMING_TEMPLATE;
+  const preset = NAMING_TEMPLATE_PRESETS.find((p) => p.template === template);
+  const where =
+    conv.outputMode === 'source'
+      ? tr('原文件旁边', 'Next to the original')
+      : conv.outputMode === 'custom'
+        ? folderName(conv.customOutputDir)
+        : tr('Morpho 文件夹', 'Morpho folder');
+  return (
+    <div className="flex min-w-0 items-center">
+      {window.morphoDesktop && (
+        <BarMenu label={tr('保存到', 'Save to')} value={where} width={320}>
+          {(close) => <SaveChoice conv={conv} onDone={close} />}
+        </BarMenu>
+      )}
+      {naming && (
+        <BarMenu label={tr('命名', 'Name')} value={preset ? tr(preset.labelZh, preset.labelEn) : template} width={340}>
+          {() => <NamingChoice conv={conv} sample={sample} />}
+        </BarMenu>
+      )}
+    </div>
+  );
+}
