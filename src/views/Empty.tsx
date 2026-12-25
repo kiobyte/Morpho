@@ -47,7 +47,7 @@ export function Empty({ conv, dragged, onAdd, onPaste }: EmptyProps) {
   };
 
   const headline = dragged ? tr('松手就加进来', 'Let go to add them') : wanted ? tr(`放进来变成 ${labelOf(wanted)}`, `Drop to make ${labelOf(wanted)}`) : tr('把文件放进来', 'Drop files here');
-  const size = `clamp(28px, min(${Math.min(4.2, 34 / widthOf(headline))}vw, 7vh), 74px)`;
+  const size = `clamp(26px, min(${Math.min(3.2, 34 / widthOf(headline))}vw, 5.4vh), 58px)`;
   const labels = family ? inputs[family].slice(0, 7).map((f) => f.label) : [];
 
   return (

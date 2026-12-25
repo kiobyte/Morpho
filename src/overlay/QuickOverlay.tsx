@@ -69,6 +69,8 @@ export function QuickOverlay() {
   const [picked, setPicked] = useState<Array<Action | null | undefined>>([]);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const hovering = useRef(false);
+  /** A conversion stays on screen however long it takes. The wheel that shrinks away still reports the pointer leaving it. */
+  const busy = useRef(false);
   /** The session on screen. A conversion can go on after its window has been closed, and must not show up in the next one. */
   const current = useRef<number | null>(null);
   const stop = useRef<(() => void) | null>(null);
@@ -84,7 +86,7 @@ export function QuickOverlay() {
   const closeIn = useCallback(
     (ms: number) => {
       clearTimeout(timer.current);
-      if (!hovering.current) timer.current = setTimeout(dismiss, ms);
+      if (!hovering.current && !busy.current) timer.current = setTimeout(dismiss, ms);
     },
     [dismiss]
   );
@@ -95,6 +97,7 @@ export function QuickOverlay() {
     const off = desktop.onQuickOverlayData((data, cancelled) => {
       clearTimeout(timer.current);
       hovering.current = false;
+      busy.current = false;
       if (cancelled) stop.current?.();
       stop.current = null;
       current.current = data?.sessionId ?? null;
@@ -128,6 +131,7 @@ export function QuickOverlay() {
   const convert = async (wanted: Job[]) => {
     if (run) return;
     clearTimeout(timer.current);
+    busy.current = true;
     // From here on letting go of the keys must not close it
     window.morphoDesktop?.quickOverlayKeep();
     // Among several formats some files can be what is wanted already. A preset does more than change the format
@@ -195,6 +199,7 @@ export function QuickOverlay() {
     if (state.results.length > 0) soundEngine.playComplete();
     if (onScreen()) {
       stop.current = null;
+      busy.current = false;
       closeIn(state.failed.length > 0 || movedElsewhere(state) ? 7000 : 2200);
     } else {
       const { title, detail } = summary(state);
