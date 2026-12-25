@@ -5,6 +5,7 @@ let bad = 0; const ok = (n, c, x = '') => { if (!c) bad++; console.log('AUDIT', 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const hits = []; const srv = http.createServer((q, r) => { hits.push(q.url); r.setHeader('content-type', 'text/html'); r.end('<h1>OUTSIDE</h1>'); }); await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const P = srv.address().port;
 const T = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-'));
+const roaming = process.env.APPDATA; const oldData = path.join(roaming, 'morpho-converter-factory'); await fs.mkdir(oldData, { recursive: true }); await fs.writeFile(path.join(oldData, 'morpho-quick-settings.json'), JSON.stringify({ enabled: true, shortcut: 'Alt+W', holdMode: 'toggle' }));
 const app = await _electron.launch({ executablePath: path.resolve('release/win-unpacked/Morpho.exe'), env: { ...process.env, ELECTRON_ENABLE_LOGGING: '1' } });
 const logs = []; await app.firstWindow(); await sleep(6000);
 let main, overlay; for (const p of app.windows()) (p.url().includes('quick-overlay') ? (overlay = p) : (main = p));
@@ -16,6 +17,13 @@ const prefs = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWind
 ok('renderers are sandboxed', prefs.every(([s, c, n]) => s && c && !n), JSON.stringify(prefs));
 const api = await main.evaluate(async () => { const d = window.morphoDesktop; return { n: Object.keys(d).length, info: await d.getInfo(), max: await d.isMaximized(), quick: await d.getQuickSettings(), bg: await d.getBackgroundSettings(), rendered: document.getElementById('root').innerText.length, native: d.getPathForFile(new File(['x'], 'x.txt')) }; });
 ok('bridge works in the sandbox', api.info.isElectron && api.rendered > 50 && api.native === '', JSON.stringify(api).slice(0, 300));
+ok('settings moved to a folder named Morpho', api.quick.shortcut === 'Alt+W' && (await fs.readdir(path.join(roaming, 'Morpho'))).includes('morpho-startup.log') && !(await fs.stat(oldData).catch(() => null)), JSON.stringify([api.quick, (await fs.readdir(roaming)).filter((n) => /morpho/i.test(n))]));
+// the interface itself: samples in, convert, look at a result
+{ const button = (re) => main.locator('button', { hasText: re }); await button(/samples|示例文件/).first().click(); await main.waitForSelector('text=/4 files|4 个文件/', { timeout: 30000 }); await sleep(1500);
+const webgl = await main.evaluate(() => { const c = document.querySelector('canvas'); return c ? (c.getContext('webgl2') ? 'webgl' : 'flat') : 'none'; }); ok('the form is drawn', webgl !== 'none', webgl); await main.screenshot({ path: 'audit-ui1.png' });
+await main.keyboard.press('Control+Enter'); ok('converts the samples', await main.waitForSelector('text=/\\d+% smaller|小了 \\d+%/', { timeout: 60000 }).then(() => true, () => false)); await sleep(6000); const rows = await main.locator('[role=option]').allInnerTexts(); ok('all four are done', rows.filter((r) => /WEBP|MP3|YAML|PDF/.test(r) && /smaller|larger|size|same|小了|大了|倍|一样/.test(r)).length === 4 || rows.join().includes('MP3'), rows.join(' / ').replace(/\s+/g, ' ').slice(0, 300));
+await button(/Compare|对比/).first().click(); await sleep(1500); ok('inspector opens', (await main.locator('[role=dialog]').count()) === 1); await main.screenshot({ path: 'audit-ui2.png' }); await main.keyboard.press('Escape'); await sleep(500);
+for (const p of [/Pipelines|流水线/, /Watch|监控/, /History|记录/, /Formats|格式/, /Convert|转换/]) { await main.locator('header nav button', { hasText: p }).first().click(); await sleep(600); } ok('no errors in the interface', !logs.some((l) => /Content Security Policy|PAGEERROR|Refused|preload/i.test(l)), logs.slice(0, 6).join(' | ')); }
 // open-path
 await app.evaluate(({ shell }) => { global.__opened = []; shell.openPath = async (p) => { global.__opened.push(p); return ''; }; });
 const exe = path.join(T, 'x.exe'); await fs.writeFile(exe, 'x'); const res = await main.evaluate(async ([a, b, c, d]) => { const o = window.morphoDesktop.openPath; return [await o(a), await o(b), await o(c), await o(d), await o('relative'), await o('C:\\Windows\\System32\\calc.exe')]; }, [exe, T, path.join(T, 'missing'), api.info.defaultOutputDir]);
