@@ -17,6 +17,12 @@ jobs:
         with: { version: 12 }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
+      - uses: actions/cache/restore@v4
+        with: { path: 'C:\morpho-ci-ffmpeg', key: win-ffmpeg-essentials-9.1 }
+      - shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value 'C:\morpho-ci-ffmpeg'
+          Get-ChildItem C:\morpho-ci-ffmpeg -ErrorAction SilentlyContinue
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - shell: pwsh
