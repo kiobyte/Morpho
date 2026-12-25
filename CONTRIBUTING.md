@@ -1,0 +1,69 @@
+# 参与开发
+
+## 准备
+
+需要 Node.js 22 或更新版本，以及 pnpm。FFmpeg、7-Zip、LibreOffice 和 Chrome 或 Edge 是可选的，没有时相关功能和测试会受影响。
+
+```bash
+pnpm install
+```
+
+`xlsx` 从 SheetJS 官网 `cdn.sheetjs.com` 安装，因为 npm 上的旧版有已知漏洞，也不再更新。
+
+| 命令 | 作用 |
+| --- | --- |
+| `pnpm run dev` | 开发模式：Vite、本地引擎和桌面窗口，改动即时生效 |
+| `pnpm run typecheck` | 检查界面、引擎和桌面外壳的类型 |
+| `pnpm run build` | 生产构建 |
+| `pnpm run desktop` | 构建后启动桌面应用 |
+| `pnpm test` | 类型检查、构建和全部测试 |
+| `pnpm run test:quick` | 只跑格式识别和接口测试，需要先构建 |
+| `pnpm run dist:installer` | 打包 Windows 安装版和便携版，结果在 `release/` |
+| `pnpm run notices` | 更新依赖后重新生成第三方许可证清单；遇到不兼容的许可证会报错 |
+
+## 结构
+
+技术栈：Electron、React 19、TypeScript、Vite、Express、WebGL2。
+
+| 目录 | 内容 |
+| --- | --- |
+| `src/` | 界面。`views/` 是各个页面，`inspect/` 是查看和对比结果，`overlay/` 是快转盘等浮层，`ui/` 是通用控件 |
+| `src/form/` | 鳞片画面。`stage.ts` 决定什么时候画什么，`layouts.ts` 计算每片鳞片的位置，`swarm.ts` 负责运动，`scaleRenderer.ts` 用 WebGL2 绘制，`flatRenderer.ts` 在没有 WebGL2 时代替它 |
+| `server/` | 本地引擎。`registry/` 是格式表和文件识别，`engines/` 是各类转换，`createApp.ts` 是接口 |
+| `shared/` | 界面和引擎共用的类型、预设、命名模板、流水线步骤 |
+| `electron/` | 桌面外壳：窗口、托盘、快转盘，以及读取资源管理器选中项的 PowerShell 脚本 |
+| `cli/` | [命令行](docs/CLI.md) |
+| `tests/` | 用 `node:test` 写的测试 |
+
+## 改代码时要守住的几点
+
+**安全**
+
+- 不要放开跨域。`createApp.ts` 里的 Host 白名单、来源检查和 `X-Morpho-Token` 校验要保留。
+- 任务、规则和预设的 ID 要先通过白名单校验。写盘和解压前要确认目标路径没有越出允许的文件夹，也不能借符号链接绕出去。
+- 预览接口要保留 `nosniff` 和 `Content-Security-Policy: sandbox`。HTML 转 PDF 前必须经过清理。
+
+**文件**
+
+- 不改动、不覆盖用户的原文件，同名结果自动编号。
+- 临时文件名要带随机部分，只用时间戳会在并发时撞名。
+- 编号、长数字、前导零和文本编码要原样保留。
+
+**界面**
+
+- 动画要能随时打断；系统开启“减少动态效果”时直接显示最后的样子。
+- 中文和英文、浅色和深色都要能用，也要能只用键盘操作。
+
+**依赖**
+
+- Morpho 使用 MIT 许可证，打包进应用的依赖不能是 GPL 或 AGPL。
+
+## 测试
+
+修复问题时请附上能重现它的测试。测试只能写临时文件夹，不要碰用户的 `Documents`。提交到 `main` 和发起拉取请求时，GitHub Actions 会在 Windows 上跑全部测试。
+
+## 发布
+
+1. 改 `package.json` 里的 `version` 和 `scripts/generate-release-notes.mjs` 里的更新内容。
+2. 推送标签，例如 `v2.2.0`。
+3. GitHub Actions 会跑测试、打包、实际启动一次打包好的程序，然后发布安装包和校验值。

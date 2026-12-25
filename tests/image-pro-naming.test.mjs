@@ -65,7 +65,7 @@ async function createSimplePdf() {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const page = doc.addPage([595.28, 841.89]);
-  page.drawText('Morpho Task 1.2-B Naming Test PDF', {
+  page.drawText('Morpho Naming Test PDF', {
     x: 48,
     y: 760,
     size: 16,
@@ -75,7 +75,7 @@ async function createSimplePdf() {
   return Buffer.from(await doc.save());
 }
 
-describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates (Task 1.2-B)', () => {
+describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates', () => {
   let workBase = '';
   let customOut = '';
   let fixtures = '';

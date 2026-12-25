@@ -72,15 +72,15 @@ async function waitForFileMatch(dir, predicate, timeoutMs = 12000) {
   return null;
 }
 
-test('v2.0 Watch Folder: auth guard, preset binding, persistence across restart, live auto-convert & anti-loop', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-v2-watch-'));
+test('Watch Folder: auth guard, preset binding, persistence across restart, live auto-convert & anti-loop', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-watch-'));
   const userDataDir = path.join(tmpDir, 'userdata');
   const watchDir = path.join(tmpDir, 'watch-in');
   const outputDir = path.join(tmpDir, 'watch-out');
   await fs.mkdir(watchDir, { recursive: true });
   await fs.mkdir(outputDir, { recursive: true });
 
-  const token = 'v2-watch-secret-token';
+  const token = 'watch-secret-token';
   let handle = await startMorphoServer({
     projectRoot: PROJECT_ROOT,
     port: 0,
@@ -200,13 +200,13 @@ test('v2.0 Watch Folder: auth guard, preset binding, persistence across restart,
   }
 });
 
-test('v2.0 Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> WebP<=120KB -> ZIP) & PDF Flow', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-v2-pipe-'));
+test('Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> WebP<=120KB -> ZIP) & PDF Flow', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-pipe-'));
   const userDataDir = path.join(tmpDir, 'userdata');
   const outDir = path.join(tmpDir, 'out');
   await fs.mkdir(outDir, { recursive: true });
 
-  const token = 'v2-pipe-secret-token';
+  const token = 'pipe-secret-token';
   const handle = await startMorphoServer({
     projectRoot: PROJECT_ROOT,
     port: 0,
@@ -340,13 +340,13 @@ test('v2.0 Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark 
   }
 });
 
-test('v2.0 Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion without LibreOffice', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-v2-office-'));
+test('Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion without LibreOffice', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-office-'));
   const userDataDir = path.join(tmpDir, 'userdata');
   const outDir = path.join(tmpDir, 'out');
   await fs.mkdir(outDir, { recursive: true });
 
-  const token = 'v2-office-token';
+  const token = 'office-token';
   const handle = await startMorphoServer({
     projectRoot: PROJECT_ROOT,
     port: 0,
@@ -436,8 +436,8 @@ test('v2.0 Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion witho
   }
 });
 
-test('v2.0 Standalone morpho-cli: formats, info, image convert (crop+target-kb+watermark), and pdf merge', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-v2-cli-'));
+test('Standalone morpho-cli: formats, info, image convert (crop+target-kb+watermark), and pdf merge', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-cli-'));
   const cliScript = path.join(PROJECT_ROOT, 'dist-server', 'cli', 'morpho.js');
 
   try {

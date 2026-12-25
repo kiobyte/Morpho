@@ -1,0 +1,66 @@
+# 命令行
+
+`morpho` 命令和桌面应用使用同一套转换引擎，适合放进脚本。它目前随源码提供，安装包里没有。先构建一次：
+
+```bash
+pnpm install
+```
+
+```bash
+pnpm run build
+```
+
+之后这样运行：
+
+```bash
+node dist-server/cli/morpho.js convert photo.png -t webp
+```
+
+下面把 `node dist-server/cli/morpho.js` 简写成 `morpho`。
+
+## 命令
+
+| 命令 | 作用 |
+| --- | --- |
+| `morpho info <文件>` | 识别文件，列出能转成哪些格式 |
+| `morpho formats [--category <种类>]` | 列出支持的格式 |
+| `morpho convert <文件> -t <格式>` | 转换；也可以只写 `-o 结果.webp`，按扩展名决定格式 |
+| `morpho pdf merge <a.pdf> <b.pdf> … -o <结果.pdf>` | 合并 PDF |
+| `morpho pdf split <文件.pdf> -r <页码>` | 按页码拆分；`-m` 可选 `extract`、`burst`、`ranges` |
+| `morpho pdf compress <文件.pdf>` | 压缩；`-p` 可选 `screen`、`ebook`、`balanced`、`print` |
+| `morpho pdf images <图1> <图2> … -o <结果.pdf>` | 多张图合成一份 PDF |
+
+所有命令都可以加 `--json`，输出便于程序读取的结果。失败时退出码不是 0。
+
+## 转换选项
+
+| 选项 | 作用 |
+| --- | --- |
+| `-t, --to <格式>` | 目标格式，例如 `webp`、`mp4`、`pdf` |
+| `-o, --out <路径>` | 结果的文件名或文件夹，默认放在原文件旁边 |
+| `-q, --quality <1-100>` | 画质，默认 85 |
+| `--target-kb <数字>` | 把图片压到指定大小（KB） |
+| `--crop <比例>` | 裁剪，例如 `1:1`、`16:9` |
+| `--watermark <文字>` | 加文字水印 |
+| `--template <模板>` | 命名模板，例如 `"{name}_{width}x{height}"` |
+| `--ocr-lang <语言>` | 认字的语言：`auto`、`zh-Hans`、`zh-Hant`、`en`、`ja`、`zh+en` |
+| `--remux` | 视频只换外壳，不重新压缩 |
+| `--strip-exif` | 去掉照片的拍摄信息 |
+| `--csv-block-formulas` | 防止表格软件把单元格当成公式运行 |
+| `--force` | 允许覆盖 `-o` 指定的已有文件 |
+
+不加 `--force` 时不会覆盖任何文件：没写 `-o` 就自动编号，写了 `-o` 而文件已经存在则报错。原文件在任何情况下都不会被改动。
+
+## 例子
+
+压到 200 KB 以内，并裁成方形：
+
+```bash
+morpho convert photo.jpg -t webp --crop 1:1 --target-kb 200
+```
+
+取出 PDF 的第 1 到 3 页和第 7 页：
+
+```bash
+morpho pdf split report.pdf -r 1-3,7 -o part.pdf
+```

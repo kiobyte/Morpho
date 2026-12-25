@@ -53,7 +53,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     }
   });
 
-  it('Image Engine: 17 target formats, 6 reverse decodes, SVGO & rotate+resize geometry (BUG-010)', async () => {
+  it('Image Engine: 17 target formats, 6 reverse decodes, SVGO & rotate+resize geometry', async () => {
     const poster = samples['sample-poster-png'];
     const targets = [
       'webp', 'avif', 'jpg', 'gif', 'ico', 'tiff', 'bmp', 'tga', 'ppm',
@@ -80,7 +80,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
       assert.equal(meta.format, 'png');
     }
 
-    // BUG-010 regression: 1200x800 rotated 90° (800x1200) scaled to 50% must be 400x600!
+    // 1200x800 rotated 90° (800x1200) scaled to 50% must be 400x600!
     const rRot = await manager.runConversion(poster.id, 'png', { rotate: 90, resizePercent: 50 });
     assert.equal(`${rRot.metadata.width}x${rRot.metadata.height}`, '400x600');
 
@@ -122,7 +122,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     assert.equal(mVp9.videoCodec, 'VP9');
   });
 
-  it('Media Engine: all 12 audio codecs + OPUS 44.1kHz regression (BUG-002)', async () => {
+  it('Media Engine: all 12 audio codecs + OPUS 44.1kHz regression', async () => {
     const wav = samples['sample-synth-wav'];
     for (const tgt of ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'aiff', 'ac3', 'wma', 'mp2', 'amr']) {
       const res = await manager.runConversion(wav.id, tgt, {});
@@ -130,7 +130,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
       assert.ok(meta?.audioCodec, `Missing audio stream for ${tgt}`);
     }
 
-    // BUG-002 regression: even if a client sends 44100 Hz for opus, backend normalizes safely to 48000 Hz
+    // even if a client sends 44100 Hz for opus, backend normalizes safely to 48000 Hz
     const rOpus = await manager.runConversion(wav.id, 'opus', {
       audioBitrate: '192k',
       sampleRate: 44100,
@@ -164,10 +164,10 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     assert.ok(sqlOut.includes("O''Brien") && !sqlOut.includes('DROP TABLE x'));
   });
 
-  it('Document & Subtitle Engine: PDF A4 vs Letter (BUG-009), MD tables->DOCX (BUG-012), .txt->PDF (BUG-001) & SRT/VTT/ASS', async () => {
+  it('Document & Subtitle Engine: PDF A4 vs Letter, MD tables->DOCX, .txt->PDF & SRT/VTT/ASS', async () => {
     const mdRec = samples['sample-report-md'];
 
-    // BUG-009 regression: A4 vs Letter dimensions must differ
+    // A4 vs Letter dimensions must differ
     const rA4 = await manager.runConversion(mdRec.id, 'pdf', { pageSize: 'A4', pdfTheme: 'swiss' });
     const rLet = await manager.runConversion(mdRec.id, 'pdf', { pageSize: 'Letter', pdfTheme: 'classic' });
     const pageHeight = async (r) =>
@@ -177,7 +177,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     assert.ok(Math.abs(hA4 - 842) <= 5, `Expected A4 height ~842pt, got ${hA4}pt`);
     assert.ok(Math.abs(hLet - 792) <= 5, `Expected Letter height ~792pt, got ${hLet}pt`);
 
-    // BUG-012 regression: Markdown tables convert into native Word Table elements
+    // Markdown tables convert into native Word Table elements
     const rDocx = await manager.runConversion(mdRec.id, 'docx', {});
     const docxPath = manager.outputs.get(rDocx.jobId).outputPath;
     const docxHtml = (await mammoth.convertToHtml({ path: docxPath })).value;
@@ -191,7 +191,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
       assert.ok(r.outputSize > 0);
     }
 
-    // Plain .txt -> PDF & DOCX end-to-end (BUG-001 regression)
+    // Plain .txt -> PDF & DOCX end-to-end
     const pTxt = path.join(workBase, 'meeting-notes.txt');
     await fs.writeFile(pTxt, '会议纪要\n第一项：完成软件全流程测试。', 'utf-8');
     const txtRec = await registerLocal(pTxt, 'meeting-notes.txt');
@@ -208,7 +208,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     assert.ok(srtBack.includes('00:00:00,400 --> 00:00:03,200'));
   });
 
-  it('Archive & Encode Engines: ZIP/TAR/TARGZ/GZ roundtrip, empty ZIP (BUG-014) & CSS calc()/string fidelity (BUG-011)', async () => {
+  it('Archive & Encode Engines: ZIP/TAR/TARGZ/GZ roundtrip, empty ZIP & CSS calc()/string fidelity', async () => {
     const z = new JSZip();
     z.file('nested/data.json', '{"ok":true}');
     const zipPath = path.join(workBase, 'bundle.zip');
@@ -220,7 +220,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     const zBack = await JSZip.loadAsync(await fs.readFile(manager.outputs.get(rZipBack.jobId).outputPath));
     assert.equal(await zBack.file('nested/data.json').async('string'), '{"ok":true}');
 
-    // BUG-014 regression: empty ZIP -> TAR.GZ produces valid archive instead of throwing
+    // empty ZIP -> TAR.GZ produces valid archive instead of throwing
     const emptyPath = path.join(workBase, 'empty.zip');
     await fs.writeFile(emptyPath, await new JSZip().generateAsync({ type: 'nodebuffer' }));
     const emptyRec = await registerLocal(emptyPath, 'empty.zip');
@@ -228,7 +228,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     assert.equal(rEmptyTgz.metadata.entries, 0);
     assert.ok(zlib.gunzipSync(await fs.readFile(manager.outputs.get(rEmptyTgz.jobId).outputPath)).length === 1024);
 
-    // BUG-011 regression: CSS minifier preserves calc() spacing & quoted strings
+    // CSS minifier preserves calc() spacing & quoted strings
     const cssPath = path.join(workBase, 'app.css');
     await fs.writeFile(
       cssPath,
@@ -243,7 +243,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     assert.ok(minOut.includes('@media (min-width:768px)'), `Corrupted @media spacing: ${minOut}`);
   });
 
-  it('v1.1 Features: Lossless Remux (-c:v copy), GPU HW detection/fallback, custom ICO sizes, CSV delimiter & audio tempo', async () => {
+  it('Lossless Remux (-c:v copy), GPU HW detection/fallback, custom ICO sizes, CSV delimiter & audio tempo', async () => {
     const mp4 = samples['sample-motion-mp4'];
     // 1. Lossless Remux MP4 -> MKV & MOV
     const rRemuxMkv = await manager.runConversion(mp4.id, 'mkv', { remuxCopy: true });

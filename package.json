@@ -8,7 +8,7 @@
   "bin": {
     "morpho": "./dist-server/cli/morpho.js"
   },
-  "description": "Morpho - Native Desktop Universal Format Transmutation Studio",
+  "description": "Convert files on your own computer: pictures, video, audio, documents, spreadsheets and archives",
   "scripts": {
     "dev": "tsc -p tsconfig.server.json && tsc -p tsconfig.electron.json && node scripts/emit-electron-cjs.mjs && concurrently -k -n VITE,APP -c cyan,green \"vite\" \"node scripts/launch-dev-electron.mjs\"",
     "desktop": "pnpm run build && electron .",

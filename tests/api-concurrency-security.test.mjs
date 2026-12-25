@@ -44,7 +44,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     if (workBase) await fs.rm(workBase, { recursive: true, force: true }).catch(() => {});
   });
 
-  it('enforces local security boundary: token auth, CORS origin rejection & cross-site block (BUG-003)', async () => {
+  it('enforces local security boundary: token auth, CORS origin rejection & cross-site block', async () => {
     // 1. Missing token -> 401
     const rNoTok = await fetch(`${baseUrl}/api/capabilities`);
     assert.equal(rNoTok.status, 401);
@@ -77,7 +77,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     assert.equal(rOk.headers.get('access-control-allow-origin'), baseUrl);
   });
 
-  it('blocks jobId path traversal with HTTP 400 and returns 400 for invalid routes (BUG-004 & BUG-016)', async () => {
+  it('blocks jobId path traversal with HTTP 400 and returns 400 for invalid routes', async () => {
     const rS = await fetch(`${baseUrl}/api/sample/sample-config-json`, { method: 'POST', headers: authHeaders() });
     const { file } = await rS.json();
 
@@ -110,7 +110,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     assert.equal(rBad.status, 400);
   });
 
-  it('sets CSP sandbox on HTML/SVG previews & strips scripts during HTML->PDF (BUG-005)', async () => {
+  it('sets CSP sandbox on HTML/SVG previews & strips scripts during HTML->PDF', async () => {
     const htmlPath = path.join(fixtures, 'xss-doc.html');
     await fs.writeFile(
       htmlPath,
@@ -145,7 +145,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     assert.ok(!txt.includes('SCRIPT_EXECUTED'), 'Headless Chrome executed embedded script in HTML->PDF!');
   });
 
-  it('handles full API lifecycle: upload UTF-8, upload-text .txt (BUG-001), SSE, dedupe, batch ZIP & chain', async () => {
+  it('handles full API lifecycle: upload UTF-8, upload-text .txt, SSE, dedupe, batch ZIP & chain', async () => {
     // Multipart upload with CJK filename
     const pngBuf = await sharp({
       create: { width: 48, height: 48, channels: 4, background: { r: 20, g: 140, b: 220, alpha: 1 } },
@@ -156,7 +156,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     assert.equal(rUp.status, 200);
     assert.equal((await rUp.json()).files[0].originalName, '测试图片_中文.png');
 
-    // upload-text with .txt filename -> must detect txt (BUG-001)
+    // upload-text with .txt filename -> must detect txt
     const rTxt = await fetch(`${baseUrl}/api/upload-text`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -218,7 +218,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     assert.equal((await rChain.json()).file.sourceFormat, 'yaml');
   });
 
-  it('survives concurrent same-millisecond PNG->BMP, ZIP->TARGZ & MD->PDF conversions (BUG-006)', async () => {
+  it('survives concurrent same-millisecond PNG->BMP, ZIP->TARGZ & MD->PDF conversions', async () => {
     const rImg = await fetch(`${baseUrl}/api/sample/sample-poster-png`, { method: 'POST', headers: authHeaders() });
     const { file: imgFile } = await rImg.json();
     const imgResults = await Promise.all(
@@ -257,7 +257,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     assert.ok(pdfResults.every((d) => d.result?.engineUsed?.includes('Chromium')));
   });
 
-  it('v1.1 API: reports ffmpegSource & hwEncoders, exposes installer status, and cancels active FFmpeg jobs', async () => {
+  it('reports ffmpegSource & hwEncoders, exposes installer status, and cancels active FFmpeg jobs', async () => {
     const rCaps = await fetch(`${baseUrl}/api/capabilities`, { headers: authHeaders() });
     assert.equal(rCaps.status, 200);
     const caps = await rCaps.json();

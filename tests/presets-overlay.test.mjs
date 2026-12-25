@@ -9,7 +9,7 @@ import sharp from 'sharp';
 import { startMorphoServer } from '../dist-server/server/createApp.js';
 import { summarizePresetOptions, doesPresetMatchSources } from '../dist-server/shared/presets.js';
 
-describe('User Custom Presets & Alt+Q QuickOverlay Sync (Task 1.2-C)', () => {
+describe('User Custom Presets & Alt+Q QuickOverlay Sync', () => {
   let workBase = '';
   let userDataDir = '';
   let customOut = '';

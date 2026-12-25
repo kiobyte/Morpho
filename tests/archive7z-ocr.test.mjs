@@ -31,7 +31,7 @@ async function createScannedPdfFromPng(pngBuf) {
   return Buffer.from(await doc.save());
 }
 
-describe('7-Zip (7z / RAR) Archive Engine & Offline OCR (Task 1.2-D)', () => {
+describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
   let workBase = '';
   let customOut = '';
   let fixtures = '';

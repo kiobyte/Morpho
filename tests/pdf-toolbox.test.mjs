@@ -70,7 +70,7 @@ const samplePdfPageCenterRgb = (pdfBytes, pageIndex) =>
     return [data[off], data[off + 1], data[off + 2]];
   });
 
-describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () => {
+describe('PDF Toolbox: Merge, Images-to-PDF, Split & Compress', () => {
   let workBase = '';
   let customOut = '';
   let fixtures = '';

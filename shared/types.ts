@@ -340,7 +340,7 @@ export interface QuickOverlayPayload {
   place: QuickPlace;
 }
 
-// ==================== v2.0 Watch Folder Automation ====================
+// ==================== Watch Folder Automation ====================
 
 export type WatchFilterMode = 'all' | 'category' | 'extensions';
 
@@ -385,7 +385,7 @@ export interface WatchActivityEvent {
   timestamp: number;
 }
 
-// ==================== v2.0 Visual Multi-Step Pipeline ====================
+// ==================== Visual Multi-Step Pipeline ====================
 
 export type PipelineStepType =
   | 'image-transform'

@@ -151,7 +151,7 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
     assert.equal((await sniffFileFormat(targzPath, 'test.tar.gz')).formatId, 'targz');
   });
 
-  it('detects disguised extensions and prevents .txt/P1-text misclassifications (BUG-001 & BUG-007)', async () => {
+  it('detects disguised extensions and prevents .txt/P1-text misclassifications', async () => {
     const pngBuf = await sharp({
       create: { width: 8, height: 8, channels: 4, background: { r: 0, g: 128, b: 255, alpha: 1 } },
     }).png().toBuffer();
@@ -161,7 +161,7 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
     assert.equal(rFake.formatId, 'png');
     assert.equal(rFake.detection.extensionMismatch, true);
 
-    // BUG-001 regression: .txt files must map to txt, never ascii!
+    // .txt files must map to txt, never ascii!
     assert.equal(detectFormatFromFilename('notes.txt'), 'txt');
     const txtPath = path.join(workDir, 'notes.txt');
     await fs.writeFile(txtPath, '普通会议纪要文本。\n第二行内容。', 'utf-8');
@@ -171,7 +171,7 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
     await fs.writeFile(emptyTxt, '', 'utf-8');
     assert.equal((await sniffFileFormat(emptyTxt, 'empty.txt')).formatId, 'txt');
 
-    // BUG-007 regression: text starting with "P1 " or "BM" must NOT become ppm/bmp!
+    // text starting with "P1 " or "BM" must NOT become ppm/bmp!
     const p1Md = path.join(workDir, 'p1-tasks.md');
     await fs.writeFile(p1Md, 'P1 优先级任务列表\n- 修复缺陷\n- 回归测试\n', 'utf-8');
     assert.equal((await sniffFileFormat(p1Md, 'p1-tasks.md')).formatId, 'md');
