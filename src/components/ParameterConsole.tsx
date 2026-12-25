@@ -68,16 +68,19 @@ interface ParameterConsoleProps {
 /** Single-select radio preset chip with tactile press detent */
 function SegChip({
   label,
+  title,
   active,
   onClick,
 }: {
   label: string;
+  title?: string;
   active: boolean;
   onClick: () => void;
 }) {
   return (
     <motion.button
       type="button"
+      title={title}
       whileTap={{ scale: 0.96 }}
       onClick={() => {
         soundEngine.playClick(580);
@@ -1356,6 +1359,19 @@ export function ParameterConsole({
                 ))}
               </div>
             </div>
+          )}
+
+          {(target === 'csv' || target === 'tsv') && (
+            <SegChip
+              label={lang === 'zh' ? '防止公式运行' : 'Block Formulas'}
+              title={
+                lang === 'zh'
+                  ? '在以 =、+、-、@ 开头的单元格前加单引号，避免 Excel 打开时当成公式运行（数字不受影响）'
+                  : 'Puts a quote before cells starting with =, +, - or @ so that Excel does not run them (numbers stay as they are)'
+              }
+              active={Boolean(opts.csvBlockFormulas)}
+              onClick={() => onUpdateOptions({ csvBlockFormulas: !opts.csvBlockFormulas })}
+            />
           )}
 
           {target === 'sql' && (

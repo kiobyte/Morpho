@@ -1,11 +1,9 @@
-import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
-import { createWriteStream, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { downloadPinned, type PinnedDownload } from './pinnedDownload.js';
 
 export type SevenZipSourceKind = 'managed' | 'bundled' | 'system' | 'missing';
 
@@ -27,34 +25,29 @@ export interface SevenZipDetection {
 
 const SEVEN_ZIP_VERSION = '26.06';
 
-interface PinnedDownload {
-  fileName: string;
-  sha256: string;
+/** These mirrors keep old versions available. */
+function mirrorsFor(fileName: string): string[] {
+  return [
+    `https://github.com/ip7z/7zip/releases/download/${SEVEN_ZIP_VERSION}/${fileName}`,
+    `https://sourceforge.net/projects/sevenzip/files/7-Zip/${SEVEN_ZIP_VERSION}/${fileName}/download`,
+  ];
 }
 
 /** Standalone unpacker used only to open the official installer package. */
 const WIN_7ZR: PinnedDownload = {
   fileName: '7zr.exe',
   sha256: 'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc',
+  mirrors: mirrorsFor('7zr.exe'),
 };
+
+const SETUP_NAME = `7z${SEVEN_ZIP_VERSION.replace('.', '')}-x64.exe`;
 /** Official full build. Unlike the "extra" package's 7za.exe, its 7z.dll can read RAR archives. */
 const WIN_7ZIP_SETUP: PinnedDownload = {
-  fileName: `7z${SEVEN_ZIP_VERSION.replace('.', '')}-x64.exe`,
+  fileName: SETUP_NAME,
   sha256: '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec',
+  // 7-zip.org is no mirror for 7zr.exe: it serves the current build under that plain name
+  mirrors: [...mirrorsFor(SETUP_NAME), `https://www.7-zip.org/a/${SETUP_NAME}`],
 };
-
-/** These mirrors keep old versions available, and the pinned hash makes it irrelevant which one answers. */
-function mirrorsFor({ fileName }: PinnedDownload): string[] {
-  const mirrors = [
-    `https://github.com/ip7z/7zip/releases/download/${SEVEN_ZIP_VERSION}/${fileName}`,
-    `https://sourceforge.net/projects/sevenzip/files/7-Zip/${SEVEN_ZIP_VERSION}/${fileName}/download`,
-  ];
-  // 7-zip.org serves whatever build is current under the plain name 7zr.exe, which can never match a pinned hash
-  if (fileName !== WIN_7ZR.fileName) mirrors.push(`https://www.7-zip.org/a/${fileName}`);
-  return mirrors;
-}
-
-const DOWNLOAD_TIMEOUT_MS = 90_000;
 
 let managedBinDir =
   process.env.MORPHO_BIN_DIR ||
@@ -191,35 +184,6 @@ let lastInstallState: SevenZipInstallProgress = {
 
 export function getSevenZipInstallState(): SevenZipInstallProgress {
   return { ...lastInstallState };
-}
-
-async function downloadPinned(
-  file: PinnedDownload,
-  destPath: string,
-  onChunk?: (downloaded: number, total?: number) => void
-): Promise<void> {
-  const failures: string[] = [];
-  for (const url of mirrorsFor(file)) {
-    try {
-      const resp = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-      if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
-      const total = Number(resp.headers.get('content-length') || 0) || undefined;
-      const hash = createHash('sha256');
-      let downloaded = 0;
-      const body = Readable.fromWeb(resp.body as unknown as import('node:stream/web').ReadableStream);
-      body.on('data', (chunk: Buffer) => {
-        hash.update(chunk);
-        downloaded += chunk.length;
-        onChunk?.(downloaded, total);
-      });
-      await pipeline(body, createWriteStream(destPath));
-      if (hash.digest('hex') !== file.sha256) throw new Error('SHA-256 校验不匹配');
-      return;
-    } catch (err) {
-      failures.push(`${new URL(url).hostname}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-  throw new Error(`无法下载 ${file.fileName}（${failures.join('；')}）`);
 }
 
 /**

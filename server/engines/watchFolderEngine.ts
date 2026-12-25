@@ -333,6 +333,10 @@ export class WatchFolderManager {
     this.producedSaveTimer.unref?.();
   }
 
+  outputFolders(): string[] {
+    return this.rules.map((rule) => this.getEffectiveOutputDir(rule));
+  }
+
   private getEffectiveOutputDir(rule: WatchRule): string {
     if (rule.outputDir && rule.outputDir.trim()) {
       return path.resolve(rule.outputDir.trim());

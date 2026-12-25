@@ -35,6 +35,7 @@ Convert Options:
   --ocr-lang <lang>         Offline OCR language (auto, zh-Hans, zh-Hant, en, ja, zh+en)
   --remux                   Lossless video stream-copy remux (-c:v copy)
   --strip-exif              Strip image EXIF metadata
+  --csv-block-formulas      Quote CSV/TSV cells that a spreadsheet program would run as a formula
   --force                   Overwrite an existing file at the -o path (never an input file)
   --json                    Print structured JSON result
 `);
@@ -218,6 +219,7 @@ async function main(): Promise<void> {
       if (ocrLang) opts.ocrLanguage = ocrLang as OcrLanguage;
       if (hasFlag(argv, ['--remux'])) opts.remuxCopy = true;
       if (hasFlag(argv, ['--strip-exif'])) opts.stripMetadata = true;
+      if (hasFlag(argv, ['--csv-block-formulas'])) opts.csvBlockFormulas = true;
 
       const result = await manager.runConversion(upload.id, targetFormat, opts);
       const outRec = manager.outputs.get(result.jobId);

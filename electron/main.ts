@@ -18,6 +18,7 @@ import {
   acceleratorToVKeys,
   type ExplorerInspectResult,
 } from './explorerBridge';
+import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
 
 // Ensure local engine traffic never routes through system HTTP proxies / VPNs
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>');
@@ -35,7 +36,7 @@ let overlayRendererReady = false;
 let pendingOverlayPayload: QuickOverlayPayload | null = null;
 
 let serverClose: (() => Promise<void>) | null = null;
-let watchManager: { hasEnabledRules: () => boolean } | null = null;
+let watchManager: { hasEnabledRules: () => boolean; outputFolders: () => string[] } | null = null;
 let internalApiUrl = '';
 let internalAuthToken = '';
 let baseLoadUrl = '';
@@ -70,7 +71,7 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
     url: string;
     port: number;
     close: () => Promise<void>;
-    watchManager: { hasEnabledRules: () => boolean };
+    watchManager: { hasEnabledRules: () => boolean; outputFolders: () => string[] };
   }>;
 }>;
 
@@ -675,6 +676,15 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
   return { url: handle.url, port: handle.port };
 }
 
+function keepOnAppPages({ webContents }: BrowserWindow): void {
+  webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const block = (ev: Electron.Event, url: string) => {
+    if (!isAppPage(url, baseLoadUrl)) ev.preventDefault();
+  };
+  webContents.on('will-navigate', block);
+  webContents.on('will-redirect', block);
+}
+
 async function createOverlayWindow(): Promise<void> {
   if (overlayWindow && !overlayWindow.isDestroyed()) return;
   overlayRendererReady = false;
@@ -699,7 +709,7 @@ async function createOverlayWindow(): Promise<void> {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -715,10 +725,7 @@ async function createOverlayWindow(): Promise<void> {
     overlayRendererReady = false;
   });
 
-  overlayWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  overlayWindow.webContents.on('will-navigate', (ev, url) => {
-    if (!url.startsWith(baseLoadUrl)) ev.preventDefault();
-  });
+  keepOnAppPages(overlayWindow);
 
   const sep = baseLoadUrl.includes('?') ? '&' : '?';
   await overlayWindow.loadURL(`${baseLoadUrl}${sep}mode=quick-overlay`);
@@ -745,7 +752,7 @@ async function createMainWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
 
@@ -810,10 +817,7 @@ async function createMainWindow() {
     }
   });
 
-  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  mainWindow.webContents.on('will-navigate', (ev, url) => {
-    if (!url.startsWith(baseLoadUrl)) ev.preventDefault();
-  });
+  keepOnAppPages(mainWindow);
 
   await mainWindow.loadURL(baseLoadUrl);
   revealMainWindow('post-loadURL');
@@ -907,18 +911,34 @@ async function createMainWindow() {
 
 // ==================== Native Desktop IPC Handlers ====================
 
-ipcMain.handle('morpho:get-info', () => ({
+function handleFromApp<Args extends unknown[]>(
+  channel: string,
+  handler: (ev: Electron.IpcMainInvokeEvent, ...args: Args) => unknown
+): void {
+  ipcMain.handle(channel, (ev, ...args) => {
+    if (!isTrustedCaller(ev.senderFrame, baseLoadUrl)) throw new Error(`${channel} is only available to Morpho's own page`);
+    return handler(ev, ...(args as Args));
+  });
+}
+
+function listenToApp<Args extends unknown[]>(channel: string, listener: (ev: Electron.IpcMainEvent, ...args: Args) => void): void {
+  ipcMain.on(channel, (ev, ...args) => {
+    if (isTrustedCaller(ev.senderFrame, baseLoadUrl)) listener(ev, ...(args as Args));
+  });
+}
+
+handleFromApp('morpho:get-info', () => ({
   isElectron: true,
   platform: process.platform,
   defaultOutputDir,
   appVersion: app.getVersion(),
 }));
 
-ipcMain.handle('morpho:window-minimize', () => {
+handleFromApp('morpho:window-minimize', () => {
   mainWindow?.minimize();
 });
 
-ipcMain.handle('morpho:window-toggle-maximize', () => {
+handleFromApp('morpho:window-toggle-maximize', () => {
   if (!mainWindow) return false;
   if (mainWindow.isMaximized()) {
     mainWindow.unmaximize();
@@ -928,13 +948,13 @@ ipcMain.handle('morpho:window-toggle-maximize', () => {
   return true;
 });
 
-ipcMain.handle('morpho:window-is-maximized', () => mainWindow?.isMaximized() ?? false);
+handleFromApp('morpho:window-is-maximized', () => mainWindow?.isMaximized() ?? false);
 
-ipcMain.handle('morpho:window-close', () => {
+handleFromApp('morpho:window-close', () => {
   mainWindow?.close();
 });
 
-ipcMain.handle('morpho:open-files', async (_ev, filters?: Array<{ name: string; extensions: string[] }>) => {
+handleFromApp('morpho:open-files', async (_ev, filters?: Array<{ name: string; extensions: string[] }>) => {
   if (!mainWindow) return [];
   const res = await dialog.showOpenDialog(mainWindow, {
     title: '选择要转换的文件',
@@ -944,7 +964,7 @@ ipcMain.handle('morpho:open-files', async (_ev, filters?: Array<{ name: string; 
   return res.canceled ? [] : res.filePaths;
 });
 
-ipcMain.handle('morpho:open-folder', async () => {
+handleFromApp('morpho:open-folder', async () => {
   if (!mainWindow) return null;
   const res = await dialog.showOpenDialog(mainWindow, {
     title: '选择转换输出文件夹',
@@ -953,22 +973,25 @@ ipcMain.handle('morpho:open-folder', async () => {
   return res.canceled ? null : res.filePaths[0] || null;
 });
 
-ipcMain.handle('morpho:reveal-in-folder', async (_ev, filePath: string) => {
-  if (!filePath || !existsSync(filePath)) return false;
-  shell.showItemInFolder(filePath);
+handleFromApp('morpho:reveal-in-folder', async (_ev, filePath: string) => {
+  if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || !existsSync(filePath)) return false;
+  shell.showItemInFolder(path.resolve(filePath));
   return true;
 });
 
-ipcMain.handle('morpho:open-path', async (_ev, targetPath: string) => {
-  if (!targetPath) return false;
-  if (!existsSync(targetPath)) {
-    await fs.mkdir(targetPath, { recursive: true }).catch(() => {});
+/** Opens folders only: anything else handed to the system could start a program. */
+handleFromApp('morpho:open-path', async (_ev, targetPath: string) => {
+  if (typeof targetPath !== 'string' || !isPlainFolderName(targetPath)) return false;
+  const folder = path.resolve(targetPath);
+  if ([defaultOutputDir, ...(watchManager?.outputFolders() ?? [])].includes(folder)) {
+    await fs.mkdir(folder, { recursive: true }).catch(() => {}); // nothing has been converted yet
   }
-  await shell.openPath(targetPath);
-  return true;
+  const isFolder = await fs.stat(folder).then((st) => st.isDirectory(), () => false);
+  // The trailing separator keeps Windows from preferring a "folder.exe" next to the folder
+  return isFolder && (await shell.openPath(folder.endsWith(path.sep) ? folder : folder + path.sep)) === '';
 });
 
-ipcMain.handle('morpho:save-as', async (_ev, jobId: string, suggestedName: string) => {
+handleFromApp('morpho:save-as', async (_ev, jobId: string, suggestedName: string) => {
   if (!mainWindow || !internalApiUrl) return null;
   const res = await dialog.showSaveDialog(mainWindow, {
     title: '另存转换结果',
@@ -985,9 +1008,9 @@ ipcMain.handle('morpho:save-as', async (_ev, jobId: string, suggestedName: strin
   return res.filePath;
 });
 
-ipcMain.handle('morpho:background-get-settings', () => readBackgroundSettings());
+handleFromApp('morpho:background-get-settings', () => readBackgroundSettings());
 
-ipcMain.handle('morpho:background-update-settings', async (_ev, patch: Partial<BackgroundSettings>) => {
+handleFromApp('morpho:background-update-settings', async (_ev, patch: Partial<BackgroundSettings>) => {
   if (typeof patch?.keepWatching === 'boolean') {
     keepWatchingInBackground = patch.keepWatching;
     await saveBackgroundSettings();
@@ -1000,9 +1023,9 @@ ipcMain.handle('morpho:background-update-settings', async (_ev, patch: Partial<B
 
 // ==================== Explorer Quick-Convert IPC Handlers ====================
 
-ipcMain.handle('morpho:quick-get-settings', () => ({ ...quickSettings }));
+handleFromApp('morpho:quick-get-settings', () => ({ ...quickSettings }));
 
-ipcMain.handle('morpho:quick-update-settings', async (_ev, patch: Partial<QuickConvertSettings>) => {
+handleFromApp('morpho:quick-update-settings', async (_ev, patch: Partial<QuickConvertSettings>) => {
   if (typeof patch.enabled === 'boolean') quickSettings.enabled = patch.enabled;
   if (typeof patch.shortcut === 'string' && patch.shortcut.trim()) {
     quickSettings.shortcut = patch.shortcut.trim();
@@ -1062,11 +1085,11 @@ async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boole
   return true;
 }
 
-ipcMain.handle('morpho:quick-test-overlay', async (_ev, customPaths?: string[]) => {
+handleFromApp('morpho:quick-test-overlay', async (_ev, customPaths?: string[]) => {
   return triggerPreviewQuickOverlay(customPaths);
 });
 
-ipcMain.on('morpho:quick-overlay-ready', () => {
+listenToApp('morpho:quick-overlay-ready', () => {
   overlayRendererReady = true;
   if (pendingOverlayPayload && overlayWindow && !overlayWindow.isDestroyed()) {
     overlayWindow.webContents.send('morpho:quick-overlay-data', pendingOverlayPayload);
@@ -1074,18 +1097,18 @@ ipcMain.on('morpho:quick-overlay-ready', () => {
   }
 });
 
-ipcMain.on('morpho:quick-overlay-dismiss', () => {
+listenToApp('morpho:quick-overlay-dismiss', () => {
   hideOverlay();
 });
 
-ipcMain.on('morpho:quick-overlay-lock', (_ev, locked: boolean) => {
+listenToApp('morpho:quick-overlay-lock', (_ev, locked: boolean) => {
   overlayLocked = Boolean(locked);
   if (overlayLocked) {
     stopKeyHoldWatcher();
   }
 });
 
-ipcMain.on('morpho:quick-overlay-open-in-main', (_ev, paths: string[]) => {
+listenToApp('morpho:quick-overlay-open-in-main', (_ev, paths: string[]) => {
   hideOverlay();
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1097,7 +1120,7 @@ ipcMain.on('morpho:quick-overlay-open-in-main', (_ev, paths: string[]) => {
   }
 });
 
-ipcMain.on('morpho:quick-overlay-converted', (_ev, data) => {
+listenToApp('morpho:quick-overlay-converted', (_ev, data) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('morpho:quick-converted', data);
   }

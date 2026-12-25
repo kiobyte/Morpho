@@ -1,10 +1,9 @@
 import fs from 'node:fs/promises';
-import { createWriteStream, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { downloadPinned, type PinnedDownload } from './pinnedDownload.js';
 
 export type FfmpegSourceKind = 'managed' | 'bundled' | 'system' | 'missing';
 
@@ -17,10 +16,17 @@ export interface FfmpegInstallProgress {
   error?: string;
 }
 
-const WIN_FFMPEG_ZIP_URLS = [
-  'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
-  'https://github.com/GyanD/codexffmpeg/releases/latest/download/ffmpeg-release-essentials.zip',
-];
+const FFMPEG_VERSION = '9.1';
+const FFMPEG_ZIP = `ffmpeg-${FFMPEG_VERSION}-essentials_build.zip`;
+
+const WIN_FFMPEG: PinnedDownload = {
+  fileName: FFMPEG_ZIP,
+  sha256: 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd',
+  mirrors: [
+    `https://www.gyan.dev/ffmpeg/builds/packages/${FFMPEG_ZIP}`,
+    `https://github.com/GyanD/codexffmpeg/releases/download/${FFMPEG_VERSION}/${FFMPEG_ZIP}`,
+  ],
+};
 
 let managedBinDir =
   process.env.MORPHO_BIN_DIR ||
@@ -156,59 +162,18 @@ export async function installManagedFfmpeg(
     try {
       report({ status: 'downloading', progress: 3, message: '正在连接官方静态包镜像...' });
 
-      let resp: Response | null = null;
-      let lastErr: unknown = null;
-      for (const url of WIN_FFMPEG_ZIP_URLS) {
-        try {
-          const r = await fetch(url, { redirect: 'follow' });
-          if (r.ok && r.body) {
-            resp = r;
-            break;
-          }
-          lastErr = new Error(`HTTP ${r.status} from ${url}`);
-        } catch (e) {
-          lastErr = e;
-        }
-      }
-
-      if (!resp || !resp.body) {
-        throw lastErr instanceof Error ? lastErr : new Error('无法下载 FFmpeg 静态包，请检查网络连接');
-      }
-
-      const totalBytes = Number(resp.headers.get('content-length') || '0') || undefined;
-      let downloadedBytes = 0;
-
-      const reader = resp.body.getReader();
-      const ws = createWriteStream(tmpZip);
-      const nodeReadable = new Readable({
-        async read() {
-          try {
-            const { done, value } = await reader.read();
-            if (done) {
-              this.push(null);
-              return;
-            }
-            downloadedBytes += value.byteLength;
-            const pct = totalBytes
-              ? Math.min(82, Math.max(5, Math.round((downloadedBytes / totalBytes) * 80)))
-              : Math.min(80, 10 + Math.round(downloadedBytes / (1024 * 1024)));
-            report({
-              status: 'downloading',
-              progress: pct,
-              message: totalBytes
-                ? `正在下载 FFmpeg (${(downloadedBytes / 1048576).toFixed(1)} / ${(totalBytes / 1048576).toFixed(1)} MB)`
-                : `正在下载 FFmpeg (${(downloadedBytes / 1048576).toFixed(1)} MB)`,
-              downloadedBytes,
-              totalBytes,
-            });
-            this.push(Buffer.from(value));
-          } catch (e) {
-            this.destroy(e as Error);
-          }
-        },
+      await downloadPinned(WIN_FFMPEG, tmpZip, (downloadedBytes, totalBytes) => {
+        const mb = (bytes: number) => (bytes / 1048576).toFixed(1);
+        report({
+          status: 'downloading',
+          progress: totalBytes
+            ? Math.min(82, Math.max(5, Math.round((downloadedBytes / totalBytes) * 80)))
+            : Math.min(80, 10 + Math.round(downloadedBytes / 1048576)),
+          message: `正在下载 FFmpeg ${FFMPEG_VERSION} (${mb(downloadedBytes)}${totalBytes ? ` / ${mb(totalBytes)}` : ''} MB)`,
+          downloadedBytes,
+          totalBytes,
+        });
       });
-
-      await pipeline(nodeReadable, ws);
 
       report({ status: 'extracting', progress: 86, message: '正在流式解压 ffmpeg.exe 与 ffprobe.exe...' });
       await extractBinariesFromZipWindows(tmpZip, managedBinDir);

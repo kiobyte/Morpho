@@ -1025,9 +1025,10 @@ export function useConverter() {
   const openOutputDirectory = useCallback(async () => {
     const target = outputMode === 'custom' && customOutputDir ? customOutputDir : defaultOutputDir;
     if (window.morphoDesktop && target) {
-      await window.morphoDesktop.openPath(target);
+      const opened = await window.morphoDesktop.openPath(target);
+      if (!opened) showToast(`无法打开文件夹，可能已被移动或删除：${target}`, 'error');
     }
-  }, [customOutputDir, defaultOutputDir, outputMode]);
+  }, [customOutputDir, defaultOutputDir, outputMode, showToast]);
 
   const downloadBatchZip = useCallback(
     async (jobIds?: string[]) => {

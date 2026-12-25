@@ -130,7 +130,6 @@ function isAllowedLocalOrigin(origin: string, boundPort: number): boolean {
 }
 
 function applyPreviewSecurityHeaders(res: express.Response, mimeType: string): void {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
   const lower = mimeType.toLowerCase();
   if (lower.includes('html') || lower.includes('svg') || lower.includes('xml')) {
     res.setHeader(
@@ -138,6 +137,35 @@ function applyPreviewSecurityHeaders(res: express.Response, mimeType: string): v
       "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;"
     );
   }
+}
+
+/** The app loads everything from its own server, so nothing a document brings along can run or call out. */
+const APP_CONTENT_POLICY = [
+  "default-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+interface RequestError extends Error {
+  status?: number;
+  type?: string;
+  code?: string;
+}
+
+/** Errors raised outside the route handlers: unreadable request bodies, oversized uploads, broken URLs. */
+function describeRequestError(err: RequestError): { status: number; error: string } {
+  if (err.code === 'LIMIT_FILE_SIZE') return { status: 413, error: '文件超过 1 GB，请直接选择本地文件，不要用上传' };
+  if (err.code?.startsWith('LIMIT_')) return { status: 400, error: '一次上传的文件过多，请分批添加' };
+  if (err.type === 'entity.too.large') return { status: 413, error: '提交的内容过大' };
+  if (err.type === 'entity.parse.failed') return { status: 400, error: '请求内容不是有效的 JSON' };
+  const status = err.status !== undefined && err.status >= 400 && err.status < 500 ? err.status : 500;
+  return { status, error: status === 404 ? '内容不存在' : status < 500 ? '请求无效' : '本地引擎内部错误' };
 }
 
 export async function startMorphoServer(options: {
@@ -162,7 +190,10 @@ export async function startMorphoServer(options: {
   // 1) Block DNS Rebinding via strict Host check
   // 2) Block cross-site browser requests & reject untrusted Origins (no wildcard CORS!)
   // 3) Enforce per-session X-Morpho-Token when configured (Electron desktop mode)
+  app.disable('x-powered-by');
   app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     if (!isAllowedLocalHost(req.headers.host)) {
       res.status(403).json({ error: 'Forbidden host' });
       return;
@@ -202,6 +233,10 @@ export async function startMorphoServer(options: {
   });
 
   app.use(express.json({ limit: '50mb' }));
+  app.use((req, _res, next) => {
+    req.body ??= {}; // requests without a JSON body
+    next();
+  });
 
   const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
   const resolvedUserDataDir = userDataDir || path.join(projectRoot, '.morpho-data');
@@ -1206,14 +1241,33 @@ export async function startMorphoServer(options: {
     }
   });
 
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: '接口不存在' });
+  });
+
   // Serve built SPA bundle inside Electron / standalone mode
   const distDir = path.join(projectRoot, 'dist');
   if (serveDist && existsSync(distDir)) {
+    app.use((_req, res, next) => {
+      res.setHeader('Content-Security-Policy', APP_CONTENT_POLICY);
+      next();
+    });
     app.use(express.static(distDir));
     app.get('/{*splat}', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
+
+  // Express recognizes an error handler by its four parameters
+  app.use((err: RequestError, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const { status, error } = describeRequestError(err);
+    if (status >= 500) console.error(`[Morpho] ${req.method} ${req.path}`, err);
+    res.status(status).json({ error });
+  });
 
   return new Promise<MorphoServerHandle>((resolve, reject) => {
     const server = app.listen(port, '127.0.0.1', () => {

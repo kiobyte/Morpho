@@ -74,6 +74,7 @@ export interface ConversionOptions {
   indent?: 2 | 4;
   sortKeys?: boolean;
   csvDelimiter?: ',' | ';' | '\t';
+  csvBlockFormulas?: boolean; // Quote cells that a spreadsheet program would run as a formula
   sqlTableName?: string;
   tsInterfaceName?: string;
 

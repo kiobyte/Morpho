@@ -295,13 +295,39 @@ function parseDelimited(raw: string, sourceFormat: string): TableRow[] {
   }).data;
 }
 
-function toDelimited(rows: TableRow[], format: 'csv' | 'tsv', options: ConversionOptions): string {
+/** Spreadsheet programs run a CSV cell as a formula when it starts like one; signed numbers are harmless. */
+function startsLikeFormula(value: unknown): value is string {
+  return typeof value === 'string' && /^[=+\-@\t\r]/.test(value) && !/^[+-]?(\d[\d,]*(\.\d*)?|\.\d+)(e[+-]?\d+)?%?$/i.test(value);
+}
+
+/** `formulas` counts the cells that start like a formula. */
+function toDelimited(
+  rows: TableRow[],
+  format: 'csv' | 'tsv',
+  options: ConversionOptions
+): { text: string; formulas: number } {
+  let formulas = 0;
+  const cell = (value: unknown) => {
+    if (!startsLikeFormula(value)) return value;
+    formulas++;
+    return options.csvBlockFormulas ? `'${value}` : value;
+  };
   // Without explicit columns only those of the first row would be written
-  const fields = columnNames(rows);
-  return Papa.unparse(
-    { fields, data: rows.map((row) => fields.map((name) => row[name])) },
+  const names = columnNames(rows);
+  const text = Papa.unparse(
+    { fields: names.map((name) => String(cell(name))), data: rows.map((row) => names.map((name) => cell(row[name]))) },
     { delimiter: format === 'tsv' ? '\t' : options.csvDelimiter || ',' }
   );
+  return { text, formulas };
+}
+
+function formulaNotice(formulas: number, options: ConversionOptions): string[] {
+  if (formulas === 0) return [];
+  return [
+    options.csvBlockFormulas
+      ? `已在 ${formulas} 个单元格前加上单引号，防止 Excel 当成公式运行`
+      : `有 ${formulas} 个单元格以 =、+、- 或 @ 开头，用 Excel 打开时会当成公式运行；内容来自他人时，建议开启“防止公式运行”`,
+  ];
 }
 
 function columnNames(rows: TableRow[]): string[] {
@@ -477,8 +503,11 @@ export async function convertData(
     const zip = new JSZip();
     const used = new Set<string>();
     const archiveEntries: ArchiveEntryInfo[] = [];
+    let formulaCount = 0;
     for (const { name, rows } of tables) {
-      const content = Buffer.from(withBom(toDelimited(rows, targetFormat, options)), 'utf-8');
+      const { text, formulas } = toDelimited(rows, targetFormat, options);
+      formulaCount += formulas;
+      const content = Buffer.from(withBom(text), 'utf-8');
       const entry = `${uniqueName(name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_'), used)}.${targetFormat}`;
       zip.file(entry, content, { compression: 'DEFLATE' });
       archiveEntries.push({ name: entry, size: content.length, isDir: false });
@@ -491,7 +520,11 @@ export async function convertData(
       archiveEntries,
       engineUsed: 'PapaParse + JSZip',
       metadata: { records: recordCount, entries: tables.length, format: 'ZIP' },
-      warnings: [...warnings, `共有 ${tables.length} 个表，每个表导出为一个 ${targetFormat.toUpperCase()}，已打包成 ZIP`],
+      warnings: [
+        ...warnings,
+        ...formulaNotice(formulaCount, options),
+        `共有 ${tables.length} 个表，每个表导出为一个 ${targetFormat.toUpperCase()}，已打包成 ZIP`,
+      ],
       commandSummary: `${sourceFormat} -> ${targetFormat} x${tables.length} (zip)`,
     };
   }
@@ -547,10 +580,13 @@ export async function convertData(
       break;
     }
     case 'csv':
-    case 'tsv':
-      outputText = toDelimited(tables[0].rows, targetFormat, options);
+    case 'tsv': {
+      const { text, formulas } = toDelimited(tables[0].rows, targetFormat, options);
+      outputText = text;
+      warnings.push(...formulaNotice(formulas, options));
       engineUsed = 'PapaParse';
       break;
+    }
     case 'ndjson': {
       const records = Array.isArray(data)
         ? data
