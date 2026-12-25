@@ -255,6 +255,8 @@ export interface EngineCapabilities {
   conversionMap: Record<string, string[]>;
   recipes: ConversionRecipe[];
   samples: SamplePreset[];
+  /** Problems found at startup that the user should know about, such as a damaged settings file. */
+  notices?: string[];
 }
 
 export type QuickHoldMode = 'smart' | 'hold' | 'toggle';

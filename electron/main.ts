@@ -1178,11 +1178,22 @@ app.on('before-quit', () => {
   isQuitting = true;
 });
 
-app.on('will-quit', () => {
+/** Lets the engine save its state and remove temporary files; a hanging step must not keep the app from quitting. */
+async function shutDownEngine(): Promise<void> {
+  const close = serverClose;
+  serverClose = null;
+  if (close) await Promise.race([close().catch(() => {}), new Promise((done) => setTimeout(done, 3000))]);
+}
+
+app.on('will-quit', (event) => {
   stopKeyHoldWatcher();
   globalShortcut.unregisterAll();
   destroyAppTray();
   explorerBridge.dispose();
+  if (serverClose) {
+    event.preventDefault();
+    void shutDownEngine().then(() => app.quit());
+  }
 });
 
 app.on('window-all-closed', async () => {
@@ -1190,10 +1201,7 @@ app.on('window-all-closed', async () => {
   globalShortcut.unregisterAll();
   destroyAppTray();
   explorerBridge.dispose();
-  if (serverClose) {
-    await serverClose().catch(() => {});
-    serverClose = null;
-  }
+  await shutDownEngine();
   if (process.platform !== 'darwin') {
     app.quit();
   }

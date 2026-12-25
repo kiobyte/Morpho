@@ -1,0 +1,194 @@
+// Saving results and settings must never lose data: no overwritten names, no silent fallbacks, no wiped settings files.
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+
+import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { PresetStore } from '../dist-server/server/engines/presetStore.js';
+import { WatchFolderManager } from '../dist-server/server/engines/watchFolderEngine.js';
+import { copyWithoutOverwrite, JsonListFile } from '../dist-server/server/engines/safeFiles.js';
+import { createConverter } from './helpers/convert.mjs';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(check, timeoutMs = 30_000) {
+  for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(100)) if (await check()) return true;
+  return false;
+}
+const list = (dir) => fs.readdir(dir).catch(() => []);
+const exists = (file) => fs.access(file).then(() => true, () => false);
+
+describe('Saving files and settings', { concurrency: true }, () => {
+  let work;
+  let png;
+  let converter;
+  before(async () => {
+    work = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-files-'));
+    converter = await createConverter('files');
+    png = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#36c' } }).png().toBuffer();
+  });
+  after(async () => {
+    await converter.dispose();
+    await fs.rm(work, { recursive: true, force: true });
+  });
+
+  it('gives simultaneous results with the same name a file each', async () => {
+    const dir = path.join(work, 'race');
+    const sources = await Promise.all(
+      Array.from({ length: 24 }, async (_, i) => {
+        const src = path.join(work, `race-src-${i}`);
+        await fs.writeFile(src, `content ${i}`);
+        return src;
+      })
+    );
+    const saved = await Promise.all(sources.map((src) => copyWithoutOverwrite(src, dir, 'a.tar.gz')));
+    const contents = await Promise.all(saved.map((file) => fs.readFile(file, 'utf-8')));
+    assert.equal(new Set(contents).size, 24);
+    assert.ok(saved.some((file) => file.endsWith('a (1).tar.gz')));
+  });
+
+  it('backs up a damaged settings file before writing a new one', async () => {
+    const dir = path.join(work, 'damaged');
+    await fs.mkdir(dir, { recursive: true });
+    const file = path.join(dir, 'presets.json');
+    const damaged = '[{"id":"preset-1","name":"my preset","targetFor';
+    await fs.writeFile(file, damaged);
+    for (let start = 0; start < 2; start++) assert.deepEqual(await new PresetStore(dir).list(), []);
+
+    const store = new PresetStore(dir);
+    await store.create({ name: 'new', targetFormat: 'png' });
+    const backups = (await list(dir)).filter((name) => name.includes('.broken-'));
+    assert.equal(backups.length, 1, 'starting several times must not pile up backups');
+    assert.equal(await fs.readFile(path.join(dir, backups[0]), 'utf-8'), damaged);
+    assert.match(store.notice, /已备份/);
+    assert.equal((await new PresetStore(dir).list()).length, 1);
+  });
+
+  it('keeps entries it cannot understand in a backup', async () => {
+    const dir = path.join(work, 'unknown');
+    await fs.mkdir(dir, { recursive: true });
+    const good = { id: 'preset-1', name: 'ok', targetFormat: 'png' };
+    const future = { id: 'preset-2', name: 'from a later version', targetFormat: 'some-new-format' };
+    await fs.writeFile(path.join(dir, 'presets.json'), JSON.stringify([good, future]));
+    assert.equal((await new PresetStore(dir).list()).length, 1);
+    const [backup] = (await list(dir)).filter((name) => name.includes('.broken-'));
+    assert.match(await fs.readFile(path.join(dir, backup), 'utf-8'), /some-new-format/);
+  });
+
+  it('saves again after one failed save', async () => {
+    const file = path.join(work, 'flaky', 'list.json');
+    await fs.mkdir(file, { recursive: true }); // a folder in the way makes the first save fail
+    const store = new JsonListFile(file, '测试文件');
+    await assert.rejects(store.save([1]));
+    await fs.rmdir(file);
+    await store.save([2]);
+    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf-8')), [2]);
+    assert.deepEqual(await list(path.dirname(file)), ['list.json'], 'no temporary files left');
+  });
+
+  it('says where a result went when the chosen folder cannot be written to, closes despite open event streams, and cleans up', async () => {
+    const userDataDir = path.join(work, 'server');
+    const blocker = path.join(work, 'not-a-folder');
+    await fs.writeFile(blocker, 'x');
+    const handle = await startMorphoServer({ projectRoot: work, port: 0, serveDist: false, userDataDir });
+    const post = (route, body) =>
+      fetch(`${handle.url}${route}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }).then((res) => res.json());
+    let result;
+    try {
+      const { file } = await post('/api/upload-text', { content: '{"a":1}', filename: `p2-fallback-${process.pid}.json` });
+      const chosen = path.join(blocker, 'out');
+      ({ result } = await post('/api/convert', {
+        uploadId: file.id,
+        targetFormat: 'yaml',
+        outputMode: 'custom',
+        customOutputDir: chosen,
+      }));
+      assert.ok(result.warnings?.some((w) => w.includes(chosen)), JSON.stringify(result.warnings));
+      assert.ok(await exists(result.savedPath));
+
+      const stream = await fetch(`${handle.url}/api/watch/events`);
+      const temporary = handle.manager.outputs.get(result.jobId).outputPath;
+      assert.ok(await exists(temporary));
+      const started = Date.now();
+      await handle.close();
+      assert.ok(Date.now() - started < 3000, 'closing must not wait for event streams');
+      await stream.body.cancel().catch(() => {});
+      assert.equal(await exists(temporary), false, 'temporary files are removed on close');
+      assert.ok(await exists(result.savedPath), 'the saved result stays');
+    } finally {
+      if (result?.savedPath) await fs.rm(result.savedPath, { force: true });
+    }
+  });
+
+  it('frees old temporary files but keeps saved results and the user’s own files', async () => {
+    const own = await createConverter('expiry');
+    try {
+      const { manager } = own;
+      const source = path.join(own.work, 'mine.png');
+      await fs.writeFile(source, png);
+      const upload = await manager.registerUpload(source, 'mine.png', 'png', 'image/png');
+      const [saved, unsaved] = [await manager.runConversion(upload.id, 'webp'), await manager.runConversion(upload.id, 'jpg')];
+      saved.savedPath = path.join(own.work, 'mine.webp');
+      await fs.copyFile(manager.outputs.get(saved.jobId).outputPath, saved.savedPath);
+      await sleep(20);
+      await manager.releaseOldFiles(0);
+      assert.deepEqual(await list(manager.outputsDir), []);
+      assert.equal(manager.outputs.get(saved.jobId)?.outputPath, saved.savedPath, 'preview and download go on working');
+      assert.equal(manager.outputs.has(unsaved.jobId), false);
+      assert.ok(await exists(source));
+      assert.ok(manager.uploads.has(upload.id));
+    } finally {
+      await own.dispose();
+    }
+  });
+
+  it('watch rules: catch up on files added while closed, keep subfolders, and leave no temporary copies', async () => {
+    const store = path.join(work, 'watch-store');
+    const dir = path.join(work, 'watch-in');
+    const deep = path.join(dir, 'a', 'b', 'c', 'd', 'e', 'f');
+    await fs.mkdir(deep, { recursive: true });
+    await fs.mkdir(store, { recursive: true });
+    await fs.writeFile(path.join(dir, 'before.png'), png);
+    const start = async () => {
+      const watcher = new WatchFolderManager(store, converter.manager, new PresetStore(store));
+      await watcher.init();
+      return watcher;
+    };
+    const out = path.join(dir, 'Morpho Output');
+
+    let watcher = await start();
+    const rule = await watcher.create({ name: 'in', watchDir: dir, includeSubdirs: true, targetFormat: 'webp' });
+    await fs.writeFile(path.join(dir, 'a', 'same.png'), png);
+    await fs.writeFile(path.join(deep, 'same.png'), png);
+    const deepOut = path.join(out, path.relative(dir, deep), 'same.webp');
+    assert.ok(await until(async () => (await exists(path.join(out, 'a', 'same.webp'))) && (await exists(deepOut))));
+    assert.ok(await until(async () => (await list(converter.manager.outputsDir)).length === 0), 'no temporary copies');
+    watcher.dispose();
+
+    await fs.writeFile(path.join(dir, 'while-closed.png'), png);
+    const changed = path.join(dir, 'a', 'same.png');
+    await fs.writeFile(changed, await sharp(png).resize(20).png().toBuffer());
+    watcher = await start();
+    assert.ok(await until(() => exists(path.join(out, 'while-closed.webp'))));
+    assert.ok(await until(async () => (await sharp(await fs.readFile(path.join(out, 'a', 'same.webp'))).metadata()).width === 20));
+    assert.ok((await watcher.list()).activity.some((ev) => /关闭期间有 2 个新文件/.test(ev.error ?? '')));
+    assert.deepEqual((await list(out)).sort(), ['a', 'while-closed.webp'], 'files from before the rule stay untouched');
+    assert.deepEqual((await list(path.join(out, 'a'))).sort(), ['b', 'same.webp'], 'a changed source replaces its result');
+
+    // Whatever arrives while a rule is paused is not converted behind the user's back
+    await watcher.update(rule.id, { enabled: false });
+    await fs.writeFile(path.join(dir, 'while-paused.png'), png);
+    watcher.dispose();
+    watcher = await start();
+    await watcher.update(rule.id, { enabled: true });
+    await sleep(4000);
+    watcher.dispose();
+    assert.equal(await exists(path.join(out, 'while-paused.webp')), false);
+  });
+});

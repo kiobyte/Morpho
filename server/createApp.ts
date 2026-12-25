@@ -60,6 +60,7 @@ import {
   type CreateWatchRuleInput,
 } from './engines/watchFolderEngine.js';
 import { PipelineEngine, PipelineValidationError } from './engines/pipelineEngine.js';
+import { copyWithoutOverwrite } from './engines/safeFiles.js';
 import type { PipelineStep, PipelineStepEvent, WatchActivityEvent } from '../shared/types.js';
 
 export interface MorphoServerHandle {
@@ -87,29 +88,27 @@ function decodeUploadedFilename(raw: string): string {
   }
 }
 
-async function copyOutputToDestination(
-  srcOutputPath: string,
-  destDir: string,
-  outputName: string
-): Promise<string> {
-  const resolvedRoot = path.resolve(destDir);
-  await fs.mkdir(resolvedRoot, { recursive: true });
-  const safeName = path.basename(outputName.replace(/\0/g, '').trim()) || 'morpho-output';
-  const ext = safeName.toLowerCase().endsWith('.tar.gz')
-    ? '.tar.gz'
-    : path.extname(safeName);
-  const stem = safeName.slice(0, safeName.length - ext.length) || 'morpho-output';
-
-  let candidate = path.resolve(resolvedRoot, safeName);
-  let counter = 1;
-  while (existsSync(candidate)) {
-    candidate = path.resolve(resolvedRoot, `${stem} (${counter++})${ext}`);
+/** Why a folder could not be written to, in the user's words. */
+function describeWriteError(err: unknown): string {
+  switch ((err as NodeJS.ErrnoException | undefined)?.code) {
+    case 'EACCES':
+    case 'EPERM':
+      return '没有写入权限';
+    case 'EROFS':
+      return '该位置是只读的';
+    case 'ENOSPC':
+      return '磁盘空间不足';
+    case 'EDQUOT':
+      return '磁盘配额已用完';
+    case 'ENOENT':
+    case 'ENOTDIR':
+    case 'EEXIST':
+      return '文件夹不存在或无法创建';
+    case 'ENAMETOOLONG':
+      return '文件名或路径过长';
+    default:
+      return err instanceof Error ? err.message : String(err);
   }
-  if (!candidate.startsWith(resolvedRoot + path.sep)) {
-    throw new Error('非法的目标写入路径');
-  }
-  await fs.copyFile(srcOutputPath, candidate);
-  return candidate;
 }
 
 function isAllowedLocalHost(hostHeader: string | undefined): boolean {
@@ -151,6 +150,8 @@ const APP_CONTENT_POLICY = [
   "form-action 'none'",
   "frame-ancestors 'none'",
 ].join('; ');
+
+const TEMP_FILE_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 interface RequestError extends Error {
   status?: number;
@@ -246,6 +247,10 @@ export async function startMorphoServer(options: {
   const watchManager = new WatchFolderManager(resolvedUserDataDir, manager, presetStore);
   await watchManager.init();
   const pipelineEngine = new PipelineEngine(resolvedUserDataDir, manager);
+  await Promise.all([presetStore.list(), pipelineEngine.list()]); // finds out about damaged files right away
+  // The app can stay in the tray for weeks, so waiting for the next start is not enough
+  const housekeeping = setInterval(() => void manager.releaseOldFiles(TEMP_FILE_LIFETIME_MS), 60 * 60 * 1000);
+  housekeeping.unref();
 
   // Track original native source paths for desktop files so we can save right next to them!
   const nativeSourcePaths = new Map<string, string>();
@@ -321,6 +326,7 @@ export async function startMorphoServer(options: {
       conversionMap: CONVERSION_MAP,
       recipes: RECIPES,
       samples: SAMPLE_PRESETS,
+      notices: [presetStore.notice, pipelineEngine.notice, watchManager.notice].filter((n) => n !== undefined),
     };
     res.json(payload);
   });
@@ -674,23 +680,28 @@ export async function startMorphoServer(options: {
     } else if (outputMode === 'source' && srcNative) {
       destDir = path.dirname(srcNative);
     }
+    const save = async (dir: string): Promise<void> => {
+      const savedPath = await copyWithoutOverwrite(storedOut.outputPath, dir, result.outputName);
+      savedDiskPaths.set(result.jobId, savedPath);
+      result.savedPath = savedPath;
+    };
+    const warn = (message: string): void => {
+      result.warnings = [...(result.warnings ?? []), message];
+    };
     try {
-      const savedPath = await copyOutputToDestination(
-        storedOut.outputPath,
-        destDir,
-        result.outputName
-      );
-      savedDiskPaths.set(result.jobId, savedPath);
-      result.savedPath = savedPath;
-    } catch {
-      // If saving to source dir fails (e.g. read-only), fall back to defaultOutputDir
-      const savedPath = await copyOutputToDestination(
-        storedOut.outputPath,
-        defaultOutputDir,
-        result.outputName
-      ).catch(() => storedOut.outputPath);
-      savedDiskPaths.set(result.jobId, savedPath);
-      result.savedPath = savedPath;
+      await save(destDir);
+    } catch (err) {
+      const reason = `无法保存到 ${destDir}（${describeWriteError(err)}）`;
+      if (path.resolve(destDir) === path.resolve(defaultOutputDir)) {
+        warn(`${reason}，请用「另存为」保存到其他位置`);
+        return;
+      }
+      try {
+        await save(defaultOutputDir);
+        warn(`${reason}，已改存到 ${defaultOutputDir}`);
+      } catch (fallbackErr) {
+        warn(`${reason}，默认输出目录也无法写入（${describeWriteError(fallbackErr)}），请用「另存为」保存到其他位置`);
+      }
     }
   }
 
@@ -1285,11 +1296,14 @@ export async function startMorphoServer(options: {
         watchManager,
         pipelineEngine,
         defaultOutputDir,
-        close: () =>
-          new Promise<void>((resClose) => {
-            watchManager.dispose();
-            server.close(() => resClose());
-          }),
+        close: async () => {
+          clearInterval(housekeeping);
+          watchManager.dispose();
+          const closed = new Promise<void>((done) => server.close(() => done()));
+          server.closeAllConnections(); // open event streams would keep the server alive for good
+          await closed;
+          await manager.dispose();
+        },
       });
     });
     server.on('error', reject);

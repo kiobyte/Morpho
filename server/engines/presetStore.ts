@@ -1,10 +1,9 @@
-import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import type { ConversionOptions, FormatCategory, UserPreset } from '../../shared/types.js';
 import { doesPresetMatchSources } from '../../shared/presets.js';
 import { CONVERSION_MAP, FORMAT_BY_ID } from '../registry/formats.js';
+import { JsonListFile } from './safeFiles.js';
 
 const VALID_CATEGORIES = new Set<FormatCategory>([
   'image',
@@ -75,68 +74,58 @@ export interface CreatePresetInput {
 }
 
 export class PresetStore {
-  readonly filePath: string;
-  private cache: UserPreset[] | null = null;
-  private writeQueue: Promise<void> = Promise.resolve();
+  private readonly file: JsonListFile;
+  private loading: Promise<UserPreset[]> | null = null;
 
   constructor(userDataDir: string) {
-    this.filePath = path.resolve(userDataDir, 'presets.json');
+    this.file = new JsonListFile(path.resolve(userDataDir, 'presets.json'), '预设文件');
   }
 
-  private async ensureLoaded(): Promise<UserPreset[]> {
-    if (this.cache !== null) return this.cache;
-    try {
-      if (!existsSync(this.filePath)) {
-        this.cache = [];
-        return this.cache;
-      }
-      const raw = await fs.readFile(this.filePath, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) {
-        this.cache = [];
-        return this.cache;
-      }
-      const valid: UserPreset[] = [];
-      for (const item of parsed) {
-        if (!item || typeof item !== 'object') continue;
-        const p = item as Partial<UserPreset>;
-        if (typeof p.id !== 'string' || !/^[a-zA-Z0-9_-]{3,64}$/.test(p.id)) continue;
-        if (typeof p.name !== 'string' || !p.name.trim()) continue;
-        if (typeof p.targetFormat !== 'string' || !FORMAT_BY_ID[p.targetFormat]?.canOutput) continue;
-        valid.push({
-          id: p.id,
-          name: p.name.trim().slice(0, 60),
-          description: typeof p.description === 'string' ? p.description.trim().slice(0, 160) : undefined,
-          sourceCategories: sanitizeCategories(p.sourceCategories, p.targetFormat),
-          targetFormat: p.targetFormat,
-          options: sanitizeOptionsObject(p.options),
-          namingTemplate:
-            typeof p.namingTemplate === 'string' && p.namingTemplate.trim()
-              ? p.namingTemplate.trim().slice(0, 120)
-              : undefined,
-          pinToQuickOverlay: p.pinToQuickOverlay !== false,
-          createdAt: typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
-          updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
-        });
-      }
-      this.cache = valid.slice(0, MAX_PRESETS);
-      return this.cache;
-    } catch {
-      this.cache = [];
-      return this.cache;
+  get filePath(): string {
+    return this.file.filePath;
+  }
+
+  /** What happened to a damaged presets file, for the user to know. */
+  get notice(): string | undefined {
+    return this.file.notice;
+  }
+
+  private ensureLoaded(): Promise<UserPreset[]> {
+    this.loading ??= this.load();
+    return this.loading;
+  }
+
+  private async load(): Promise<UserPreset[]> {
+    const stored = await this.file.load();
+    const valid: UserPreset[] = [];
+    for (const item of stored) {
+      if (!item || typeof item !== 'object') continue;
+      const p = item as Partial<UserPreset>;
+      if (typeof p.id !== 'string' || !/^[a-zA-Z0-9_-]{3,64}$/.test(p.id)) continue;
+      if (typeof p.name !== 'string' || !p.name.trim()) continue;
+      if (typeof p.targetFormat !== 'string' || !FORMAT_BY_ID[p.targetFormat]?.canOutput) continue;
+      valid.push({
+        id: p.id,
+        name: p.name.trim().slice(0, 60),
+        description: typeof p.description === 'string' ? p.description.trim().slice(0, 160) : undefined,
+        sourceCategories: sanitizeCategories(p.sourceCategories, p.targetFormat),
+        targetFormat: p.targetFormat,
+        options: sanitizeOptionsObject(p.options),
+        namingTemplate:
+          typeof p.namingTemplate === 'string' && p.namingTemplate.trim()
+            ? p.namingTemplate.trim().slice(0, 120)
+            : undefined,
+        pinToQuickOverlay: p.pinToQuickOverlay !== false,
+        createdAt: typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
+        updatedAt: typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
+      });
     }
+    if (valid.length < stored.length) await this.file.setAside(`里有 ${stored.length - valid.length} 条无法识别`);
+    return valid;
   }
 
-  private async persist(list: UserPreset[]): Promise<void> {
-    const dir = path.dirname(this.filePath);
-    const snapshot = JSON.stringify(list, null, 2);
-    this.writeQueue = this.writeQueue.then(async () => {
-      await fs.mkdir(dir, { recursive: true });
-      const tmp = path.join(dir, `.presets-${Date.now()}-${nanoid(6)}.tmp`);
-      await fs.writeFile(tmp, snapshot, 'utf-8');
-      await fs.rename(tmp, this.filePath);
-    });
-    await this.writeQueue;
+  private persist(list: UserPreset[]): Promise<void> {
+    return this.file.save(list);
   }
 
   async list(): Promise<UserPreset[]> {

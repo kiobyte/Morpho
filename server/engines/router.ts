@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import type {
@@ -108,12 +109,17 @@ export class ConversionManager {
 
   async cleanupStaleTempFiles(maxAgeMs: number): Promise<void> {
     const cutoff = Date.now() - maxAgeMs;
+    const known = new Set([
+      ...[...this.outputs.values()].map((o) => path.resolve(o.outputPath)),
+      ...[...this.uploads.values()].map((u) => path.resolve(u.filePath)),
+    ]);
     const dirs = [this.uploadsDir, this.outputsDir, this.tempRoot];
     for (const dir of dirs) {
       const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
       for (const entry of entries) {
         if (dir === this.tempRoot && (entry.name === 'uploads' || entry.name === 'outputs')) continue;
         const full = path.join(dir, entry.name);
+        if (known.has(path.resolve(full))) continue;
         const st = await fs.stat(full).catch(() => null);
         if (st && st.mtimeMs < cutoff) {
           await fs.rm(full, { recursive: true, force: true }).catch(() => {});
@@ -522,9 +528,7 @@ export class ConversionManager {
 
       return result;
     } catch (err) {
-      if (err instanceof ConversionCancelledError) {
-        await fs.unlink(outputPath).catch(() => {});
-      }
+      await fs.rm(outputPath, { recursive: true, force: true }).catch(() => {});
       const msg = err instanceof Error ? err.message : String(err);
       this.events.emit(jobId, {
         jobId,
@@ -537,6 +541,55 @@ export class ConversionManager {
     } finally {
       this.activeJobs.delete(jobId);
     }
+  }
+
+  /** Uploads chosen from disk point to the user's own file, which is never ours to delete. */
+  private isTemporary(filePath: string): boolean {
+    return path.resolve(filePath).startsWith(path.resolve(this.tempRoot) + path.sep);
+  }
+
+  private async removeTemporary(filePath: string): Promise<void> {
+    if (this.isTemporary(filePath)) await fs.rm(filePath, { recursive: true, force: true }).catch(() => {});
+  }
+
+  /** Forgets an upload and the job made from it, for callers that have stored the result elsewhere. */
+  async release(uploadId: string, jobId?: string): Promise<void> {
+    const files = [this.uploads.get(uploadId)?.filePath, jobId && this.outputs.get(jobId)?.outputPath];
+    this.uploads.delete(uploadId);
+    if (jobId) this.outputs.delete(jobId);
+    for (const file of files) if (file) await this.removeTemporary(file);
+  }
+
+  /** Frees temporary files nobody has used for `maxAgeMs`; results that were saved to disk stay available from there. */
+  async releaseOldFiles(maxAgeMs: number): Promise<void> {
+    if (this.activeJobs.size > 0) return; // their inputs and work folders may be older than the limit
+    const cutoff = Date.now() - maxAgeMs;
+    for (const output of [...this.outputs.values()]) {
+      if (output.createdAt >= cutoff || !this.isTemporary(output.outputPath)) continue;
+      const { savedPath } = output.result;
+      await this.removeTemporary(output.outputPath);
+      if (savedPath && existsSync(savedPath)) output.outputPath = savedPath;
+      else this.outputs.delete(output.jobId);
+    }
+    const inUse = new Set([...this.outputs.values()].filter((o) => o.createdAt >= cutoff).map((o) => o.uploadId));
+    for (const upload of [...this.uploads.values()]) {
+      if (upload.createdAt >= cutoff || inUse.has(upload.id) || !this.isTemporary(upload.filePath)) continue;
+      this.uploads.delete(upload.id);
+      await this.removeTemporary(upload.filePath);
+    }
+    await this.cleanupStaleTempFiles(maxAgeMs);
+  }
+
+  /** Stops everything still running and removes this session's temporary files. */
+  async dispose(): Promise<void> {
+    for (const controller of this.activeJobs.values()) controller.abort();
+    const files = [
+      ...[...this.outputs.values()].map((o) => o.outputPath),
+      ...[...this.uploads.values()].map((u) => u.filePath),
+    ];
+    this.outputs.clear();
+    this.uploads.clear();
+    await Promise.all(files.map((f) => this.removeTemporary(f)));
   }
 
   private sanitizeToolboxFilename(rawName: string | undefined, fallbackStem: string, ext: 'pdf' | 'zip'): string {
@@ -646,9 +699,7 @@ export class ConversionManager {
 
       return result;
     } catch (err) {
-      if (err instanceof ConversionCancelledError) {
-        await fs.unlink(outputPath).catch(() => {});
-      }
+      await fs.rm(outputPath, { recursive: true, force: true }).catch(() => {});
       const wrapped =
         err instanceof RangeValidationError
           ? new ConversionValidationError(err.message, 400)

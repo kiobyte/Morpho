@@ -1,6 +1,5 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import * as tar from 'tar';
@@ -28,6 +27,7 @@ import { convertDocument } from './docEngine.js';
 import { convertMedia } from './mediaEngine.js';
 import { convertData } from './dataEngine.js';
 import { buildBatchZip, convertArchive, tarNames } from './archiveEngine.js';
+import { JsonListFile } from './safeFiles.js';
 
 const VALID_STEP_TYPES = new Set<PipelineStepType>([
   'image-transform',
@@ -119,45 +119,44 @@ function sanitizeSteps(raw: unknown): PipelineStep[] {
 }
 
 export class PipelineEngine {
-  readonly filePath: string;
   readonly events = new EventEmitter();
-  private userPipelines: PipelineDefinition[] | null = null;
-  private writeQueue: Promise<void> = Promise.resolve();
+  private readonly file: JsonListFile;
+  private loading: Promise<PipelineDefinition[]> | null = null;
 
   constructor(
     userDataDir: string,
     private readonly conversionManager: ConversionManager
   ) {
-    this.filePath = path.resolve(userDataDir, 'pipelines.json');
+    this.file = new JsonListFile(path.resolve(userDataDir, 'pipelines.json'), '流水线文件');
     this.events.setMaxListeners(100);
   }
 
-  private async ensureLoaded(): Promise<PipelineDefinition[]> {
-    if (this.userPipelines !== null) return this.userPipelines;
-    try {
-      if (!existsSync(this.filePath)) {
-        this.userPipelines = [];
-        return this.userPipelines;
-      }
-      const raw = JSON.parse(await fs.readFile(this.filePath, 'utf-8'));
-      this.userPipelines = Array.isArray(raw) ? (raw as PipelineDefinition[]).slice(0, MAX_PIPELINES) : [];
-      return this.userPipelines;
-    } catch {
-      this.userPipelines = [];
-      return this.userPipelines;
-    }
+  get filePath(): string {
+    return this.file.filePath;
   }
 
-  private async persist(list: PipelineDefinition[]): Promise<void> {
-    const dir = path.dirname(this.filePath);
-    const snapshot = JSON.stringify(list, null, 2);
-    this.writeQueue = this.writeQueue.then(async () => {
-      await fs.mkdir(dir, { recursive: true });
-      const tmp = path.join(dir, `.pipelines-${Date.now()}-${nanoid(6)}.tmp`);
-      await fs.writeFile(tmp, snapshot, 'utf-8');
-      await fs.rename(tmp, this.filePath);
+  /** What happened to a damaged pipelines file, for the user to know. */
+  get notice(): string | undefined {
+    return this.file.notice;
+  }
+
+  private ensureLoaded(): Promise<PipelineDefinition[]> {
+    this.loading ??= this.load();
+    return this.loading;
+  }
+
+  private async load(): Promise<PipelineDefinition[]> {
+    const stored = await this.file.load();
+    const valid = stored.filter((p): p is PipelineDefinition => {
+      const { id, name, steps } = (p ?? {}) as Partial<PipelineDefinition>;
+      return typeof id === 'string' && typeof name === 'string' && Array.isArray(steps);
     });
-    await this.writeQueue;
+    if (valid.length < stored.length) await this.file.setAside(`里有 ${stored.length - valid.length} 条无法识别`);
+    return valid;
+  }
+
+  private persist(list: PipelineDefinition[]): Promise<void> {
+    return this.file.save(list);
   }
 
   async list(): Promise<{ pipelines: PipelineDefinition[]; templates: PipelineDefinition[] }> {
