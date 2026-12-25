@@ -36,6 +36,7 @@ import {
   detectHardwareEncoders,
   resetFfmpegCache,
 } from './engines/mediaEngine.js';
+import { MissingToolError } from './engines/missingTool.js';
 import {
   configureFfmpegDirectories,
   getFfmpegInstallState,
@@ -742,6 +743,10 @@ export async function startMorphoServer(options: {
   function handleJobError(res: express.Response, err: unknown, fallbackMessage: string): void {
     if (err instanceof ConversionCancelledError) {
       res.status(499).json({ error: err.message, cancelled: true });
+      return;
+    }
+    if (err instanceof MissingToolError) {
+      res.status(err.statusCode).json({ error: err.message, needs: err.tool });
       return;
     }
     const isExpected =

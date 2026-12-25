@@ -349,12 +349,12 @@ function Notices({ list }: { list: string[] }) {
 function Toast({ toast, onClose }: { toast: { message: string; tone: 'info' | 'success' | 'error' } | null; onClose: () => void }) {
   const Symbol = toast?.tone === 'success' ? CheckCircle : toast?.tone === 'error' ? WarningCircle : Info;
   return (
-    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-24 z-[60] flex justify-center px-6">
+    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[58px] z-[60] flex justify-center px-6">
       <AnimatePresence mode="popLayout">
         {toast && (
           <motion.div
             key={toast.message}
-            initial={{ opacity: 0, y: 14, scale: 0.96 }}
+            initial={{ opacity: 0, y: -14, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }}
             transition={{ duration: 0.22, ease: [0.23, 1, 0.32, 1] }}

@@ -3,6 +3,7 @@ import type {
   ConversionOptions,
   ConversionResult,
   EngineCapabilities,
+  InstallableTool,
   PdfImageEncoding,
   PdfImagePageSize,
   QuickInspectFile,
@@ -566,6 +567,7 @@ export function useConverter() {
   const convertSingleItem = useCallback(
     async (item: UploadedFileItem, batchSeq = 1): Promise<'done' | 'failed' | 'cancelled'> => {
       cancelledItemIdsRef.current.delete(item.id); // left over from an earlier run
+      let needs: InstallableTool | undefined;
       const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
       const controller = new AbortController();
       abortControllersRef.current.set(item.id, controller);
@@ -674,7 +676,10 @@ export function useConverter() {
           );
           return 'cancelled';
         }
-        if (!res.ok) throw new Error(data.error || tr('转换失败', 'Conversion failed'));
+        if (!res.ok) {
+          needs = data.needs;
+          throw new Error(data.error || tr('转换失败', 'Conversion failed'));
+        }
 
         const result: ConversionResult = data.result;
         setItems((prev) =>
@@ -734,7 +739,7 @@ export function useConverter() {
         setItems((prev) =>
           prev.map((it) =>
             it.id === item.id
-              ? { ...it, status: 'error', progress: 0, activeJobId: undefined, error: msg, stageMessage: undefined }
+              ? { ...it, status: 'error', progress: 0, activeJobId: undefined, error: msg, needs, stageMessage: undefined }
               : it
           )
         );
@@ -788,6 +793,15 @@ export function useConverter() {
       soundEngine.playComplete();
     }
   }, [items, convertQueue, showToast]);
+
+  // A program that was missing is there now: go on with the files that failed for want of it.
+  const waitingRef = useRef<UploadedFileItem[]>([]);
+  waitingRef.current = items.filter((it) => it.status === 'error' && it.needs && !it.paramsDirty);
+  useEffect(() => {
+    const has = { ffmpeg: capabilities?.ffmpegAvailable, '7zip': capabilities?.sevenZipAvailable };
+    const ready = waitingRef.current.filter((it) => has[it.needs!]);
+    if (ready.length > 0) void convertQueue(ready);
+  }, [capabilities, convertQueue]);
 
   const reconvertAll = useCallback(async () => {
     if (items.length === 0) return;

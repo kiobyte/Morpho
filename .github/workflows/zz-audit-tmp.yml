@@ -44,7 +44,7 @@ jobs:
           New-Item -ItemType Directory .audit-pw | Out-Null
           Set-Content .audit-pw/package.json '{"private":true}'
           cd .audit-pw; npm install --ignore-scripts playwright@1.56.1
-      - timeout-minutes: 6
+      - timeout-minutes: 11
         run: node .audit-tmp/bridge.mjs
       - if: always()
         uses: actions/upload-artifact@v4

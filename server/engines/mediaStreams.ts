@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { resolveFfprobeCommand } from './ffmpegLocator.js';
+import { MissingToolError } from './missingTool.js';
 
 export interface MediaStream {
   index: number;
@@ -23,13 +24,14 @@ function audioDepth(stream: Record<string, unknown>): Pick<MediaStream, 'bitDept
 }
 
 export async function probeStreams(filePath: string): Promise<MediaStream[]> {
-  const json = await new Promise<string>((resolve) => {
+  const json = await new Promise<string>((resolve, reject) => {
     const proc = spawn(resolveFfprobeCommand(), ['-v', 'quiet', '-print_format', 'json', '-show_streams', filePath], {
       windowsHide: true,
     });
     const chunks: Buffer[] = [];
     proc.stdout.on('data', (d: Buffer) => chunks.push(d));
-    proc.on('error', () => resolve(''));
+    // Without this a file with sound would be reported as one without
+    proc.on('error', (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? reject(new MissingToolError('ffmpeg')) : resolve('')));
     proc.on('close', () => resolve(Buffer.concat(chunks).toString('utf-8')));
   });
   try {

@@ -342,7 +342,7 @@ const ENGLISH: Record<string, string> = {
   '自动下载目前仅支持 Windows，macOS/Linux 请通过 brew install sevenzip 或 apt install 7zip 安装': 'This works on Windows only. Elsewhere run brew install sevenzip or apt install 7zip',
   '压缩包内未找到 ffmpeg.exe 或 ffprobe.exe': 'The download does not contain ffmpeg.exe and ffprobe.exe',
   '解压结果中未找到 {}': 'The download does not contain {}',
-  '未检测到 7-Zip 引擎，请到“设置”里的“转换用的组件”安装 7-Zip 后重试': 'This needs 7-Zip. Install it in Settings under Components and try again',
+  '这一步要用 {}，这台电脑上还没有。到“设置”里的“转换用的组件”装上就能用': 'This needs {}, which is not on this computer yet. Install it in Settings under Components',
   '已下载 7z.exe，但运行校验失败': '7-Zip was downloaded but does not run',
   下载长时间没有响应: 'the download does not answer',
   'SHA-256 校验不匹配': 'the download does not match its checksum',

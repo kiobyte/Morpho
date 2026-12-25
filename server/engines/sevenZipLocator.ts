@@ -1,3 +1,4 @@
+import { MissingToolError } from './missingTool.js';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
@@ -170,7 +171,7 @@ export async function detectSevenZip(forceRefresh = false): Promise<SevenZipDete
 export async function resolveSevenZipCommand(): Promise<string> {
   const det = await detectSevenZip();
   if (!det.available) {
-    throw new Error('未检测到 7-Zip 引擎，请到“设置”里的“转换用的组件”安装 7-Zip 后重试');
+    throw new MissingToolError('7zip');
   }
   return det.command;
 }

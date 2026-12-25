@@ -170,6 +170,8 @@ export interface UploadedFileItem {
   stageMessage?: string;
   engineUsed?: string;
   error?: string;
+  /** Set when the conversion failed only because this program is not installed. */
+  needs?: InstallableTool;
   result?: ConversionResult;
   createdAt: number;
 }
@@ -219,6 +221,9 @@ export interface HardwareEncoderInfo {
   label: string;
   codecs: Array<'h264' | 'h265' | 'av1'>;
 }
+
+/** Programs Morpho can fetch by itself when a conversion needs them. */
+export type InstallableTool = 'ffmpeg' | '7zip';
 
 export interface EngineCapabilities {
   ffmpegAvailable: boolean;

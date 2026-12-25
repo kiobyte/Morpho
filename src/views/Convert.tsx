@@ -9,6 +9,7 @@ import { categoryOf, labelOf } from '../form/formats';
 import { groupTargets, type TargetGroup } from '../form/targets';
 import { said, tr } from '../i18n/lang';
 import { IconButton } from '../ui/controls';
+import { InstallTool, TOOL_NAMES } from '../ui/InstallTool';
 import { Popover } from '../ui/layers';
 import { useSize } from '../ui/useSize';
 import { describeChange, describeFile, formatBytes, seconds } from '../utils/formatUtils';
@@ -159,7 +160,7 @@ function Center({
           }}
         />
       </div>
-      <div className="relative z-10 flex h-[116px] shrink-0 flex-col items-center gap-2 px-7 pt-2 text-center" aria-live="polite">
+      <div className="@container relative z-10 flex min-h-[116px] shrink-0 flex-col items-center gap-2 px-5 pb-2 pt-2 text-center" aria-live="polite">
         <Status conv={conv} item={item} target={target} groups={groups} onInspect={onInspect} />
       </div>
     </div>
@@ -209,15 +210,15 @@ function Status({
             {warnings.join(' ')}
           </p>
         )}
-        <div className="flex flex-wrap justify-center gap-1.5">
+        <div className="flex max-w-full justify-center gap-1.5">
           <button type="button" className="btn btn-plain" onClick={() => onInspect(item)}>
             <ArrowsHorizontal size={16} />
             {tr('对比', 'Compare')}
           </button>
           {window.morphoDesktop && result.savedPath ? (
-            <button type="button" className="btn btn-plain" title={result.savedPath} onClick={() => void conv.revealOutput(result)}>
-              <FolderOpen size={16} />
-              {tr(`在 ${parentFolder(result.savedPath)} 中查看`, `Show in ${parentFolder(result.savedPath)}`)}
+            <button type="button" className="btn btn-plain min-w-0 shrink" title={result.savedPath} onClick={() => void conv.revealOutput(result)}>
+              <FolderOpen size={16} className="shrink-0" />
+              <span className="truncate">{tr(`在 ${parentFolder(result.savedPath)} 中查看`, `Show in ${parentFolder(result.savedPath)}`)}</span>
             </button>
           ) : (
             <button type="button" className="btn btn-plain" onClick={() => void conv.saveOrDownloadResult(result)}>
@@ -225,10 +226,24 @@ function Status({
               {tr('下载', 'Download')}
             </button>
           )}
-          <button type="button" className="btn btn-plain" onClick={() => void conv.chainOutputToInput(result.jobId)}>
+          <button type="button" className="btn btn-plain" aria-label={tr('接着转换', 'Convert it again')} title={tr('接着转换', 'Convert it again')} onClick={() => void conv.chainOutputToInput(result.jobId)}>
             <ArrowClockwise size={16} />
-            {tr('接着转换', 'Convert it again')}
+            <span className="hidden @min-[370px]:inline">{tr('接着转换', 'Convert it again')}</span>
           </button>
+        </div>
+      </>
+    );
+  }
+  if (item.status === 'error' && item.needs) {
+    const name = TOOL_NAMES[item.needs];
+    return (
+      <>
+        <p className="max-w-[56ch]">{tr(`转这个要用 ${name}，这台电脑上还没有。装好后会接着转。`, `This needs ${name}, which is not on this computer yet. The conversion goes on once it is installed.`)}</p>
+        <div className="flex flex-wrap items-start justify-center gap-1.5">
+          <div>
+            <InstallTool key={item.needs} tool={item.needs} onDone={conv.refreshCapabilities} />
+          </div>
+          <AllFormats conv={conv} item={item} groups={groups} />
         </div>
       </>
     );

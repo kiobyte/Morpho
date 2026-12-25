@@ -1,3 +1,4 @@
+import { MissingToolError } from './missingTool.js';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -285,6 +286,7 @@ export async function runFfmpeg(
     proc.on('error', (err) => {
       signal?.removeEventListener('abort', onAbort);
       if (aborted) reject(new ConversionCancelledError());
+      else if ((err as NodeJS.ErrnoException).code === 'ENOENT') reject(new MissingToolError('ffmpeg'));
       else reject(new Error(`FFmpeg 启动失败: ${err.message}`));
     });
     proc.on('close', (code) => {

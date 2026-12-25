@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import { CheckCircle, DownloadSimple, FolderOpen, Lightning, Trash, UploadSimple, Warning } from '@phosphor-icons/react';
-import type { QuickConvertSettings, QuickHoldMode, UserPreset } from '../../shared/types';
+import type { InstallableTool, QuickConvertSettings, QuickHoldMode, UserPreset } from '../../shared/types';
 import { summarizePresetOptions } from '../../shared/presets';
 import type { Converter } from '../hooks/useConverter';
 import type { PresetStore } from '../hooks/usePresets';
@@ -12,6 +12,7 @@ import { getLang, plural, said, tr, type Lang } from '../i18n/lang';
 import { Wheel } from '../overlay/Wheel';
 import { BrandMark } from '../ui/BrandMark';
 import { Choice, IconButton, Setting, SwitchLine, Toggle } from '../ui/controls';
+import { InstallTool } from '../ui/InstallTool';
 import { Confirm, useEscape } from '../ui/layers';
 import { soundEngine } from '../utils/soundEngine';
 import { BackgroundSwitches } from './BackgroundSwitches';
@@ -383,20 +384,20 @@ function Tools({ conv }: { conv: Converter }) {
   const languages = [...new Set((caps.ocrLanguages ?? []).filter((l) => l !== 'osd').map((l) => LANGUAGES.find(([re]) => re.test(l))).map((l, i) => (l ? tr(l[1], l[2]) : caps.ocrLanguages![i])))];
   const readsChinese = (caps.ocrLanguages ?? []).some((l) => /^(zh|chi_)/i.test(l));
   const gpu = (caps.hwEncoders ?? []).map((h) => h.label).join(tr('、', ', '));
-  const list: Array<{ name: string; use: string; ok: boolean; detail: string; warn?: string; install?: string; optional?: boolean }> = [
+  const list: Array<{ name: string; use: string; ok: boolean; detail: string; warn?: string; install?: InstallableTool; optional?: boolean }> = [
     {
       name: version ? `FFmpeg ${version}` : 'FFmpeg',
       use: tr('视频、音频、动图', 'Video, audio, animation'),
       ok: caps.ffmpegAvailable,
       detail: [source(caps.ffmpegSource), gpu && tr(`用 ${gpu} 加速`, `sped up by ${gpu}`)].filter(Boolean).join(tr('，', ', ')),
-      install: '/api/engines/install-ffmpeg',
+      install: 'ffmpeg',
     },
     {
       name: '7-Zip',
       use: tr('打开 7Z、RAR，做 7Z', 'Opens 7Z and RAR, makes 7Z'),
       ok: Boolean(caps.sevenZipAvailable),
       detail: source(caps.sevenZipSource),
-      install: '/api/engines/install-7zip',
+      install: '7zip',
     },
     {
       name: tr('网页和文档排版', 'Page layout'),
@@ -442,53 +443,17 @@ function Tools({ conv }: { conv: Converter }) {
               {t.ok ? (
                 <CheckCircle size={22} weight="fill" className="shrink-0 text-good" aria-label={tr('可以用', 'Ready')} />
               ) : (
-                t.install && <Install url={t.install} name={t.name} onDone={() => conv.refreshCapabilities()} />
+                t.install && (
+                  <div className="max-w-64 shrink-0 text-right">
+                    <InstallTool tool={t.install} onDone={conv.refreshCapabilities} />
+                  </div>
+                )
               )}
             </div>
           </li>
         ))}
       </ul>
     </>
-  );
-}
-
-function Install({ url, name, onDone }: { url: string; name: string; onDone: () => Promise<unknown> }) {
-  const [progress, setProgress] = useState<number | null>(null);
-  const [error, setError] = useState('');
-  const start = async () => {
-    setError('');
-    setProgress(0);
-    const poll = setInterval(() => {
-      void fetch(`${url}/status`)
-        .then((r) => r.json())
-        .then((s: { progress?: number }) => typeof s.progress === 'number' && setProgress((p) => (p === null ? p : s.progress!)))
-        .catch(() => {});
-    }, 500);
-    try {
-      const res = await fetch(url, { method: 'POST' });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
-      if (!data.ok) throw new Error(data.error);
-      soundEngine.playComplete();
-      await onDone();
-    } catch (err) {
-      setError(err instanceof Error && err.message ? said(err.message) : tr('没有装上', 'Could not install it'));
-    } finally {
-      clearInterval(poll);
-      setProgress(null);
-    }
-  };
-  return (
-    <div className="max-w-64 shrink-0 text-right">
-      <button type="button" className="btn btn-main relative overflow-hidden" disabled={progress !== null} onClick={() => void start()}>
-        <DownloadSimple size={16} />
-        {progress === null ? tr(`安装 ${name}`, `Install ${name}`) : tr(`正在安装 ${progress}%`, `Installing ${progress}%`)}
-      </button>
-      {error && (
-        <p role="alert" className="mt-1.5 text-[13px] text-bad">
-          {error}
-        </p>
-      )}
-    </div>
   );
 }
 
