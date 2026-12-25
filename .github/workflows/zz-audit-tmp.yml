@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm }
       - run: |
-          if [ "$RUNNER_OS" = macOS ]; then brew install ffmpeg sevenzip tesseract; else sudo apt-get update -q; sudo apt-get install -y -q ffmpeg p7zip-full tesseract-ocr tesseract-ocr-chi-sim libreoffice-writer; fi
+          if [ "$RUNNER_OS" = macOS ]; then brew install ffmpeg-full sevenzip tesseract; echo "$(brew --prefix ffmpeg-full)/bin" >> "$GITHUB_PATH"; else sudo apt-get update -q; sudo apt-get install -y -q ffmpeg p7zip-full tesseract-ocr tesseract-ocr-chi-sim libreoffice-writer libavcodec-extra; fi
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
   win-tests:
