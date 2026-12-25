@@ -353,7 +353,7 @@ function buildHwEncoderArgs(
   return ['-c:v', hw.encoder, '-rc', 'cqp', '-qp_i', String(crf), '-qp_p', String(crf + 2), '-pix_fmt', 'yuv420p'];
 }
 
-const LOSSY_48K_FORMATS = new Set(['mp3', 'mp2', 'ac3', 'wma']);
+const LOSSY_48K_FORMATS = new Set(['mp3', 'mp2', 'ac3', 'wma', 'ogg']);
 const STEREO_FORMATS = new Set(['mp3', 'mp2', 'wma']);
 
 /** libopus refuses the "5.1(side)" layout that AC-3 and DTS tracks use. */

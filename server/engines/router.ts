@@ -302,6 +302,7 @@ export class ConversionManager {
       let archiveEntries: ArchiveEntryInfo[] | undefined;
       let commandSummary: string | undefined;
       let warnings: string[] | undefined;
+      let returnedFormat: string | undefined;
       let actualDef = targetDef;
 
       // Route 1: Universal Hash / Base64 / DataURI / Hex / CSS
@@ -427,6 +428,8 @@ export class ConversionManager {
         textPreview = res.textPreview;
         commandSummary = res.commandSummary;
         warnings = res.warnings;
+        archiveEntries = res.archiveEntries;
+        returnedFormat = res.outputFormat;
       }
       // Route 6: Documents & Subtitles
       else {
@@ -447,12 +450,13 @@ export class ConversionManager {
         archiveEntries = res.archiveEntries;
         commandSummary = res.commandSummary;
         warnings = res.warnings;
-        if (res.outputFormat && res.outputFormat !== targetFormat) {
-          actualDef = FORMAT_BY_ID[res.outputFormat];
-          const renamed = path.join(resolvedOutputsRoot, `${jobId}.${actualDef.ext}`);
-          await fs.rename(outputPath, renamed);
-          outputPath = renamed;
-        }
+        returnedFormat = res.outputFormat;
+      }
+      if (returnedFormat && returnedFormat !== targetFormat) {
+        actualDef = FORMAT_BY_ID[returnedFormat];
+        const renamed = path.join(resolvedOutputsRoot, `${jobId}.${actualDef.ext}`);
+        await fs.rename(outputPath, renamed);
+        outputPath = renamed;
       }
 
       if (controller.signal.aborted) {

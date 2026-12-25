@@ -76,6 +76,8 @@ interface StepOutput {
   textPreview?: string;
   warnings?: string[];
   engineUsed: string;
+  /** Set when the result is not in the format that was asked for. */
+  outputFormat?: string;
 }
 
 const isImage = (a: PipelineArtifact): boolean => getCategoryForFormat(a.format) === 'image';
@@ -325,7 +327,7 @@ export class PipelineEngine {
               nextArtifacts.push({
                 filePath: res.outputPath,
                 originalName: art.originalName,
-                format,
+                format: res.outputFormat ?? format,
                 size: (await fs.stat(res.outputPath)).size,
                 metadata: res.metadata,
                 textPreview: res.textPreview,

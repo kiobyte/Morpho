@@ -1,12 +1,14 @@
 import fs from 'node:fs/promises';
 import yaml from 'js-yaml';
 import * as TOML from 'smol-toml';
-import { XMLBuilder, XMLParser } from 'fast-xml-parser';
+import JSZip from 'jszip';
 import Papa from 'papaparse';
 import * as XLSX from 'xlsx';
-import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
+import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
 import { renderHtmlToPdf } from './docEngine.js';
+import { openWorkbook, readWorkbookTables, sheetName, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { readTextFile, withBom } from './textDecoding.js';
+import { buildXml, parseXml, reformatXml } from './xmlText.js';
 
 export interface DataConvertResult {
   outputPath: string;
@@ -15,11 +17,28 @@ export interface DataConvertResult {
   textPreview?: string;
   warnings?: string[];
   commandSummary?: string;
+  /** Set when the result is not in the requested format: several tables become one CSV each inside a ZIP. */
+  outputFormat?: string;
+  archiveEntries?: ArchiveEntryInfo[];
+}
+
+/** 2024-01-01 stays 2024-01-01 instead of growing a time and a time zone. TOML dates know what they are; YAML's do not. */
+function dateText(date: Date): string {
+  const iso = date.toISOString();
+  return (date instanceof TOML.TomlDate ? iso : iso.replace(/T00:00:00\.000Z$/, '')).replace(/\.000(?=Z|[+-]|$)/, '');
+}
+
+function mapDeep(value: unknown, leaf: (v: unknown) => unknown): unknown {
+  if (Array.isArray(value)) return value.map((v) => mapDeep(v, leaf));
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapDeep(v, leaf)]));
+  }
+  return leaf(value);
 }
 
 function sortObjectDeep(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortObjectDeep);
-  if (value && typeof value === 'object') {
+  if (value && typeof value === 'object' && !(value instanceof Date)) {
     const sorted: Record<string, unknown> = {};
     for (const k of Object.keys(value as Record<string, unknown>).sort()) {
       sorted[k] = sortObjectDeep((value as Record<string, unknown>)[k]);
@@ -90,48 +109,64 @@ function parseEnv(text: string): Record<string, string> {
   return result;
 }
 
-function flattenForEnv(data: unknown, prefix = '', out: Record<string, string> = {}): Record<string, string> {
-  if (Array.isArray(data)) {
-    data.forEach((item, idx) => flattenForEnv(item, prefix ? `${prefix}_${idx}` : `ITEM_${idx}`, out));
-  } else if (data && typeof data === 'object') {
-    for (const [k, v] of Object.entries(data as Record<string, unknown>)) {
-      const cleanKey = k.replace(/[^a-zA-Z0-9]+/g, '_').toUpperCase();
-      const fullKey = prefix ? `${prefix}_${cleanKey}` : cleanKey;
-      flattenForEnv(v, fullKey, out);
+/** Letters of any script stay: turning them all into "_" would let the keys overwrite each other. */
+function toEnv(data: unknown, keepNames: boolean): { text: string; warnings: string[] } {
+  const entries = new Map<string, string>();
+  const used = new Set<string>();
+  const clashes: string[] = [];
+  const visit = (value: unknown, name: string): void => {
+    if (value && typeof value === 'object') {
+      const children = Array.isArray(value) ? value.map((v, i) => [String(i), v] as const) : Object.entries(value);
+      for (const [key, child] of children) {
+        const part = keepNames && /^[A-Za-z_]\w*$/.test(key) ? key : key.replace(/[^\p{L}\p{M}\p{N}]+/gu, '_').toUpperCase();
+        visit(child, name ? `${name}_${part}` : Array.isArray(value) ? `ITEM_${part}` : part);
+      }
+      return;
     }
-  } else if (prefix) {
-    out[prefix] = String(data ?? '');
-  }
-  return out;
+    const wanted = /^\d/.test(name) ? `_${name}` : name || 'VALUE';
+    const unique = keepNames ? wanted : uniqueName(wanted, used);
+    if (unique !== wanted) clashes.push(`${wanted} → ${unique}`);
+    entries.set(unique, String(value ?? ''));
+  };
+  visit(data, '');
+
+  const text = [...entries].map(([k, v]) => `${k}=${/[\s"'#]/.test(v) ? JSON.stringify(v) : v}`).join('\n') + '\n';
+  const warnings: string[] = [];
+  if (clashes.length > 0) warnings.push(`有 ${clashes.length} 个变量重名，已加编号：${clashes.slice(0, 3).join('、')}`);
+  if ([...entries.keys()].some((k) => !/^\w+$/.test(k))) warnings.push('部分变量名含中文等非英文字符，有些程序可能读不了');
+  return { text, warnings };
 }
 
-function normalizeToRows(data: unknown): Array<Record<string, unknown>> {
-  if (Array.isArray(data)) {
-    if (data.length === 0) return [];
-    if (typeof data[0] === 'object' && data[0] !== null) {
-      return data.map((row) => {
-        const flat: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(row as Record<string, unknown>)) {
-          flat[k] = v && typeof v === 'object' ? JSON.stringify(v) : v;
-        }
-        return flat;
-      });
-    }
-    return data.map((v, idx) => ({ index: idx + 1, value: v }));
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+
+function toCell(value: unknown): unknown {
+  if (value instanceof Date) return dateText(value);
+  return value && typeof value === 'object' ? JSON.stringify(value) : value;
+}
+
+function listToRows(list: unknown[]): TableRow[] {
+  if (!list.some((v) => v && typeof v === 'object')) return list.map((v, i) => ({ index: i + 1, value: toCell(v) }));
+  return list.map((v) => {
+    if (v === null || v === undefined) return {};
+    if (typeof v !== 'object' || v instanceof Date) return { value: toCell(v) };
+    return Object.fromEntries(Object.entries(v).map(([k, cell]) => [k, toCell(cell)]));
+  });
+}
+
+/** What the data looks like as a table, or as several: {"orders": [...], "customers": [...]}. */
+function toTables(data: unknown): { tables: DataTable[]; leftOut: string[] } {
+  if (Array.isArray(data)) return { tables: [{ name: '', rows: listToRows(data) }], leftOut: [] };
+  if (!isRecord(data)) return { tables: [{ name: '', rows: [{ value: toCell(data) }] }], leftOut: [] };
+  const entries = Object.entries(data);
+  const lists = entries.filter((e): e is [string, unknown[]] => Array.isArray(e[1]) && e[1].some(isRecord));
+  if (lists.length > 0 && (lists.length === entries.length || entries.length <= 4)) {
+    return {
+      tables: lists.map(([name, list]) => ({ name: lists.length > 1 ? name : '', rows: listToRows(list) })),
+      leftOut: entries.filter(([k]) => !lists.some(([name]) => name === k)).map(([k]) => k),
+    };
   }
-  if (data && typeof data === 'object') {
-    // If object has a single array property (e.g., { items: [...] }), unwrap it for table outputs!
-    const entries = Object.entries(data as Record<string, unknown>);
-    const arrayEntry = entries.find(([, v]) => Array.isArray(v) && v.length > 0 && typeof v[0] === 'object');
-    if (arrayEntry && entries.length <= 4) {
-      return normalizeToRows(arrayEntry[1]);
-    }
-    return entries.map(([key, value]) => ({
-      key,
-      value: value && typeof value === 'object' ? JSON.stringify(value) : value,
-    }));
-  }
-  return [{ value: data }];
+  return { tables: [{ name: '', rows: entries.map(([key, value]) => ({ key, value: toCell(value) })) }], leftOut: [] };
 }
 
 function inferTsType(val: unknown, name: string, interfaces: Map<string, string>): string {
@@ -168,27 +203,29 @@ function generateTypeScript(data: unknown, rootName: string): string {
   return `// Auto-generated by Morpho Type Inference Engine\n\n${blocks.join('\n\n')}\n`;
 }
 
-function generateSql(rows: Array<Record<string, unknown>>, tableName: string): string {
-  const safeTable = tableName.replace(/[^a-zA-Z0-9_]/g, '_') || 'morpho_data';
-  if (rows.length === 0) return `-- No rows found for table ${safeTable}\n`;
-  const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
-  const colDefs = cols.map((c) => {
-    const sample = rows.find((r) => r[c] !== null && r[c] !== undefined)?.[c];
-    const sqlType = typeof sample === 'number' ? 'NUMERIC' : typeof sample === 'boolean' ? 'BOOLEAN' : 'TEXT';
-    return `  "${c}" ${sqlType}`;
+function generateSql(rows: TableRow[], tableName: string): string {
+  const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
+  if (rows.length === 0) return `-- No rows found for table ${tableName}\n`;
+  // The whole column decides: one text among numbers makes it TEXT, or the INSERT would fail
+  const columns = columnNames(rows).map((name) => {
+    const values = rows.map((r) => r[name]).filter((v) => v !== null && v !== undefined);
+    const all = (type: string) => values.length > 0 && values.every((v) => typeof v === type);
+    return { name, type: all('number') ? 'NUMERIC' : all('boolean') ? 'BOOLEAN' : 'TEXT' };
   });
-  const createStmt = `CREATE TABLE IF NOT EXISTS "${safeTable}" (\n${colDefs.join(',\n')}\n);`;
-  const inserts = rows.map((row) => {
-    const vals = cols.map((c) => {
-      const v = row[c];
-      if (v === null || v === undefined) return 'NULL';
-      if (typeof v === 'number') return String(v);
-      if (typeof v === 'boolean') return v ? 'TRUE' : 'FALSE';
-      return `'${String(v).replace(/'/g, "''")}'`;
-    });
-    return `INSERT INTO "${safeTable}" (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${vals.join(', ')});`;
-  });
-  return `-- Generated by Morpho SQL Builder\n${createStmt}\n\n${inserts.join('\n')}\n`;
+  const literal = (value: unknown, type: string): string => {
+    if (value === null || value === undefined) return 'NULL';
+    if (type === 'NUMERIC') return Number.isFinite(value) ? String(value) : 'NULL';
+    if (type === 'BOOLEAN') return value ? 'TRUE' : 'FALSE';
+    return `'${String(value).replace(/'/g, "''")}'`;
+  };
+  const table = quote(tableName);
+  const names = columns.map((c) => quote(c.name)).join(', ');
+  return [
+    `CREATE TABLE IF NOT EXISTS ${table} (\n${columns.map((c) => `  ${quote(c.name)} ${c.type}`).join(',\n')}\n);`,
+    '',
+    ...rows.map((r) => `INSERT INTO ${table} (${names}) VALUES (${columns.map((c) => literal(r[c.name], c.type)).join(', ')});`),
+    '',
+  ].join('\n');
 }
 
 function escapeHtml(s: string): string {
@@ -199,15 +236,15 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function generateHtmlTable(rows: Array<Record<string, unknown>>, title: string): string {
-  const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
-  const head = cols.map((c) => `<th>${escapeHtml(c)}</th>`).join('');
-  const body = rows
-    .map(
-      (r) =>
-        `<tr>${cols.map((c) => `<td>${escapeHtml(String(r[c] ?? ''))}</td>`).join('')}</tr>`
-    )
-    .join('\n');
+function generateHtmlTables(tables: DataTable[], title: string): string {
+  const body = tables
+    .map(({ name, rows }) => {
+      const cols = columnNames(rows);
+      const head = cols.map((c) => `<th>${escapeHtml(c)}</th>`).join('');
+      const lines = rows.map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(String(r[c] ?? ''))}</td>`).join('')}</tr>`);
+      return `${name ? `<h2>${escapeHtml(name)}</h2>\n  ` : ''}<table><thead><tr>${head}</tr></thead><tbody>${lines.join('\n')}</tbody></table>`;
+    })
+    .join('\n  ');
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -217,6 +254,7 @@ function generateHtmlTable(rows: Array<Record<string, unknown>>, title: string):
 <style>
   body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; margin: 36px; color: #14171c; background: #fff; }
   h1 { font-size: 20px; margin: 0 0 16px; letter-spacing: -0.02em; }
+  h2 { font-size: 16px; margin: 28px 0 12px; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th { text-align: left; background: #f2f4f7; border-bottom: 2px solid #14171c; padding: 10px 12px; font-weight: 600; }
   td { border-bottom: 1px solid #e2e6ec; padding: 8px 12px; vertical-align: top; }
@@ -225,23 +263,22 @@ function generateHtmlTable(rows: Array<Record<string, unknown>>, title: string):
 </head>
 <body>
   <h1>${escapeHtml(title)}</h1>
-  <table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>
+  ${body}
 </body>
 </html>`;
 }
 
-function generateMarkdownTable(rows: Array<Record<string, unknown>>): string {
+function generateMarkdownTable(rows: TableRow[]): string {
   if (rows.length === 0) return '_Empty dataset_\n';
-  const cols = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
-  const header = `| ${cols.join(' | ')} |`;
-  const sep = `| ${cols.map(() => '---').join(' | ')} |`;
-  const body = rows.map(
-    (r) => `| ${cols.map((c) => String(r[c] ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')).join(' | ')} |`
-  );
-  return [header, sep, ...body].join('\n') + '\n';
+  const cell = (value: unknown) => String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
+  const cols = columnNames(rows);
+  const line = (values: unknown[]) => `| ${values.map(cell).join(' | ')} |`;
+  return [line(cols), line(cols.map(() => '---')), ...rows.map((r) => line(cols.map((c) => r[c])))].join('\n') + '\n';
 }
 
-type TableRow = Record<string, unknown>;
+function generateMarkdownTables(tables: DataTable[]): string {
+  return tables.map(({ name, rows }) => `${name ? `## ${name}\n\n` : ''}${generateMarkdownTable(rows)}`).join('\n');
+}
 
 /** A number only when it prints back exactly as written: 00123, 1.10, +86… and 18-digit IDs stay text. */
 function toLosslessNumber(text: string): number | null {
@@ -256,6 +293,15 @@ function parseDelimited(raw: string, sourceFormat: string): TableRow[] {
     skipEmptyLines: true,
     delimiter: sourceFormat === 'tsv' ? '\t' : undefined,
   }).data;
+}
+
+function toDelimited(rows: TableRow[], format: 'csv' | 'tsv', options: ConversionOptions): string {
+  // Without explicit columns only those of the first row would be written
+  const fields = columnNames(rows);
+  return Papa.unparse(
+    { fields, data: rows.map((row) => fields.map((name) => row[name])) },
+    { delimiter: format === 'tsv' ? '\t' : options.csvDelimiter || ',' }
+  );
 }
 
 function columnNames(rows: TableRow[]): string[] {
@@ -327,16 +373,7 @@ function typeXmlValues(node: unknown, key = ''): unknown {
 }
 
 /** @param inferTypes turn numeric and true/false columns of CSV/TSV into typed values where nothing is lost */
-export async function parseStructuredData(inputPath: string, sourceFormat: string, inferTypes = true): Promise<unknown> {
-  if (sourceFormat === 'xlsx') {
-    const buf = await fs.readFile(inputPath);
-    const wb = XLSX.read(buf, { type: 'buffer' });
-    const firstSheet = wb.SheetNames[0];
-    if (!firstSheet) return [];
-    const sheet = wb.Sheets[firstSheet];
-    return XLSX.utils.sheet_to_json(sheet, { defval: '' });
-  }
-
+async function parseStructuredData(inputPath: string, sourceFormat: string, inferTypes: boolean): Promise<unknown> {
   const raw = await readTextFile(inputPath);
 
   switch (sourceFormat) {
@@ -346,10 +383,8 @@ export async function parseStructuredData(inputPath: string, sourceFormat: strin
       return yaml.load(raw);
     case 'toml':
       return TOML.parse(raw);
-    case 'xml': {
-      const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseTagValue: false });
-      return typeXmlValues(parser.parse(raw));
-    }
+    case 'xml':
+      return typeXmlValues(parseXml(raw));
     case 'csv':
     case 'tsv': {
       const table = parseDelimited(raw, sourceFormat);
@@ -380,46 +415,97 @@ export async function convertData(
   onProgress?: (pct: number, msg: string) => void
 ): Promise<DataConvertResult> {
   onProgress?.(20, `解析 ${sourceFormat.toUpperCase()} 结构化语法树`);
-  // Table targets show the cells as they were written; only formats with real types get typed values
-  const inferTypes = !['csv', 'tsv', 'xlsx', 'html', 'md', 'pdf'].includes(targetFormat);
-  let data = await parseStructuredData(inputPath, sourceFormat, inferTypes);
+  const pretty = options.pretty ?? true;
+  const indent = options.indent ?? 2;
+  const warnings: string[] = [];
 
+  let data: unknown;
+  let workbook: XLSX.WorkBook | undefined;
+  if (sourceFormat === 'xlsx') {
+    workbook = openWorkbook(await fs.readFile(inputPath));
+    if (targetFormat !== 'xlsx') {
+      const { tables: sheets, hidden } = readWorkbookTables(workbook);
+      data = sheets.length === 1 ? sheets[0].rows : sheets.length === 0 ? [] : Object.fromEntries(sheets.map((t) => [t.name, t.rows]));
+      if (hidden.length > 0) warnings.push(`工作簿里有隐藏的工作表，未导出：${hidden.join('、')}`);
+    }
+  } else {
+    // Table targets show the cells as they were written; only formats with real types get typed values
+    const inferTypes = !['csv', 'tsv', 'xlsx', 'html', 'md', 'pdf'].includes(targetFormat);
+    data = await parseStructuredData(inputPath, sourceFormat, inferTypes);
+  }
+  // YAML and TOML have a date type of their own; everywhere else a date is text
+  const keepsDates = targetFormat === 'yaml' || targetFormat === 'toml';
+  data = mapDeep(data, (v) => (v instanceof Date ? (keepsDates ? new TOML.TomlDate(dateText(v)) : dateText(v)) : v));
   if (options.sortKeys) {
     data = sortObjectDeep(data);
   }
 
-  const pretty = options.pretty ?? true;
-  const indent = options.indent ?? 2;
-  const rows = normalizeToRows(data);
+  const { tables, leftOut } = toTables(data);
+  const recordCount = tables.reduce((sum, t) => sum + t.rows.length, 0);
+  if (leftOut.length > 0 && ['xlsx', 'csv', 'tsv', 'html', 'md', 'pdf', 'sql'].includes(targetFormat)) {
+    warnings.push(`表格只包含列表里的记录，这些内容未导出：${leftOut.join('、')}`);
+  }
 
   onProgress?.(60, `序列化目标格式 ${targetFormat.toUpperCase()}`);
 
   if (targetFormat === 'xlsx') {
-    const wb = XLSX.utils.book_new();
-    const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ data: JSON.stringify(data) }]);
-    if (sourceFormat === 'csv' || sourceFormat === 'tsv') applyExcelNumbers(ws, rows);
-    XLSX.utils.book_append_sheet(wb, ws, 'MorphoData');
-    const outBuf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-    await fs.writeFile(outputPath, outBuf);
-    onProgress?.(100, `Excel 工作簿已生成 (${rows.length} 行)`);
+    let wb = workbook; // .xls and .ods keep their sheets, formulas and number formats
+    if (!wb) {
+      wb = XLSX.utils.book_new();
+      const used = new Set<string>();
+      for (const { name, rows } of tables) {
+        const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ data: JSON.stringify(data) }]);
+        if (sourceFormat === 'csv' || sourceFormat === 'tsv') applyExcelNumbers(ws, rows);
+        XLSX.utils.book_append_sheet(wb, ws, sheetName(name || 'MorphoData', used));
+      }
+    }
+    await fs.writeFile(outputPath, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+    const records = workbook ? undefined : recordCount;
+    onProgress?.(100, `Excel 工作簿已生成 (${wb.SheetNames.length} 个工作表)`);
     return {
       outputPath,
       engineUsed: 'SheetJS (xlsx)',
-      metadata: { records: rows.length, format: 'XLSX' },
-      textPreview: generateMarkdownTable(rows.slice(0, 30)),
-      commandSummary: `xlsx export rows=${rows.length}`,
+      metadata: { records, format: 'XLSX' },
+      textPreview: workbook ? undefined : generateMarkdownTables(tables.map((t) => ({ ...t, rows: t.rows.slice(0, 30) }))),
+      warnings,
+      commandSummary: `xlsx export sheets=${wb.SheetNames.length}`,
+    };
+  }
+
+  if ((targetFormat === 'csv' || targetFormat === 'tsv') && tables.length > 1) {
+    // A CSV file holds one table
+    const zip = new JSZip();
+    const used = new Set<string>();
+    const archiveEntries: ArchiveEntryInfo[] = [];
+    for (const { name, rows } of tables) {
+      const content = Buffer.from(withBom(toDelimited(rows, targetFormat, options)), 'utf-8');
+      const entry = `${uniqueName(name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_'), used)}.${targetFormat}`;
+      zip.file(entry, content, { compression: 'DEFLATE' });
+      archiveEntries.push({ name: entry, size: content.length, isDir: false });
+    }
+    await fs.writeFile(outputPath, await zip.generateAsync({ type: 'nodebuffer' }));
+    onProgress?.(100, `已导出 ${tables.length} 个表`);
+    return {
+      outputPath,
+      outputFormat: 'zip',
+      archiveEntries,
+      engineUsed: 'PapaParse + JSZip',
+      metadata: { records: recordCount, entries: tables.length, format: 'ZIP' },
+      warnings: [...warnings, `共有 ${tables.length} 个表，每个表导出为一个 ${targetFormat.toUpperCase()}，已打包成 ZIP`],
+      commandSummary: `${sourceFormat} -> ${targetFormat} x${tables.length} (zip)`,
     };
   }
 
   if (targetFormat === 'pdf') {
-    const html = generateHtmlTable(rows, `Data Export (${sourceFormat.toUpperCase()})`);
+    const html = generateHtmlTables(tables, `Data Export (${sourceFormat.toUpperCase()})`);
     await renderHtmlToPdf(html, outputPath, options, tempDir);
     onProgress?.(100, 'PDF 数据报表生成完成');
     return {
       outputPath,
       engineUsed: 'Morpho Data -> PDF',
-      metadata: { records: rows.length, format: 'PDF' },
-      commandSummary: `data-table -> pdf (${rows.length} rows)`,
+      metadata: { records: recordCount, format: 'PDF' },
+      warnings,
+      commandSummary: `data-table -> pdf (${recordCount} rows)`,
     };
   }
 
@@ -435,61 +521,70 @@ export async function convertData(
       engineUsed = 'js-yaml';
       break;
     case 'toml': {
-      const tomlRoot =
-        data && typeof data === 'object' && !Array.isArray(data)
-          ? (data as Record<string, unknown>)
-          : { items: data };
-      outputText = TOML.stringify(tomlRoot);
+      let nulls = 0;
+      const withoutNulls = (value: unknown): unknown => {
+        const keep = (v: unknown) => (v === null || v === undefined ? (nulls++, false) : true);
+        if (Array.isArray(value)) return value.filter(keep).map(withoutNulls);
+        if (!isRecord(value)) return value;
+        return Object.fromEntries(Object.entries(value).filter(([, v]) => keep(v)).map(([k, v]) => [k, withoutNulls(v)]));
+      };
+      outputText = TOML.stringify(withoutNulls(isRecord(data) ? data : { items: data }));
+      if (nulls > 0) warnings.push(`TOML 没有空值，已略去 ${nulls} 处空值`);
       engineUsed = 'smol-toml';
       break;
     }
     case 'xml': {
-      const builder = new XMLBuilder({
-        ignoreAttributes: false,
-        format: pretty,
-        indentBy: ' '.repeat(indent),
-      });
-      const root =
-        data && typeof data === 'object' && !Array.isArray(data) && Object.keys(data as object).length === 1
-          ? data
-          : { root: Array.isArray(data) ? { item: data } : data };
-      outputText = `<?xml version="1.0" encoding="UTF-8"?>\n${builder.build(root)}`;
+      if (sourceFormat === 'xml') {
+        outputText = reformatXml(await readTextFile(inputPath), pretty ? indent : null);
+      } else {
+        const xml = buildXml(data, pretty ? indent : null);
+        outputText = xml.text;
+        if (xml.renamedKeys.length > 0) {
+          warnings.push(`有 ${xml.renamedKeys.length} 个名称不能直接用作 XML 标签，已调整：${xml.renamedKeys.slice(0, 5).join('、')}`);
+        }
+      }
       engineUsed = 'fast-xml-parser';
       break;
     }
     case 'csv':
-      outputText = Papa.unparse(rows, { delimiter: options.csvDelimiter || ',' });
-      engineUsed = 'PapaParse';
-      break;
     case 'tsv':
-      outputText = Papa.unparse(rows, { delimiter: '\t' });
+      outputText = toDelimited(tables[0].rows, targetFormat, options);
       engineUsed = 'PapaParse';
       break;
-    case 'ndjson':
-      outputText = (Array.isArray(data) ? data : rows).map((r) => JSON.stringify(r)).join('\n') + '\n';
+    case 'ndjson': {
+      const records = Array.isArray(data)
+        ? data
+        : tables.length > 1
+          ? tables.flatMap((t) => t.rows.map((r) => ({ _table: t.name, ...r })))
+          : tables[0].rows;
+      outputText = records.map((r) => JSON.stringify(r)).join('\n') + '\n';
       break;
+    }
     case 'ini':
       outputText = stringifyIni(data);
       engineUsed = 'Morpho INI Engine';
       break;
     case 'env': {
-      const flat = flattenForEnv(data);
-      outputText = Object.entries(flat)
-        .map(([k, v]) => `${k}=${/[\s"'#]/.test(v) ? JSON.stringify(v) : v}`)
-        .join('\n') + '\n';
+      const env = toEnv(data, sourceFormat === 'env');
+      outputText = env.text;
+      warnings.push(...env.warnings);
       engineUsed = 'Morpho ENV Engine';
       break;
     }
     case 'html':
-      outputText = generateHtmlTable(rows, `Morpho Table (${sourceFormat.toUpperCase()})`);
+      outputText = generateHtmlTables(tables, `Morpho Table (${sourceFormat.toUpperCase()})`);
       break;
     case 'md':
-      outputText = generateMarkdownTable(rows);
+      outputText = generateMarkdownTables(tables);
       break;
-    case 'sql':
-      outputText = generateSql(rows, options.sqlTableName || 'morpho_records');
+    case 'sql': {
+      const used = new Set<string>();
+      const tableName = (name: string) => uniqueName(name.replace(/[^\p{L}\p{N}_]/gu, '_') || 'morpho_data', used);
+      const single = options.sqlTableName || 'morpho_records';
+      outputText = `-- Generated by Morpho SQL Builder\n${tables.map((t) => generateSql(t.rows, tableName(t.name || single))).join('\n')}`;
       engineUsed = 'Morpho SQL Builder';
       break;
+    }
     case 'ts':
       outputText = generateTypeScript(data, options.tsInterfaceName || 'MorphoRoot');
       engineUsed = 'Morpho Type Infer';
@@ -509,8 +604,9 @@ export async function convertData(
   return {
     outputPath,
     engineUsed,
-    metadata: { lines: lineCount, chars: outputText.length, records: rows.length, format: targetFormat.toUpperCase() },
+    metadata: { lines: lineCount, chars: outputText.length, records: recordCount, format: targetFormat.toUpperCase() },
     textPreview: outputText.slice(0, 12000),
+    warnings,
     commandSummary: `${sourceFormat} -> ${targetFormat}${pretty ? ` indent=${indent}` : ' minified'}`,
   };
 }

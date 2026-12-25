@@ -1,0 +1,73 @@
+import XLSX from 'xlsx';
+
+export type TableRow = Record<string, unknown>;
+
+export interface DataTable {
+  name: string;
+  rows: TableRow[];
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** Excel stores dates as day numbers; only the number format tells them apart from ordinary numbers. */
+function dateCellText(serial: number, format: string, date1904: boolean): string | null {
+  const elapsed = format.match(/\[(h+|m+|s+)\]/i);
+  if (elapsed) {
+    const seconds = Math.round(Math.abs(serial) * 86_400);
+    const text = `${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}:${pad(seconds % 60)}`;
+    return serial < 0 ? `-${text}` : text;
+  }
+  const d = XLSX.SSF.parse_date_code(serial, { date1904 }) as
+    | { y: number; m: number; d: number; H: number; M: number; S: number }
+    | null;
+  if (!d) return null;
+  const time = `${pad(d.H)}:${pad(d.M)}:${pad(Math.floor(d.S))}`;
+  if (serial >= 0 && serial < 1 && !/[yd]/i.test(format.replace(/"[^"]*"|\[[^\]]*\]/g, ''))) return time;
+  const date = `${String(d.y).padStart(4, '0')}-${pad(d.m)}-${pad(d.d)}`;
+  return d.H || d.M || Math.floor(d.S) ? `${date} ${time}` : date;
+}
+
+function writeDatesAsText(sheet: XLSX.WorkSheet, date1904: boolean): void {
+  for (const [address, cell] of Object.entries(sheet) as Array<[string, XLSX.CellObject]>) {
+    if (address.startsWith('!') || cell.t !== 'n' || typeof cell.v !== 'number') continue;
+    const format = typeof cell.z === 'string' ? cell.z : '';
+    if (!format || !XLSX.SSF.is_date(format)) continue;
+    const text = dateCellText(cell.v, format, date1904);
+    if (text) Object.assign(cell, { t: 's', v: text, w: text });
+  }
+}
+
+export function openWorkbook(data: Buffer): XLSX.WorkBook {
+  return XLSX.read(data, { type: 'buffer', cellNF: true });
+}
+
+/** Every visible sheet that has rows. Hidden sheets are reported, not exported behind the user's back. */
+export function readWorkbookTables(wb: XLSX.WorkBook): { tables: DataTable[]; hidden: string[] } {
+  const date1904 = Boolean(wb.Workbook?.WBProps?.date1904);
+  const tables: DataTable[] = [];
+  const hidden: string[] = [];
+  wb.SheetNames.forEach((name, i) => {
+    const sheet = wb.Sheets[name];
+    if (!sheet?.['!ref']) return;
+    if (wb.Workbook?.Sheets?.[i]?.Hidden) {
+      hidden.push(name);
+      return;
+    }
+    writeDatesAsText(sheet, date1904);
+    const rows = XLSX.utils.sheet_to_json<TableRow>(sheet, { defval: '' });
+    if (rows.length > 0) tables.push({ name, rows });
+  });
+  return { tables, hidden };
+}
+
+export function uniqueName(wanted: string, used: Set<string>, maxLength = Number.MAX_SAFE_INTEGER): string {
+  let name = wanted.slice(0, maxLength);
+  for (let n = 2; used.has(name.toLowerCase()); n++) name = `${wanted.slice(0, maxLength - String(n).length - 1)}_${n}`;
+  used.add(name.toLowerCase());
+  return name;
+}
+
+/** Excel allows 31 characters and none of []:*?/\ in a sheet name. */
+export function sheetName(name: string, used: Set<string>): string {
+  return uniqueName(name.replace(/[[\]:*?/\\]/g, '_').replace(/^'+|'+$/g, '') || 'Sheet', used, 31);
+}
