@@ -1,32 +1,51 @@
-# Morpho — Native Desktop Universal Format Transmutation Studio
+# Morpho
 
-**Morpho** 是一款 100% 纯本地运行、零云端上传、零广告捆绑的全能桌面格式转换工作室（Electron + React 19 + TypeScript + Express 本地引擎），覆盖 **68 种格式、960+ 条领域纯净转换路径**。
+在自己的电脑上转换文件：图片、视频、音频、文档、表格、压缩包，74 种格式，1054 条转换路线。文件不上传，没有账号，没有广告。
 
-> 📱 **手机端 / 云端继续开发入口**：如果你是在无历史对话上下文的新环境（手机端 AI 助手 / 云端容器 / GitHub Codespaces）中接手本项目，请优先阅读 [**`docs/HANDOFF.md`**](docs/HANDOFF.md)，其中包含当前进度、工程安全红线、精确的 `v1.2` / `v2.0` 任务清单及开箱即用的续接提示词。
+![开始页：把文件放进来](docs/images/start.webp)
 
----
+名字来自大蓝闪蝶。它的翅膀没有蓝色素，颜色来自鳞片的结构；同一份内容，换个结构就是另一种样子。所以在 Morpho 里，每个文件都是一个由鳞片组成的形体：**轮廓代表格式，颜色代表种类，转换就是鳞片一片片翻过去，露出结果**。
 
-## 核心特性（截至 v1.1）
+![转换中：鳞片正在翻面](docs/images/converting.webp)
 
-- **全品类纯本地引擎（68 种格式）**：
-  - **图像**：PNG / JPG / WebP / AVIF / GIF / ICO（自定义多尺寸） / TIFF / BMP / TGA / PPM / QOI / JP2 / SVG（SVGO 压缩）/ ASCII / Base64 / Data URI / Checksum（MD5/SHA）
-  - **视频与动图**：MP4 / WebM / MKV / MOV / AVI / FLV / WMV / OGV / M4V / MPEG-TS / 3GP / 2-Pass 调色板 GIF / WebP 动图 / APNG；支持 **无损极速换封装 Remux (`-c:v copy`)**、**GPU 硬件加速（NVIDIA NVENC / Intel QSV / AMD AMF 自动探测与 CPU 无缝回退）**、H.264/H.265/VP9/AV1 编码、时间轴裁剪与指定秒数抽帧
-  - **音频**：MP3 / WAV / FLAC / AAC / M4A / OGG / OPUS / AIFF / AC3 / WMA / MP2 / AMR；支持响度均衡、0.5×–2× 变速、片段裁剪与单/立体声切换
-  - **文档与字幕**：PDF / DOCX / Markdown / HTML / TXT / SRT / WebVTT / ASS；支持 Chromium 高精度中文排版导出（A4/Letter）、PDFium WASM 栅格化渲染长图、Markdown 表格与代码块转原生 Word DOCX
-  - **结构化数据与代码**：JSON / YAML / TOML / XML / CSV / TSV / XLSX / NDJSON / INI / .ENV / 自动生成 SQL 建表插入语句 / TypeScript Interface 推导 / 词法感知 CSS 压缩与美化
-  - **压缩归档**：ZIP / TAR / TAR.GZ / GZIP 互转与目录结构清单导出
-- **实时质检对比体验**：图像分割对比滑块 + 像素残差 ×8 MAE 热力图 + AudioLab 双轨同步 PCM 波形 / 实时 FFT 频谱盲听。
-- **Windows 资源管理器全局悬浮快转（`Alt+Q`）**：基于常驻 PowerShell STA + C# Win32/UIA 助手（~18 ms 选区探测），在资源管理器选中文件后弹出径向转盘原地转换，绕过 Windows 11 右键二级折叠。
-- **自包含与安全加固**：FFmpeg 与 7-Zip 可一键下载，版本固定并校验 SHA-256；网页与 Markdown 转 PDF 在沙箱内完成，不联网、不运行脚本；本地 API 具备 Host 白名单、严格同源防跨站与 Electron 会话级 `X-Morpho-Token` 自动注入；桌面窗口启用渲染沙箱与 CSP；支持随时中止进行中的 FFmpeg / Chromium 任务并持久化历史与偏好。
+## 能做什么
+
+- **转换**：拖进来，转动格式转盘（拖动、滚轮、方向键或直接打字都行），按 `Ctrl Enter`。常用设置都在右边，可以存成预设。
+- **看结果**：原图和结果左右对比、只看差别、按住空格看原图；声音同步盲听；PDF 逐页看；文本和数据双栏对照。
+- **流水线**：把几步连起来一次做完，比如“裁成方形、压到 200 KB、打成 ZIP”。
+- **监控文件夹**：用一句话设定“当某个文件夹里出现图片，变成 WEBP，放进 Morpho Output”，新文件写完就自动转换，关掉窗口也继续。
+- **快转盘**：在 Windows 资源管理器里选中文件，按 `Alt+Q`，朝想要的格式一挥就转好。
+- **命令行**：`morpho` 可以在脚本里使用同一套引擎。
+
+![对比：同一张图的 PNG 和 WebP](docs/images/compare.webp)
+
+| 流水线 | 深色界面 |
+| --- | --- |
+| ![流水线](docs/images/pipeline.webp) | ![深色界面](docs/images/dark.webp) |
+
+### 支持的格式
+
+- **图片**：PNG、JPG、WebP、AVIF、GIF、APNG、TIFF、BMP、ICO、SVG、HEIF、TGA、PPM、QOI、JP2。可以限定文件大小、裁剪、缩放、加水印、去掉拍摄信息
+- **视频**：MP4、WebM、MKV、MOV、AVI、FLV、WMV、OGV、M4V、TS、3GP。支持只换外壳不重压、显卡编码（NVENC、QSV、AMF）、截取片段、转 GIF
+- **音频**：MP3、WAV、FLAC、AAC、M4A、OGG、OPUS、AIFF、AC3、WMA、MP2、AMR。支持响度拉平、变速、截取
+- **文档和字幕**：PDF、DOCX、PPTX、DOC、ODT、RTF、Markdown、HTML、TXT、SRT、WebVTT、ASS。PDF 可以合并、拆分、压缩；扫描件可以离线认字
+- **数据和表格**：JSON、YAML、TOML、XML、CSV、TSV、XLSX、NDJSON、INI、.ENV、SQL、TypeScript 类型
+- **压缩包**：ZIP、TAR、TAR.GZ、GZ、7Z、RAR（只读）
+
+### 安全
+
+- 只在本机处理。网页和 Markdown 转 PDF 时断网、不运行脚本
+- 按需下载的 FFmpeg 和 7-Zip 固定版本并校验 SHA-256
+- 本地接口只认本机、同源和本次会话的令牌；窗口启用渲染沙箱和内容安全策略
 
 ---
 
 ## 快速开始
 
 ### 环境要求
-- Node.js `>= 22`（当前验证环境 `v24.14.0`）
+- Node.js `>= 22`
 - `pnpm`
-- 可选：`ffmpeg` / `ffprobe`（未安装时可在应用「保存与偏好 → 本地转换引擎状态」中一键自动下载独立版）、Chrome 或 Edge（用于高精度中文 PDF 打印，未检测到时自动回退 `pdf-lib`）
+- 可选：`ffmpeg` / `ffprobe`（没有的话，Windows 上可以在应用的“设置”里的“转换用的组件”安装）、Chrome 或 Edge（用于高精度中文 PDF 打印，未检测到时自动回退 `pdf-lib`）
 
 ### 常用命令
 
@@ -59,13 +78,15 @@ pnpm run dist:installer
 
 ---
 
-## 项目文档索引
+## 文档
 
-| 文档 | 内容说明 |
+| 文档 | 内容 |
 | --- | --- |
-| [**`docs/HANDOFF.md`**](docs/HANDOFF.md) | **云端 / 手机端续接开发总指南**（现状、架构约定、安全红线、v1.2/v2.0 详细拆解与续接 Prompt） |
-| [**`docs/QA_TEST_REPORT.md`**](docs/QA_TEST_REPORT.md) | 完整 QA 测试报告（全量 17 项缺陷定位、修复状态与验证记录） |
-| [**`docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md`**](docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md) | 五大阵营 10+ 款竞品全景对比报告与 v1.1 → v1.2 → v2.0 演进路线图 |
+| [`docs/HANDOFF.md`](docs/HANDOFF.md) | 早期（v1.1）的开发交接说明 |
+| [`docs/QA_TEST_REPORT.md`](docs/QA_TEST_REPORT.md) | 早期的测试报告 |
+| [`docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md`](docs/COMPETITIVE_ANALYSIS_AND_ROADMAP.md) | 同类软件对比和路线 |
+
+技术栈：Electron、React 19、TypeScript、Express 本地引擎。界面在 `src/`，引擎在 `server/`，共用的定义在 `shared/`，桌面外壳在 `electron/`。
 
 ---
 
