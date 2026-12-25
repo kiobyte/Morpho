@@ -31,7 +31,7 @@
 ### 常用命令
 
 ```bash
-# 安装依赖
+# 安装依赖（xlsx 来自 SheetJS 官网 cdn.sheetjs.com，npm 上的旧版有已知漏洞且不再更新）
 pnpm install
 
 # 开发模式（热重载 Vite + 本地后端 + Electron 桌面窗口）

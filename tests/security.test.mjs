@@ -8,6 +8,8 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
+import JSZip from 'jszip';
+import * as XLSX from 'xlsx';
 import { findHeadlessBrowser } from '../dist-server/server/engines/docEngine.js';
 import { downloadPinned } from '../dist-server/server/engines/pinnedDownload.js';
 import { startMorphoServer } from '../dist-server/server/createApp.js';
@@ -77,6 +79,23 @@ describe('Untrusted documents', () => {
     const { warnings } = await converter.convert('shares.html', page, 'docx');
     assert.match(warnings.join(), /3/);
     assert.ok(Date.now() - started < 5000, 'waited for a network share');
+  });
+
+  it('reads workbooks that try to change built-in objects (CVE-2023-30533)', async () => {
+    const wb = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([['name'], ['Ann']]);
+    sheet.A1.c = [{ a: 'x', t: 'polluted' }];
+    XLSX.utils.book_append_sheet(wb, sheet, 'S');
+    const zip = await JSZip.loadAsync(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+    const [name] = Object.keys(zip.files).filter((entry) => /comments\d+\.xml$/.test(entry));
+    zip.file(name, (await zip.file(name).async('string')).replace('ref="A1"', 'ref="__proto__"'));
+    try {
+      const { text } = await converter.convert('evil.xlsx', await zip.generateAsync({ type: 'nodebuffer' }), 'json');
+      assert.deepEqual(JSON.parse(text), [{ name: 'Ann' }]);
+      assert.equal({}.c, undefined);
+    } finally {
+      delete Object.prototype.c;
+    }
   });
 
   it('points out formulas in CSV files, and quotes them on request', async () => {

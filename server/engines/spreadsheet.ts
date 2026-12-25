@@ -1,4 +1,7 @@
-import XLSX from 'xlsx';
+import * as XLSX from 'xlsx';
+import * as codepages from 'xlsx/dist/cpexcel.full.mjs';
+
+XLSX.set_cptable(codepages); // Excel 95 files store text in the code page of their language, such as GBK
 
 export type TableRow = Record<string, unknown>;
 
@@ -29,9 +32,11 @@ function dateCellText(serial: number, format: string, date1904: boolean): string
 
 function writeDatesAsText(sheet: XLSX.WorkSheet, date1904: boolean): void {
   for (const [address, cell] of Object.entries(sheet) as Array<[string, XLSX.CellObject]>) {
-    if (address.startsWith('!') || cell.t !== 'n' || typeof cell.v !== 'number') continue;
+    if (address.startsWith('!')) continue;
     const format = typeof cell.z === 'string' ? cell.z : '';
     if (!format || !XLSX.SSF.is_date(format)) continue;
+    delete cell.z; // SheetJS would turn the cell into a Date by its format alone, even if it holds plain text
+    if (cell.t !== 'n' || typeof cell.v !== 'number') continue;
     const text = dateCellText(cell.v, format, date1904);
     if (text) Object.assign(cell, { t: 's', v: text, w: text });
   }

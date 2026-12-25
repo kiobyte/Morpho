@@ -128,7 +128,7 @@
     "svgo": "^4.1.0",
     "tar": "^8.1.12",
     "turndown": "^7.2.0",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",

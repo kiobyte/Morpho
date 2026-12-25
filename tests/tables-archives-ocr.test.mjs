@@ -60,6 +60,25 @@ describe('Tables and structured data', () => {
     }
   });
 
+  it('keeps text, blanks and impossible dates in columns formatted as dates', async () => {
+    const book = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([['交期'], [45292], ['待定'], [true], [-5], [99999999]]);
+    for (const row of [2, 3, 4, 5, 6]) sheet[`A${row}`].z = 'yyyy-mm-dd';
+    XLSX.utils.book_append_sheet(book, sheet, '订单');
+    const { text } = await convert('dates.xlsx', XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }), 'json');
+    assert.deepEqual(JSON.parse(text).map((row) => row['交期']), ['2024-01-01', '待定', true, -5, 99999999]);
+  });
+
+  it('reads Chinese text in Excel 95 files', async () => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['AAAA'], ['BBBB']]), 'S');
+    const file = XLSX.write(book, { type: 'buffer', bookType: 'biff5' });
+    Buffer.from('d0d5c3fb', 'hex').copy(file, file.indexOf('AAAA')); // 姓名 and 张三 in GBK
+    Buffer.from('d5c5c8fd', 'hex').copy(file, file.indexOf('BBBB'));
+    file.writeUInt16LE(936, file.indexOf(Buffer.from([0x42, 0, 2, 0])) + 4); // the CODEPAGE record
+    assert.deepEqual(JSON.parse((await convert('old.xls', file, 'json')).text), [{ 姓名: '张三' }]);
+  });
+
   it('writes valid XML from XML and from any JSON keys', async () => {
     const xml = '<?xml version="1.0"?>\n<a x="1"><!-- c --><b>1.10</b><c/><b>x &lt; y</b><d><![CDATA[<z>]]></d></a>';
     const again = (await convert('x.xml', xml, 'xml')).text;
