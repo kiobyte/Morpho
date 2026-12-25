@@ -108,7 +108,7 @@ function Center({
   const facts = [labelOf(item.sourceFormat), formatBytes(item.size), ...describeFile(item.metadata)];
   const mismatch = item.detection?.extensionMismatch;
   // The form fills about 70% of its canvas, so that it can swing
-  const size = Math.max(160, Math.round(Math.min(width * 1.06, height * 1.3, 720)));
+  const size = Math.max(160, Math.round(Math.min(width * 1.06, height * 1.23, 720)));
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
