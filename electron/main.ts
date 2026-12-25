@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, Notification, screen, session, shell, Tray } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, renameSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -25,6 +25,29 @@ app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>')
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.morpho.desktop');
 }
+
+/**
+ * Settings, presets and the startup log are kept in a folder named after the app. Up to 2.0.1 it was named after the package,
+ * where nobody would look for them. While an older Morpho is still running, its folder stays where it is.
+ */
+function useNamedDataFolder(): void {
+  const folder = path.join(app.getPath('appData'), 'Morpho');
+  const old = path.join(app.getPath('appData'), 'morpho-converter-factory');
+  if (!existsSync(folder) && existsSync(old)) {
+    try {
+      renameSync(old, folder);
+    } catch {
+      app.setPath('userData', old);
+      return;
+    }
+  }
+  app.setPath('userData', folder);
+}
+useNamedDataFolder();
+
+/** Follows the language chosen in the window; until that is known, the language of the system. */
+let language: 'zh' | 'en' = 'en';
+const say = (zh: string, en: string): string => (language === 'zh' ? zh : en);
 
 const OVERLAY_SIZE = 540;
 const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
@@ -85,13 +108,15 @@ function toUnpackedPath(p: string): string {
   return p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 }
 
+const startupLogPath = () => path.join(app.getPath('userData'), 'morpho-startup.log');
+
 function logStartup(message: string): void {
   const line = `[${new Date().toISOString()}] ${message}\n`;
   try {
     const logDir = app.getPath('userData');
     void fs
       .mkdir(logDir, { recursive: true })
-      .then(() => fs.appendFile(path.join(logDir, 'morpho-startup.log'), line, 'utf-8'))
+      .then(() => fs.appendFile(startupLogPath(), line, 'utf-8'))
       .catch(() => {});
   } catch {
     // Ignore logging errors before app is ready
@@ -142,21 +167,23 @@ function showAndFocusMainWindow(): void {
 
 function refreshTrayMenu(): void {
   if (!appTray || appTray.isDestroyed()) return;
-  const shortcutHint = quickSettings.enabled ? quickSettings.shortcut : '已关闭';
-  appTray.setToolTip(`Morpho · 万物格式工厂 (${shortcutHint} 悬浮快转)`);
+  const shortcut = quickSettings.enabled ? quickSettings.shortcut : null;
+  appTray.setToolTip(shortcut ? say(`Morpho，按 ${shortcut} 打开快转盘`, `Morpho, ${shortcut} opens the quick wheel`) : 'Morpho');
   const menu = Menu.buildFromTemplate([
     {
-      label: '显示 Morpho 主界面',
+      label: say('打开 Morpho', 'Open Morpho'),
       click: () => showAndFocusMainWindow(),
     },
     {
-      label: `预览悬浮快转盘 (${shortcutHint})`,
+      label: say('试试快转盘', 'Try the quick wheel'),
+      accelerator: shortcut ?? undefined,
+      registerAccelerator: false,
       click: () => {
         void triggerPreviewQuickOverlay();
       },
     },
     {
-      label: '打开默认输出文件夹',
+      label: say('打开存放结果的文件夹', 'Open the folder with the results'),
       click: async () => {
         await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
         await shell.openPath(defaultOutputDir);
@@ -164,7 +191,7 @@ function refreshTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: '退出 Morpho',
+      label: say('退出 Morpho', 'Quit Morpho'),
       click: () => {
         isQuitting = true;
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -303,8 +330,8 @@ function hideToTray(): void {
   explainedBackgroundMode = true;
   void saveBackgroundSettings();
   new Notification({
-    title: 'Morpho 仍在后台监控文件夹',
-    body: '点击托盘图标可重新打开；要完全退出，请右键托盘图标选择“退出 Morpho”。',
+    title: say('Morpho 还在监控文件夹', 'Morpho keeps watching your folders'),
+    body: say('点托盘图标可以重新打开。要完全退出，右键点它，选“退出 Morpho”。', 'Click the tray icon to open it again. To quit for good, right-click it and choose “Quit Morpho”.'),
   }).show();
 }
 
@@ -486,7 +513,7 @@ async function buildPayloadFromPaths(
     return {
       ...base,
       status: 'error',
-      messageZh: errBody.error || '无法识别所选文件',
+      messageZh: errBody.error || '这些文件读不了',
       files: [],
       commonTargets: [],
       totalValidTargetCount: 0,
@@ -505,7 +532,8 @@ async function buildPayloadFromPaths(
     return {
       ...base,
       status: 'incompatible',
-      messageZh: '所选文件类型差异较大，无共同目标格式',
+      messageZh: '这些文件没有共同能变成的格式',
+      messageEn: 'These files have no format in common',
       folderPath: data.folderPath || folderPath,
       files: data.files,
       commonTargets: [],
@@ -563,7 +591,8 @@ async function handleQuickShortcutTriggered(): Promise<void> {
         {
           ...base,
           status: 'not_explorer',
-          messageZh: '请在文件资源管理器或桌面选中文件后触发',
+          messageZh: '先在文件夹或桌面上选中文件',
+          messageEn: 'Select files in a folder or on the desktop first',
           files: [],
           commonTargets: [],
           totalValidTargetCount: 0,
@@ -579,7 +608,8 @@ async function handleQuickShortcutTriggered(): Promise<void> {
         {
           ...base,
           status: 'folders_only',
-          messageZh: '已选中文件夹，请选择具体文件进行转换',
+          messageZh: '这是文件夹，要选里面的文件',
+          messageEn: 'That is a folder. Select the files in it',
           files: [],
           commonTargets: [],
           totalValidTargetCount: 0,
@@ -595,7 +625,8 @@ async function handleQuickShortcutTriggered(): Promise<void> {
         {
           ...base,
           status: 'empty',
-          messageZh: '请先在当前文件夹中选中一个或多个文件',
+          messageZh: '先选中一个或多个文件',
+          messageEn: 'Select one or more files first',
           files: [],
           commonTargets: [],
           totalValidTargetCount: 0,
@@ -795,8 +826,11 @@ async function createMainWindow() {
   mainWindow.webContents.on('render-process-gone', (_ev, details) => {
     logStartup(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`);
     dialog.showErrorBox(
-      'Morpho 渲染进程异常',
-      `界面进程意外退出（${details.reason}，退出码 ${details.exitCode}）。\n请重新打开 Morpho，如持续出现请查看日志：${path.join(app.getPath('userData'), 'morpho-startup.log')}`
+      say('Morpho 的窗口意外关闭了', 'The Morpho window stopped unexpectedly'),
+      say(
+        `原因：${details.reason}（${details.exitCode}）。\n请重新打开 Morpho。如果一再出现，日志在这里：${startupLogPath()}`,
+        `Reason: ${details.reason} (${details.exitCode}).\nPlease open Morpho again. If it keeps happening, the log is here: ${startupLogPath()}`
+      )
     );
   });
   mainWindow.on('close', (ev) => {
@@ -957,9 +991,9 @@ handleFromApp('morpho:window-close', () => {
 handleFromApp('morpho:open-files', async (_ev, filters?: Array<{ name: string; extensions: string[] }>) => {
   if (!mainWindow) return [];
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: '选择要转换的文件',
+    title: say('选择要转换的文件', 'Choose files to convert'),
     properties: ['openFile', 'multiSelections'],
-    filters: filters && filters.length > 0 ? [...filters, { name: '所有文件', extensions: ['*'] }] : undefined,
+    filters: filters && filters.length > 0 ? [...filters, { name: say('所有文件', 'All files'), extensions: ['*'] }] : undefined,
   });
   return res.canceled ? [] : res.filePaths;
 });
@@ -967,7 +1001,7 @@ handleFromApp('morpho:open-files', async (_ev, filters?: Array<{ name: string; e
 handleFromApp('morpho:open-folder', async () => {
   if (!mainWindow) return null;
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: '选择转换输出文件夹',
+    title: say('选择文件夹', 'Choose a folder'),
     properties: ['openDirectory', 'createDirectory'],
   });
   return res.canceled ? null : res.filePaths[0] || null;
@@ -994,7 +1028,7 @@ handleFromApp('morpho:open-path', async (_ev, targetPath: string) => {
 handleFromApp('morpho:save-as', async (_ev, jobId: string, suggestedName: string) => {
   if (!mainWindow || !internalApiUrl) return null;
   const res = await dialog.showSaveDialog(mainWindow, {
-    title: '另存转换结果',
+    title: say('另存为', 'Save as'),
     defaultPath: path.join(defaultOutputDir, suggestedName),
   });
   if (res.canceled || !res.filePath) return null;
@@ -1006,6 +1040,12 @@ handleFromApp('morpho:save-as', async (_ev, jobId: string, suggestedName: string
   const info = (await infoResp.json()) as { filePath: string };
   await fs.copyFile(info.filePath, res.filePath);
   return res.filePath;
+});
+
+listenToApp('morpho:set-language', (_ev, next: unknown) => {
+  if ((next !== 'zh' && next !== 'en') || next === language) return;
+  language = next;
+  refreshTrayMenu();
 });
 
 handleFromApp('morpho:background-get-settings', () => readBackgroundSettings());
@@ -1139,6 +1179,7 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady()
     .then(async () => {
+      language = app.getPreferredSystemLanguages()[0]?.toLowerCase().startsWith('zh') ? 'zh' : 'en';
       logStartup(`app ready (v${app.getVersion()}, exec=${process.execPath}, root=${resolveProjectRoot()})`);
       await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
       await loadQuickSettings();
@@ -1163,8 +1204,8 @@ if (!gotSingleInstanceLock) {
       if (!process.env.MORPHO_SMOKE_PING_FILE) {
         try {
           dialog.showErrorBox(
-            'Morpho 启动失败',
-            `本地转换引擎初始化失败：\n${err instanceof Error ? err.message : String(err)}\n\n诊断日志位置：${path.join(app.getPath('userData'), 'morpho-startup.log')}`
+            say('Morpho 没能启动', 'Morpho could not start'),
+            `${err instanceof Error ? err.message : String(err)}\n\n${say('日志在这里：', 'The log is here: ')}${startupLogPath()}`
           );
         } catch {
           // Ignore dialog error if Electron GUI is unavailable
@@ -1192,7 +1233,8 @@ app.on('will-quit', (event) => {
   explorerBridge.dispose();
   if (serverClose) {
     event.preventDefault();
-    void shutDownEngine().then(() => app.quit());
+    // Shutting down can finish before Electron has noted that this quit was held back, and it ignores a quit until then
+    void shutDownEngine().then(() => setTimeout(() => app.quit(), 0));
   }
 });
 

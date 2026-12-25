@@ -24,6 +24,8 @@ export interface MorphoDesktopAPI {
   openPath: (targetPath: string) => Promise<boolean>;
   saveAs: (jobId: string, suggestedName: string) => Promise<string | null>;
   getPathForFile: (file: File) => string;
+  /** The tray menu and the system's dialogs speak the language of the window. */
+  setLanguage: (lang: 'zh' | 'en') => void;
 
   // Folder watching while the window is closed
   getBackgroundSettings: () => Promise<BackgroundSettings>;
@@ -64,6 +66,7 @@ const api: MorphoDesktopAPI = {
   revealInFolder: (filePath) => ipcRenderer.invoke('morpho:reveal-in-folder', filePath),
   openPath: (targetPath) => ipcRenderer.invoke('morpho:open-path', targetPath),
   saveAs: (jobId, suggestedName) => ipcRenderer.invoke('morpho:save-as', jobId, suggestedName),
+  setLanguage: (lang) => ipcRenderer.send('morpho:set-language', lang),
   getPathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file) || '';
