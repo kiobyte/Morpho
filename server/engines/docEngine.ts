@@ -116,6 +116,7 @@ export function wrapStyledHtml(
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'" />
 <title>${escapeHtml(title)}</title>
 <style>
   @page { size: ${cssPageSize}; margin: 18mm 16mm; }
@@ -194,35 +195,76 @@ export function wrapStyledHtml(
 </style>
 </head>
 <body>
-${bodyHtml}
+${disableMetaDirectives(bodyHtml)}
 </body>
 </html>`;
 }
 
-function sanitizeHtmlForHeadlessPdf(htmlContent: string, pageSize: ConversionOptions['pageSize']): string {
-  const cssPageSize = pageSize === 'Letter' ? 'Letter' : 'A4';
-  // Strip executable scripts, embedded frames/objects, inline event handlers, and javascript: URIs
-  let safe = htmlContent
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<script\b[^>]*\/>/gi, '')
-    .replace(/<(iframe|object|embed|applet|base)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
-    .replace(/<(iframe|object|embed|applet|base)\b[^>]*\/?>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src)\s*=\s*(["'])\s*javascript:[^"']*\2/gi, '$1=$2#$2');
+/** In HTML the first of two equal attributes wins, so this turns off <meta http-equiv="refresh"> however it is spelled. */
+function disableMetaDirectives(html: string): string {
+  return html.replace(/<meta(?=[\s/>])/gi, '<meta http-equiv="x-disabled"');
+}
 
-  // Inject strict offline CSP + explicit @page size rule so A4/Letter always takes effect
-  const securityAndPageHead =
-    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:;" />` +
-    `<style>@page { size: ${cssPageSize}; }</style>`;
+/** The policy comes before anything the document says, so no markup in it can get around the policy. */
+function restrictHtmlForPrinting(html: string, pageSize: ConversionOptions['pageSize']): string {
+  const doctype =
+    html.match(/^\s*(?:<\?xml[^>]*>\s*)?<!doctype[^>]*>/i)?.[0] ??
+    (/<(?:html|head|body)\b/i.test(html) ? '' : '<!doctype html>');
+  const rest = html.startsWith(doctype) ? html.slice(doctype.length) : html;
+  return (
+    `${doctype}<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:" />` +
+    `<style>@page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; } iframe, object, embed { display: none !important; }</style>\n` +
+    disableMetaDirectives(rest)
+  );
+}
 
-  if (/<head\b[^>]*>/i.test(safe)) {
-    safe = safe.replace(/<head\b[^>]*>/i, (m) => `${m}\n${securityAndPageHead}\n`);
-  } else if (/<html\b[^>]*>/i.test(safe)) {
-    safe = safe.replace(/<html\b[^>]*>/i, (m) => `${m}\n<head>${securityAndPageHead}</head>\n`);
-  } else {
-    safe = `<!doctype html><html><head>${securityAndPageHead}</head><body>${safe}</body></html>`;
-  }
-  return safe;
+/** Conversions are offline: every address, this computer included, leads to a proxy that does not exist. */
+const OFFLINE_BROWSER_ARGS = [
+  '--proxy-server=http://127.0.0.1:9',
+  '--proxy-bypass-list=<-loopback>',
+  '--host-resolver-rules=MAP * ~NOTFOUND',
+  '--disable-background-networking',
+  '--disable-component-update',
+  '--disable-sync',
+  '--no-first-run',
+];
+
+function printWithBrowser(browserPath: string, extraArgs: string[], pageUrl: string, outputPath: string, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const args = [
+      '--headless=new',
+      '--disable-gpu',
+      '--disable-extensions',
+      ...OFFLINE_BROWSER_ARGS,
+      ...extraArgs,
+      '--run-all-compositor-stages-before-draw',
+      `--print-to-pdf=${outputPath}`,
+      '--no-pdf-header-footer',
+      pageUrl,
+    ];
+    const proc = spawn(browserPath, args, { windowsHide: true });
+    let errOut = '';
+    let aborted = false;
+    const onAbort = () => {
+      aborted = true;
+      try {
+        proc.kill();
+      } catch {}
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    proc.stderr.on('data', (d) => (errOut += d.toString()));
+    proc.on('error', (err) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (aborted) reject(new ConversionCancelledError());
+      else reject(err);
+    });
+    proc.on('close', (code) => {
+      signal?.removeEventListener('abort', onAbort);
+      if (aborted || signal?.aborted) reject(new ConversionCancelledError());
+      else if (code === 0 && existsSync(outputPath)) resolve();
+      else reject(new Error(errOut || `Chrome PDF exit ${code}`));
+    });
+  });
 }
 
 export async function renderHtmlToPdf(
@@ -236,50 +278,20 @@ export async function renderHtmlToPdf(
   const browserPath = findHeadlessBrowser();
   if (browserPath) {
     const tmpHtml = path.join(tempDir, `print-${Date.now()}-${nanoid(6)}.html`);
-    const safeHtml = sanitizeHtmlForHeadlessPdf(htmlContent, options.pageSize);
     // The BOM outranks a <meta charset> left over from a document in another encoding
-    await fs.writeFile(tmpHtml, withBom(safeHtml), 'utf-8');
+    await fs.writeFile(tmpHtml, withBom(restrictHtmlForPrinting(htmlContent, options.pageSize)), 'utf-8');
+    // Chrome's sandbox does not work for root, nor on Linux systems that forbid user namespaces
+    const sandboxModes = process.platform !== 'linux' ? [[]] : process.getuid?.() === 0 ? [['--no-sandbox']] : [[], ['--no-sandbox']];
     try {
-      await new Promise<void>((resolve, reject) => {
-        const fileUrl = pathToFileURL(tmpHtml).toString();
-        const args = [
-          '--headless=new',
-          '--disable-gpu',
-          '--no-sandbox',
-          '--disable-extensions',
-          '--disable-background-networking',
-          '--run-all-compositor-stages-before-draw',
-          `--print-to-pdf=${outputPath}`,
-          '--no-pdf-header-footer',
-          fileUrl,
-        ];
-        const proc = spawn(browserPath, args, { windowsHide: true });
-        let errOut = '';
-        let aborted = false;
-        const onAbort = () => {
-          aborted = true;
-          try {
-            proc.kill();
-          } catch {}
-        };
-        signal?.addEventListener('abort', onAbort, { once: true });
-        proc.stderr.on('data', (d) => (errOut += d.toString()));
-        proc.on('error', (err) => {
-          signal?.removeEventListener('abort', onAbort);
-          if (aborted) reject(new ConversionCancelledError());
-          else reject(err);
-        });
-        proc.on('close', (code) => {
-          signal?.removeEventListener('abort', onAbort);
-          if (aborted || signal?.aborted) reject(new ConversionCancelledError());
-          else if (code === 0 && existsSync(outputPath)) resolve();
-          else reject(new Error(errOut || `Chrome PDF exit ${code}`));
-        });
-      });
-      return 'Chromium Headless PDF';
-    } catch (err) {
-      if (err instanceof ConversionCancelledError) throw err;
-      // Fall through to pdf-lib fallback
+      for (const mode of sandboxModes) {
+        try {
+          await printWithBrowser(browserPath, mode, pathToFileURL(tmpHtml).toString(), outputPath, signal);
+          return 'Chromium Headless PDF';
+        } catch (err) {
+          if (err instanceof ConversionCancelledError) throw err;
+          // Fall through to the next mode, then to pdf-lib
+        }
+      }
     } finally {
       await fs.unlink(tmpHtml).catch(() => {});
     }
@@ -844,6 +856,7 @@ export async function convertDocument(
   }
 
   if (targetFormat === 'html') {
+    if (/<script[\s/>]/i.test(htmlBody)) warnings.push('文档里嵌入的网页脚本（<script>）已停用，打开导出的网页时不会运行');
     const fullHtml = wrapStyledHtml(htmlBody, documentName, options.pdfTheme);
     await fs.writeFile(outputPath, fullHtml, 'utf-8');
     onProgress?.(100, '独立样式 HTML 生成完成');

@@ -51,8 +51,11 @@ async function loadImages(html: string, baseDir: string): Promise<Record<string,
       const inline = source.match(/^data:image\/[^;,]+((?:;[^;,]+)*),(.*)$/is);
       if (inline) {
         data = /;base64/i.test(inline[1]) ? Buffer.from(inline[2], 'base64') : Buffer.from(decodeURIComponent(inline[2]));
-      } else if (!/^([a-z][a-z\d+.-]*:|[\\/])/i.test(source)) {
-        const file = path.resolve(baseDir, decodeURIComponent(source.split(/[?#]/)[0]));
+      } else {
+        const relative = decodeURIComponent(source.split(/[?#]/)[0]);
+        // Also refuses \\server\share, which Windows would contact over the network
+        if (/^\s*([a-z][a-z\d+.-]*:|[\\/])/i.test(relative)) continue;
+        const file = path.resolve(baseDir, relative);
         if ((await fs.stat(file)).size <= MAX_LOCAL_IMAGE_BYTES) data = await fs.readFile(file);
       }
       const image = data && (await toWordImage(data));
