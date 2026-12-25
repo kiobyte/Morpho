@@ -436,7 +436,7 @@ function buildIcoBuffer(pngEntries: Array<{ size: number; data: Buffer }>): Buff
 /**
  * Extract largest PNG/bitmap from an ICO or fall back to FFmpeg decoding.
  */
-async function normalizeInputForSharp(
+export async function normalizeInputForSharp(
   inputPath: string,
   sourceFormat: string,
   tempDir: string

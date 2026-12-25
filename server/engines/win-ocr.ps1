@@ -2,7 +2,7 @@ param(
   [ValidateSet("probe", "recognize")]
   [string]$Mode = "probe",
   [string]$ImagePath = "",
-  [string]$Language = "auto"
+  [string]$Language = "en-US"
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,11 +35,15 @@ try {
   $langs = @([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | ForEach-Object { $_.LanguageTag })
 
   if ($Mode -eq "probe") {
+    $userEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+    $defaultTag = if ($null -ne $userEngine) { $userEngine.RecognizerLanguage.LanguageTag } else { "" }
     Write-JsonResult @{
       ok = $true
       available = ($langs.Count -gt 0)
       engine = "Windows.Media.Ocr"
       languages = $langs
+      defaultLanguage = $defaultTag
+      maxDimension = [int][Windows.Media.Ocr.OcrEngine]::MaxImageDimension
     }
     exit 0
   }
@@ -49,53 +53,10 @@ try {
     exit 1
   }
 
-  if ($langs.Count -eq 0) {
-    Write-JsonResult @{ ok = $false; error = "No Windows OCR language packs installed" }
-    exit 1
-  }
-
-  $engine = $null
-  $selectedTag = ""
-
-  if ($Language -and $Language -ne "auto") {
-    $candidates = @()
-    switch ($Language) {
-      "zh-Hans" { $candidates = @("zh-Hans-CN", "zh-CN", "zh-Hans", "zh-SG") }
-      "zh-Hant" { $candidates = @("zh-Hant-TW", "zh-Hant-HK", "zh-TW", "zh-Hant") }
-      "zh+en"   { $candidates = @("zh-Hans-CN", "zh-CN", "zh-Hans", "en-US", "en-GB") }
-      "en"      { $candidates = @("en-US", "en-GB", "en") }
-      "ja"      { $candidates = @("ja-JP", "ja") }
-      default   { $candidates = @($Language) }
-    }
-    foreach ($cand in $candidates) {
-      $matchedTag = $langs | Where-Object { $_ -ieq $cand -or $_.StartsWith($cand, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1
-      if ($matchedTag) {
-        $langObj = [Windows.Globalization.Language]::new($matchedTag)
-        $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
-        if ($null -ne $engine) {
-          $selectedTag = $matchedTag
-          break
-        }
-      }
-    }
-  }
-
+  # The caller picks from the list "probe" returned, so there is nothing to fall back to here
+  $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($Language))
   if ($null -eq $engine) {
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-    if ($null -ne $engine) {
-      $selectedTag = $engine.RecognizerLanguage.LanguageTag
-    }
-  }
-
-  if ($null -eq $engine) {
-    $firstTag = $langs[0]
-    $langObj = [Windows.Globalization.Language]::new($firstTag)
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
-    $selectedTag = $firstTag
-  }
-
-  if ($null -eq $engine) {
-    Write-JsonResult @{ ok = $false; error = "Failed to initialize Windows.Media.Ocr engine" }
+    Write-JsonResult @{ ok = $false; error = "No recognizer for language $Language" }
     exit 1
   }
 
@@ -110,7 +71,7 @@ try {
     Write-JsonResult @{
       ok = $true
       engine = "Windows.Media.Ocr"
-      language = $selectedTag
+      language = $Language
       text = ($lines -join "`n")
       lines = $lines
     }

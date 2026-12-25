@@ -972,7 +972,13 @@ export function SettingsView({
                         ? '离线 OCR 引擎'
                         : 'Offline OCR',
                 desc: capabilities?.ocrAvailable
-                  ? `${lang === 'zh' ? '本地离线中英文字识别 · 可用语言：' : 'Offline OCR · Languages: '}${(capabilities.ocrLanguages || []).slice(0, 5).join(', ')}`
+                  ? `${lang === 'zh' ? '本地离线中英文字识别 · 可用语言：' : 'Offline OCR · Languages: '}${(capabilities.ocrLanguages || []).slice(0, 5).join(', ')}${
+                      (capabilities.ocrLanguages || []).some((l) => /^(zh|chi_)/i.test(l))
+                        ? ''
+                        : lang === 'zh'
+                          ? ' · 缺少中文识别包，图片里的中文无法识别'
+                          : ' · No Chinese pack, Chinese text cannot be read'
+                    }`
                   : lang === 'zh'
                     ? '未检测到 OCR 语言包（Windows 请添加系统语言包，Linux/macOS 可安装 tesseract）'
                     : 'No OCR language pack detected (add Windows language pack or tesseract)',

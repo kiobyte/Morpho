@@ -15,6 +15,8 @@ import { FORMAT_BY_ID } from '../registry/formats.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import {
   detectOcrCapabilities,
+  MAX_OCR_PAGES,
+  ocrWarnings,
   recognizeImageFile,
   writeOcrOutputDocument,
 } from './ocrEngine.js';
@@ -544,12 +546,13 @@ async function ocrScannedPdfToDocument(
 ): Promise<DocConvertResult> {
   const doc = await PdfiumDocument.open(await fs.readFile(inputPath));
   const totalPages = doc.pageCount;
-  const maxPages = Math.min(totalPages, 30);
+  const maxPages = Math.min(totalPages, MAX_OCR_PAGES);
   const scale = 2.5; // ~180–220 DPI for crisp Chinese/English glyph clarity
 
   const ocrPages: Array<{ pageNumber: number; text: string }> = [];
   let engineUsed = 'Offline OCR';
   let languageUsed: string = options.ocrLanguage || 'auto';
+  let engineWarnings: string[] = [];
 
   try {
     for (let i = 0; i < maxPages; i++) {
@@ -564,6 +567,7 @@ async function ocrScannedPdfToDocument(
         const rec = await recognizeImageFile(tmpPng, tempDir, options.ocrLanguage || 'auto', signal);
         engineUsed = `PDFium + ${rec.engineUsed}`;
         languageUsed = rec.languageUsed;
+        engineWarnings = rec.warnings;
         ocrPages.push({ pageNumber: i + 1, text: rec.text });
       } finally {
         await fs.unlink(tmpPng).catch(() => {});
@@ -576,7 +580,7 @@ async function ocrScannedPdfToDocument(
   onProgress?.(92, `正在导出 OCR ${targetFormat.toUpperCase()} 文档...`);
   const written = await writeOcrOutputDocument(ocrPages, targetFormat, outputPath, engineUsed, languageUsed);
   onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
-  if (maxPages < totalPages) written.warnings = [`只识别了前 ${maxPages} 页，这份 PDF 共 ${totalPages} 页；其余页请拆分后再识别`];
+  written.warnings = ocrWarnings(ocrPages, totalPages, engineWarnings);
   return written;
 }
 
@@ -733,6 +737,7 @@ export async function convertDocument(
   let mdText = '';
   let plainText = '';
   let pageCount: number | undefined;
+  const warnings: string[] = [];
   let styledHtml: string | undefined; // HTML that brings its own look
 
   if (sourceFormat === 'md') {
@@ -781,14 +786,19 @@ export async function convertDocument(
     pageCount = extracted.pages;
 
     // Auto-detect scanned image-only PDFs (near-empty selectable text layer) and route to offline OCR
-    if (
-      isTextDocTarget &&
-      options.ocrMode !== 'off' &&
-      plainText.replace(/\s+/g, '').length < 16
-    ) {
-      const ocrCaps = await detectOcrCapabilities();
-      if (ocrCaps.available) {
+    const letters = plainText.replace(/\s+/g, '').length;
+    if (letters < 16) {
+      const ocrAvailable = (await detectOcrCapabilities()).available;
+      if (ocrAvailable && isTextDocTarget && options.ocrMode !== 'off') {
         return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
+      }
+      if (letters === 0) {
+        const advice = !ocrAvailable
+          ? '本机还没有离线 OCR 引擎或语言包，装好后可自动识别'
+          : isTextDocTarget
+            ? '请把识别策略改为“自动检测扫描件”'
+            : '转成 TXT、MD 或 DOCX 时可自动识别文字';
+        warnings.push(`这份 PDF 没有可提取的文字，可能是扫描件；${advice}`);
       }
     }
 
@@ -819,17 +829,16 @@ export async function convertDocument(
   }
 
   if (targetFormat === 'docx') {
-    let warnings: string[] | undefined;
     // Sources without any structure stay exactly as written: "#" or "*" at the start of a line is just text there
     if (['txt', 'rtf', 'pdf'].includes(sourceFormat)) await buildDocxFromText(plainText, outputPath);
-    else warnings = await buildDocxFromHtml(styledHtml ?? htmlBody, outputPath, path.dirname(inputPath), !styledHtml);
+    else warnings.push(...(await buildDocxFromHtml(styledHtml ?? htmlBody, outputPath, path.dirname(inputPath), !styledHtml)));
     onProgress?.(100, 'Word DOCX 文档生成完成');
     return {
       outputPath,
       engineUsed: 'docx OpenXML Builder',
       metadata: { lines: plainText.split(/\r?\n/).length, chars: plainText.length, format: 'DOCX' },
       textPreview: mdText.slice(0, 8000),
-      warnings: warnings?.length ? warnings : undefined,
+      warnings,
       commandSummary: `${sourceFormat} -> docx`,
     };
   }
@@ -843,6 +852,7 @@ export async function convertDocument(
       engineUsed: 'Marked / Morpho HTML',
       metadata: { lines: fullHtml.split(/\r?\n/).length, chars: fullHtml.length, format: 'HTML' },
       textPreview: fullHtml.slice(0, 10000),
+      warnings,
       commandSummary: `${sourceFormat} -> html`,
     };
   }
@@ -855,6 +865,7 @@ export async function convertDocument(
       engineUsed: sourceFormat === 'docx' ? 'Mammoth + Turndown' : 'Turndown',
       metadata: { lines: mdText.split(/\r?\n/).length, chars: mdText.length, format: 'MD' },
       textPreview: mdText.slice(0, 10000),
+      warnings,
       commandSummary: `${sourceFormat} -> markdown`,
     };
   }
@@ -879,6 +890,7 @@ export async function convertDocument(
       engineUsed: 'Morpho Doc Extractor',
       metadata: { pages: pageCount, chars: plainText.length, format: 'JSON' },
       textPreview: jsonDoc.slice(0, 10000),
+      warnings,
       commandSummary: `${sourceFormat} -> json`,
     };
   }
@@ -891,6 +903,7 @@ export async function convertDocument(
     engineUsed: sourceFormat === 'pdf' ? 'PDFium WASM' : 'Morpho Text Engine',
     metadata: { pages: pageCount, lines: plainText.split(/\r?\n/).length, chars: plainText.length, format: 'TXT' },
     textPreview: plainText.slice(0, 10000),
+    warnings,
     commandSummary: `${sourceFormat} -> txt`,
   };
 }

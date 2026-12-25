@@ -3,11 +3,13 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import { nanoid } from 'nanoid';
 import sharp from 'sharp';
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
 import type { ConversionOptions, FileMetadata, OcrLanguage } from '../../shared/types.js';
+import { normalizeInputForSharp } from './imageEngine.js';
 import { ConversionCancelledError } from './mediaEngine.js';
+import { chooseOcrLanguage, joinEastAsianText } from './ocrLanguage.js';
+import { prepareOcrTiles } from './ocrTiles.js';
 
 export type OcrEngineKind = 'windows-ocr' | 'tesseract' | 'none';
 
@@ -15,13 +17,25 @@ export interface OcrCapabilities {
   available: boolean;
   engine: OcrEngineKind;
   languages: string[];
+  /** The recognizer Windows itself would pick for this user. */
+  defaultLanguage?: string;
+  /** Longest side of a picture the engine accepts, in pixels. */
+  maxDimension: number;
 }
+
+/** Each page takes seconds, so documents with more pages are recognized only up to here, with a notice. */
+export const MAX_OCR_PAGES = 30;
+/** Tesseract accepts more, but its time and memory grow with the size. */
+const TESSERACT_MAX_DIMENSION = 8000;
+/** What the first version of Windows OCR accepted. */
+const WINDOWS_MIN_MAX_DIMENSION = 2600;
 
 export interface OcrRecognizeResult {
   text: string;
   lines: string[];
   engineUsed: string;
   languageUsed: string;
+  warnings: string[];
 }
 
 export interface OcrConvertResult {
@@ -35,6 +49,9 @@ export interface OcrConvertResult {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let cachedOcrCaps: OcrCapabilities | null = null;
+let probedAt = 0;
+/** How soon a missing language is worth looking for again. Looking starts a process, and documents have many pages. */
+const REPROBE_AFTER_MS = 30_000;
 
 function resolveWinOcrScriptPath(): string {
   const unpackedDir = __dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
@@ -113,28 +130,48 @@ function runSubprocess(
   });
 }
 
-async function probeWindowsNativeOcr(): Promise<{ available: boolean; languages: string[] }> {
-  if (process.platform !== 'win32') return { available: false, languages: [] };
-  const scriptPath = resolveWinOcrScriptPath();
-  if (!existsSync(scriptPath)) return { available: false, languages: [] };
+interface WinOcrReply {
+  ok?: boolean;
+  error?: string;
+  languages?: string[];
+  defaultLanguage?: string;
+  maxDimension?: number;
+  text?: string;
+  lines?: string[];
+}
+
+/** The script answers with one line of JSON. */
+async function runWinOcr(args: string[], signal?: AbortSignal, timeoutMs?: number): Promise<WinOcrReply> {
+  const res = await runSubprocess(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolveWinOcrScriptPath(), ...args],
+    signal,
+    timeoutMs
+  );
+  const line = res.stdout
+    .trim()
+    .split(/\r?\n/)
+    .reverse()
+    .find((l) => l.trim().startsWith('{'));
+  if (!line) throw new Error(res.stderr.trim() || 'Windows 原生 OCR 未返回有效结果');
+  return JSON.parse(line) as WinOcrReply;
+}
+
+async function probeWindowsNativeOcr(): Promise<OcrCapabilities | null> {
+  if (!existsSync(resolveWinOcrScriptPath())) return null;
   try {
-    const res = await runSubprocess(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Mode', 'probe'],
-      undefined,
-      12000
-    );
-    const line = res.stdout
-      .trim()
-      .split(/\r?\n/)
-      .reverse()
-      .find((l) => l.trim().startsWith('{'));
-    if (!line) return { available: false, languages: [] };
-    const parsed = JSON.parse(line) as { ok?: boolean; available?: boolean; languages?: string[] };
-    const langs = Array.isArray(parsed.languages) ? parsed.languages.filter((s) => typeof s === 'string') : [];
-    return { available: Boolean(parsed.available && langs.length > 0), languages: langs };
+    const reply = await runWinOcr(['-Mode', 'probe'], undefined, 12000);
+    const languages = (reply.languages ?? []).filter((s) => typeof s === 'string');
+    if (languages.length === 0) return null;
+    return {
+      available: true,
+      engine: 'windows-ocr',
+      languages,
+      defaultLanguage: reply.defaultLanguage || undefined,
+      maxDimension: reply.maxDimension || WINDOWS_MIN_MAX_DIMENSION,
+    };
   } catch {
-    return { available: false, languages: [] };
+    return null;
   }
 }
 
@@ -154,178 +191,94 @@ async function probeTesseractOcr(): Promise<{ available: boolean; languages: str
   }
 }
 
-export function resetOcrCapabilitiesCache(): void {
-  cachedOcrCaps = null;
-}
-
 export async function detectOcrCapabilities(forceRefresh = false): Promise<OcrCapabilities> {
   if (cachedOcrCaps && !forceRefresh) return cachedOcrCaps;
+  probedAt = Date.now();
 
   // Prefer zero-footprint native Windows 10/11 WinRT OCR on Windows
-  if (process.platform === 'win32') {
-    const win = await probeWindowsNativeOcr();
-    if (win.available) {
-      cachedOcrCaps = {
-        available: true,
-        engine: 'windows-ocr',
-        languages: win.languages,
-      };
-      return cachedOcrCaps;
-    }
-  }
+  const win = process.platform === 'win32' ? await probeWindowsNativeOcr() : null;
+  if (win) return (cachedOcrCaps = win);
 
   // Fallback to locally installed Tesseract CLI (Linux/macOS/Windows Server)
   const tess = await probeTesseractOcr();
-  if (tess.available) {
-    cachedOcrCaps = {
-      available: true,
-      engine: 'tesseract',
-      languages: tess.languages,
-    };
-    return cachedOcrCaps;
-  }
-
   cachedOcrCaps = {
-    available: false,
-    engine: 'none',
-    languages: [],
+    available: tess.available,
+    engine: tess.available ? 'tesseract' : 'none',
+    languages: tess.languages,
+    maxDimension: TESSERACT_MAX_DIMENSION,
   };
   return cachedOcrCaps;
 }
 
-function mapLanguageForTesseract(requested: OcrLanguage | undefined, availableLangs: string[]): string {
-  const has = (code: string) => availableLangs.includes(code);
-  const pick = (preferred: string[]): string => {
-    for (const p of preferred) {
-      const parts = p.split('+');
-      if (parts.every((part) => has(part))) return p;
+/** Looks again before reporting a missing language, so that a pack installed a moment ago counts without a restart. */
+async function resolveRecognizer(language: OcrLanguage) {
+  const attempt = (caps: OcrCapabilities) => {
+    if (!caps.available) {
+      throw new Error(
+        process.platform === 'win32'
+          ? '当前 Windows 系统未安装离线 OCR 语言包（可在 Windows 设置 → 时间和语言 → 语言和区域 中添加中文/英文语言包），也未检测到 Tesseract'
+          : '当前系统未检测到离线 OCR 引擎（Linux/macOS 请安装 tesseract-ocr；Windows 10/11 可直接使用原生 Windows.Media.Ocr）'
+      );
     }
-    return availableLangs[0] || 'eng';
+    return { caps, ...chooseOcrLanguage(language, caps) };
   };
-
-  switch (requested) {
-    case 'zh-Hans':
-      return pick(['chi_sim+eng', 'chi_sim', 'eng']);
-    case 'zh-Hant':
-      return pick(['chi_tra+eng', 'chi_tra', 'chi_sim', 'eng']);
-    case 'en':
-      return pick(['eng']);
-    case 'ja':
-      return pick(['jpn+eng', 'jpn', 'eng']);
-    case 'zh+en':
-    case 'auto':
-    default:
-      return pick(['chi_sim+eng', 'eng', 'chi_sim']);
+  const caps = await detectOcrCapabilities();
+  if (Date.now() - probedAt < REPROBE_AFTER_MS) return attempt(caps);
+  try {
+    const choice = attempt(caps);
+    if (!choice.warning) return choice;
+  } catch {
+    // The second look decides
   }
+  return attempt(await detectOcrCapabilities(true));
 }
 
-/**
- * Prepare any image for optimal OCR accuracy:
- * - Auto-orient EXIF
- * - Flatten alpha onto pure white so dark text on transparent PNG is legible
- * - Upscale small images (< 700px wide) to improve small-font glyph recognition
- */
-async function prepareOcrBitmap(inputPath: string, tempDir: string): Promise<string> {
-  const outPath = path.join(tempDir, `ocr-prep-${Date.now()}-${nanoid(6)}.png`);
-  let pipe = sharp(inputPath).rotate().flatten({ background: '#ffffff' });
-  const meta = await sharp(inputPath).metadata();
-  if (meta.width && meta.width < 700) {
-    pipe = pipe.resize({ width: Math.min(1800, meta.width * 2), kernel: 'lanczos3' });
+async function recognizeTile(
+  tilePath: string,
+  engine: OcrEngineKind,
+  code: string,
+  signal?: AbortSignal
+): Promise<string> {
+  if (engine === 'windows-ocr') {
+    const reply = await runWinOcr(['-Mode', 'recognize', '-ImagePath', tilePath, '-Language', code], signal, 60000);
+    if (!reply.ok) throw new Error(`Windows 原生 OCR 识别失败：${reply.error || '未知错误'}`);
+    return reply.text ?? (reply.lines ?? []).join('\n');
   }
-  await pipe.png({ compressionLevel: 2 }).toFile(outPath);
-  return outPath;
+  const res = await runSubprocess('tesseract', [tilePath, 'stdout', '-l', code, '--psm', '3'], signal, 60000);
+  if (res.code !== 0) throw new Error(res.stderr.trim() || `Tesseract OCR 执行失败 (exit ${res.code})`);
+  return res.stdout.replace(/\r\n/g, '\n').replace(/\f/g, '\n');
 }
 
+/** `page` counts from 0 and only matters for formats that hold several pages. */
 export async function recognizeImageFile(
   imagePath: string,
   tempDir: string,
   language: OcrLanguage = 'auto',
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  page = 0
 ): Promise<OcrRecognizeResult> {
-  const caps = await detectOcrCapabilities();
-  if (!caps.available) {
-    throw new Error(
-      process.platform === 'win32'
-        ? '当前 Windows 系统未安装离线 OCR 语言包（可在 Windows 设置 → 时间和语言 → 语言 中添加中文/英文语言包），也未检测到 Tesseract'
-        : '当前系统未检测到离线 OCR 引擎（Linux/macOS 请安装 tesseract-ocr；Windows 10/11 可直接使用原生 Windows.Media.Ocr）'
-    );
-  }
-
-  const preparedPath = await prepareOcrBitmap(imagePath, tempDir);
+  const { caps, code, warning } = await resolveRecognizer(language);
+  const tempFiles: string[] = [];
   try {
-    if (caps.engine === 'windows-ocr') {
-      const scriptPath = resolveWinOcrScriptPath();
-      const res = await runSubprocess(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          scriptPath,
-          '-Mode',
-          'recognize',
-          '-ImagePath',
-          preparedPath,
-          '-Language',
-          language || 'auto',
-        ],
-        signal,
-        60000
-      );
-      const line = res.stdout
-        .trim()
-        .split(/\r?\n/)
-        .reverse()
-        .find((l) => l.trim().startsWith('{'));
-      if (!line) {
-        throw new Error(res.stderr.trim() || 'Windows 原生 OCR 未返回有效结果');
-      }
-      const parsed = JSON.parse(line) as {
-        ok?: boolean;
-        text?: string;
-        lines?: string[];
-        language?: string;
-        error?: string;
-      };
-      if (!parsed.ok) {
-        throw new Error(parsed.error || 'Windows 原生 OCR 识别失败');
-      }
-      const lines = Array.isArray(parsed.lines) ? parsed.lines : [];
-      const text = (parsed.text ?? lines.join('\n')).trim();
-      return {
-        text,
-        lines,
-        engineUsed: 'Windows.Media.Ocr (Native Offline)',
-        languageUsed: parsed.language || language,
-      };
+    const texts: string[] = [];
+    for (const tile of await prepareOcrTiles(imagePath, page, caps.maxDimension, tempDir, tempFiles)) {
+      if (signal?.aborted) throw new ConversionCancelledError();
+      const text = joinEastAsianText(await recognizeTile(tile, caps.engine, code, signal)).trim();
+      if (text) texts.push(text);
     }
-
-    // Tesseract offline engine
-    const tessLang = mapLanguageForTesseract(language, caps.languages);
-    const res = await runSubprocess(
-      'tesseract',
-      [preparedPath, 'stdout', '-l', tessLang, '--psm', '3'],
-      signal,
-      60000
-    );
-    if (res.code !== 0) {
-      throw new Error(res.stderr.trim() || `Tesseract OCR 执行失败 (exit ${res.code})`);
-    }
-    const text = res.stdout.replace(/\r\n/g, '\n').replace(/\f/g, '\n').trim();
-    const lines = text
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
+    const text = texts.join('\n');
     return {
       text,
-      lines,
-      engineUsed: `Tesseract OCR (${tessLang})`,
-      languageUsed: tessLang,
+      lines: text
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean),
+      engineUsed: caps.engine === 'windows-ocr' ? 'Windows.Media.Ocr (Native Offline)' : `Tesseract OCR (${code})`,
+      languageUsed: code,
+      warnings: warning ? [warning] : [],
     };
   } finally {
-    await fs.unlink(preparedPath).catch(() => {});
+    await Promise.all(tempFiles.map((file) => fs.unlink(file).catch(() => {})));
   }
 }
 
@@ -448,17 +401,36 @@ export async function ocrImageToDocument(
   signal?: AbortSignal
 ): Promise<OcrConvertResult> {
   onProgress?.(20, `正在预处理 ${sourceFormat.toUpperCase()} 图像以提升离线 OCR 精度`);
-  const lang: OcrLanguage = options.ocrLanguage || 'auto';
-  onProgress?.(45, '正在调用本地离线 OCR 识别引擎...');
-  const rec = await recognizeImageFile(inputPath, tempDir, lang, signal);
-  onProgress?.(85, `已识别 ${rec.text.length} 个字符，正在生成 ${targetFormat.toUpperCase()} 文档`);
-  const result = await writeOcrOutputDocument(
-    [{ pageNumber: 1, text: rec.text }],
-    targetFormat,
-    outputPath,
-    rec.engineUsed,
-    rec.languageUsed
-  );
-  onProgress?.(100, `离线 OCR 完成 (${rec.text.length} 字符)`);
-  return result;
+  const source = await normalizeInputForSharp(inputPath, sourceFormat, tempDir);
+  try {
+    // Scanners and fax machines store whole documents in one TIFF
+    const totalPages = sourceFormat === 'tiff' ? ((await sharp(source.path).metadata()).pages ?? 1) : 1;
+    const pageCount = Math.min(totalPages, MAX_OCR_PAGES);
+    const pages: Array<{ pageNumber: number; text: string }> = [];
+    let last: OcrRecognizeResult | undefined;
+    for (let i = 0; i < pageCount; i++) {
+      const pageNote = pageCount > 1 ? `第 ${i + 1}/${pageCount} 页，` : '';
+      onProgress?.(25 + Math.round((i / pageCount) * 60), `${pageNote}正在调用本地离线 OCR 识别引擎...`);
+      last = await recognizeImageFile(source.path, tempDir, options.ocrLanguage || 'auto', signal, i);
+      pages.push({ pageNumber: i + 1, text: last.text });
+    }
+    const chars = pages.reduce((sum, p) => sum + p.text.length, 0);
+    onProgress?.(85, `已识别 ${chars} 个字符，正在生成 ${targetFormat.toUpperCase()} 文档`);
+    const result = await writeOcrOutputDocument(pages, targetFormat, outputPath, last!.engineUsed, last!.languageUsed);
+    result.warnings = ocrWarnings(pages, totalPages, last!.warnings);
+    onProgress?.(100, `离线 OCR 完成 (${chars} 字符)`);
+    return result;
+  } finally {
+    if (source.cleanup) await fs.unlink(source.cleanup).catch(() => {});
+  }
+}
+
+/** Everything a reader of the result should know: pages left out, languages missing, nothing found. */
+export function ocrWarnings(pages: Array<{ text: string }>, totalPages: number, fromEngine: string[]): string[] {
+  const warnings = [...fromEngine];
+  if (pages.every((p) => !p.text)) warnings.unshift('没有识别到任何文字，请确认图片清晰、方向正确，并选对了识别语言');
+  if (pages.length < totalPages) {
+    warnings.push(`只识别了前 ${pages.length} 页，共有 ${totalPages} 页；其余页请拆分后再识别`);
+  }
+  return warnings;
 }
