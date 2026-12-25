@@ -499,7 +499,8 @@ export async function sniffFileFormat(
       );
     }
 
-    if (contentGuess !== 'txt') {
+    // Markdown is a way to read text, not a fact about it: a .txt with "#" or "*" at the start of lines stays as written
+    if (contentGuess !== 'txt' && !(contentGuess === 'md' && ['txt', 'text', 'log'].includes(rawExt))) {
       return finalize(
         contentGuess,
         'content',

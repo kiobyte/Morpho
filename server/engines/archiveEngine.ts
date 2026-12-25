@@ -183,8 +183,12 @@ async function listWithSevenZip(archivePath: string): Promise<{ entries: Archive
         compressedSize = Number(v);
       } else if (k === 'Folder' && v === '+') {
         isDir = true;
-      } else if ((k === 'Symbolic Link' && v) || (k === 'Attributes' && /(^|\s)l[r-][w-]|^[A-Z]*L/.test(v))) {
+      } else if (k === 'Symbolic Link' && v) {
         isLink = true;
+      } else if (k === 'Attributes') {
+        // Windows letters first ("D", "RHSA", "L" for links), then a Unix mode such as "drwxr-xr-x"
+        if (/^[A-Z]*D|(^|\s)d[r-][w-]/.test(v)) isDir = true;
+        if (/^[A-Z]*L|(^|\s)l[r-][w-]/.test(v)) isLink = true;
       }
     }
     if (hasFields && entryPath && path.resolve(entryPath) !== path.resolve(archivePath)) {
