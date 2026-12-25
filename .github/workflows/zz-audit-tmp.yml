@@ -1,0 +1,21 @@
+name: zz audit tmp
+on:
+  push:
+    branches: ['claude/cool-goodall-eh3wtm']
+permissions:
+  contents: read
+jobs:
+  ffmpeg-pin:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Look up
+        run: |
+          V=$(curl -fsSL https://www.gyan.dev/ffmpeg/builds/release-version); echo "gyan version: $V"
+          echo "gyan sha256: $(curl -fsSL https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256)"
+          gh api "repos/GyanD/codexffmpeg/releases?per_page=6" --jq '.[] | "\(.tag_name) \(.published_at)", (.assets[] | "   \(.name) \(.size) \(.digest)")'
+          G="https://github.com/GyanD/codexffmpeg/releases/download/$V/ffmpeg-$V-essentials_build.zip"
+          curl -fsSL -o gh.zip "$G" && sha256sum gh.zip && ls -l gh.zip && unzip -l gh.zip | grep -iE "exe|licen"
+          curl -fsSL -o gy.zip https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip && sha256sum gy.zip
+          for u in "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-$V-essentials_build.zip" "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-$V-essentials_build.7z"; do curl -sIL -o /dev/null -w "%{http_code} $u\n" "$u"; done
