@@ -27,7 +27,7 @@ import { ocrImageToDocument } from './ocrEngine.js';
 import { convertDocument } from './docEngine.js';
 import { convertMedia } from './mediaEngine.js';
 import { convertData } from './dataEngine.js';
-import { buildBatchZip, convertArchive } from './archiveEngine.js';
+import { buildBatchZip, convertArchive, tarNames } from './archiveEngine.js';
 
 const VALID_STEP_TYPES = new Set<PipelineStepType>([
   'image-transform',
@@ -518,7 +518,7 @@ export class PipelineEngine {
               const outPath = path.join(stepDir, `pack-${nanoid(6)}.tar.gz`);
               await tar.create(
                 { file: outPath, cwd: stageDir, gzip: { level: step.options?.compressionLevel ?? 6 } },
-                namedEntries.map((e) => path.basename(e.name))
+                tarNames(namedEntries.map((e) => path.basename(e.name)))
               );
               const st = await fs.stat(outPath);
               nextArtifacts.push({
