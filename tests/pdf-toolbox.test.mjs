@@ -265,7 +265,7 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     assert.ok(g1 > 160 && r1 < 80 && b1 < 80, `Page 2 should be green, got rgb(${r1},${g1},${b1})`);
     assert.ok(b2 > 180 && r2 < 80 && g2 < 120, `Page 3 should be blue, got rgb(${r2},${g2},${b2})`);
 
-    // 2. Original dimensions mode (3 raster images -> exact pixel dimensions preserved)
+    // 2. Original dimensions mode (pages as large as the pictures at 96 pixels per inch)
     const rOrig = await fetch(`${baseUrl}/api/pdf/images-to-pdf`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -281,9 +281,9 @@ describe('PDF Toolbox (Task 1.2-A): Merge, Images-to-PDF, Split & Compress', () 
     const { result: resOrig } = await rOrig.json();
     const origDims = await readPdfPageBounds(await fs.readFile(resOrig.savedPath));
     assert.deepEqual(origDims, [
-      { width: 320, height: 200 },
-      { width: 200, height: 360 },
-      { width: 240, height: 240 },
+      { width: 240, height: 150 },
+      { width: 150, height: 270 },
+      { width: 180, height: 180 },
     ]);
   });
 

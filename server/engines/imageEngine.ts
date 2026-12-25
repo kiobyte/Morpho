@@ -12,7 +12,7 @@ import type {
   WatermarkPosition,
 } from '../../shared/types.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
-import { addOriginalJpegPage, pictureSizeInPoints } from './pdfImagePage.js';
+import { addOriginalJpegPage, pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
 import { readTextFile } from './textDecoding.js';
 
 // Prevent libvips from holding OS file locks on Windows after reading/converting user images
@@ -728,7 +728,7 @@ export async function convertImage(
           const { isOpaque } = await sharp(frame).stats();
           const image =
             isPhoto && isOpaque
-              ? await pdfDoc.embedJpg(await sharp(frame).removeAlpha().jpeg({ quality: 92, mozjpeg: true }).toBuffer())
+              ? await embedJpeg(pdfDoc, await sharp(frame).removeAlpha().jpeg({ quality: 92, mozjpeg: true }).toBuffer())
               : await pdfDoc.embedPng(await sharp(frame).png().toBuffer());
           size = pictureSizeInPoints(image.width / oversampling, image.height / oversampling, sourceFormat === 'svg' ? undefined : origMeta.density);
           pdfDoc.addPage([size.width, size.height]).drawImage(image, { x: 0, y: 0, ...size });

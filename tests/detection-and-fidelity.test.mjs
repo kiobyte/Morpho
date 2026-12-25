@@ -1,0 +1,293 @@
+// Files are recognized for what they are, keep their names, and lose nothing on the way through.
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import zlib from 'node:zlib';
+import JSZip from 'jszip';
+import { PDFDocument } from 'pdf-lib';
+import sharp from 'sharp';
+import * as tar from 'tar';
+import * as XLSX from 'xlsx';
+
+import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { packSingleFileToArchive } from '../dist-server/server/engines/archiveEngine.js';
+import { runFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
+import { probeStreams } from '../dist-server/server/engines/mediaStreams.js';
+import { sniffFileFormat } from '../dist-server/server/registry/fileSniffer.js';
+import { formatOutputFilename } from '../dist-server/shared/namingTemplate.js';
+import { createConverter } from './helpers/convert.mjs';
+
+const posix = process.platform !== 'win32';
+
+describe('File detection', () => {
+  let c;
+  before(async () => (c = await createConverter('detect')));
+  after(() => c.dispose());
+
+  async function detect(name, content) {
+    const file = path.join(c.work, `sniff-${Math.random()}`);
+    await fs.writeFile(file, content);
+    return sniffFileFormat(file, name).then((r) => r.formatId, (err) => err.message);
+  }
+  const ole = (...streams) => {
+    const file = XLSX.CFB.utils.cfb_new();
+    for (const [name, body] of streams) XLSX.CFB.utils.cfb_add(file, name, Buffer.from(body));
+    return XLSX.CFB.write(file, { type: 'buffer' });
+  };
+
+  it('goes by the extension unless the content clearly is something else', async () => {
+    const cases = [
+      ['README.md', '<h1 align="center">Hi</h1>\n\n## Usage\ntext', 'md'],
+      ['a.ini', '[a]\nb=1\n', 'ini'],
+      ['a.toml', '[a]\nb=1\n', 'toml'],
+      ['log.txt', '2024-01-01 ERROR: foo\nNote: bar baz\nplain\n', 'txt'],
+      ['m.js', 'const a = {b: 1};\nfunction f(){ return {c: 2} }\n', 'txt'],
+      ['x.ts', 'export const a: string = "x";\n', 'txt'],
+      ['d.yaml', '{"a":1}', 'yaml'],
+      ['e.html', '<?xml version="1.0"?><!DOCTYPE html PUBLIC "x"><html><body/></html>', 'html'],
+      ['i.xml', '<?xml version="1.0"?><r><svg/></r>', 'xml'],
+      ['table.txt', 'a\tb\n1\t2\n3\t4\n', 'tsv'],
+      ['export.xls', 'a\tb\n1\t2\n', 'tsv'],
+      ['page.png', '<!doctype html><html></html>', 'html'],
+      ['script', '#!/bin/sh\necho hi\n', 'txt'],
+      ['settings', '# comment\nA=1\nB=2\n', 'env'],
+      ['settings', '; c\n[x]\npath=C:\\foo\n', 'ini'],
+      ['settings', 'a: 1\nb:\n  - x\nc: |\n  hello world\n', 'yaml'],
+      ['letter', 'Dear Bob:\nhow are you\n', 'txt'],
+      ['large', `{"a":"${'x'.repeat(40_000)}"}`, 'json'],
+    ];
+    for (const [name, content, expected] of cases) assert.equal(await detect(name, content), expected, `${name}: ${content.slice(0, 40)}`);
+  });
+
+  it('tells the old Office formats apart and says no to what it cannot convert', async () => {
+    assert.equal(await detect('a.ppt', ole(['PowerPoint Document', 'x'])), 'pptx');
+    assert.equal(await detect('a.doc', ole(['Data', Buffer.alloc(9_000_000, 1)], ['WordDocument', 'x'])), 'doc');
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[1]]), 'S');
+    for (const type of ['xls', 'xlsx', 'xlsb', 'ods']) {
+      assert.equal(await detect(`a.${type}`, XLSX.write(book, { type: 'buffer', bookType: type })), 'xlsx', type);
+    }
+    assert.match(await detect('a.docx', ole(['EncryptionInfo', 'x'], ['EncryptedPackage', 'y'])), /打开密码/);
+    assert.match(await detect('a.msi', ole(['Foo', 'x'])), /暂不支持 \.msi/);
+    assert.match(await detect('setup.exe', Buffer.from('MZ\0\0\x01\x02', 'latin1')), /暂不支持 \.exe/);
+    assert.match(await detect('broken.zip', Buffer.from([1, 0, 2, 3])), /不是有效的 \.zip/);
+    assert.match(await detect('empty.png', ''), /空的/);
+  });
+
+  it('adds the usable files of a selection and names the others', async () => {
+    const server = await startMorphoServer({ projectRoot: c.work, port: 0, serveDist: false, userDataDir: path.join(c.work, 'user') });
+    try {
+      const post = async (...files) => {
+        const form = new FormData();
+        for (const [name, content] of files) form.append('files', new Blob([content]), name);
+        const res = await fetch(`${server.url}/api/upload`, { method: 'POST', body: form });
+        return { status: res.status, body: await res.json() };
+      };
+      const exe = Buffer.from('MZ\0\0\x01\x02', 'latin1');
+      const mixed = await post(['a.txt', 'hello'], ['setup.exe', exe]);
+      assert.deepEqual(mixed.body.files.map((f) => f.originalName), ['a.txt']);
+      assert.deepEqual(mixed.body.skipped, [{ name: 'setup.exe', reason: '暂不支持 .exe 文件' }]);
+      const refused = await post(['setup.exe', exe]);
+      assert.equal(refused.status, 400);
+      assert.match(refused.body.error, /setup\.exe：暂不支持/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('keeps names as they are', () => {
+    const name = (originalName, template, rest) => formatOutputFilename(template, { originalName, targetExt: 'webp', ...rest });
+    const cases = { '__init__.png': '__init__.webp', 'a---b.png': 'a---b.webp', 'report v1.2': 'report v1.2.webp', 'report v1.2.pdf': 'report v1.2.webp', 'con.txt': 'con_.webp', 'x.7z': 'x.webp' };
+    for (const [from, to] of Object.entries(cases)) assert.equal(name(from), to);
+    assert.equal(name('__a__.png', '{width}x{height}_{name}'), '__a__.webp', 'only the separators of missing values go');
+    assert.equal(name('a.png', '{name}-{unknown}-{seq:2}', { seq: 3 }), 'a-03.webp');
+  });
+});
+
+describe('Pictures', () => {
+  let c;
+  before(async () => (c = await createConverter('pictures')));
+  after(() => c.dispose());
+  const pageSize = async (bytes) => {
+    const { width, height } = (await PDFDocument.load(bytes)).getPage(0).getSize();
+    return [Math.round(width), Math.round(height)];
+  };
+
+  it('gives an SVG the size it declares, sharp when enlarged', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect x="50" width="50" height="100"/></svg>';
+    const size = async (options) => {
+      const { data, info } = await sharp((await c.convert('a.svg', svg, 'png', options)).bytes).raw().toBuffer({ resolveWithObject: true });
+      let soft = 0;
+      for (let x = 0; x < info.width; x++) soft += data[(x + info.width * 20) * info.channels + 3] % 255 ? 1 : 0;
+      return [info.width, info.height, soft];
+    };
+    assert.deepEqual(await size({}), [100, 100, 0]);
+    const large = await size({ width: 800 });
+    assert.deepEqual(large.slice(0, 2), [800, 800]);
+    assert.ok(large[2] <= 4, `${large[2]} blurred pixels along a straight edge`);
+  });
+
+  it('keeps 16 bits per channel where the target can hold them', async () => {
+    const raw = new Uint16Array(32 * 32 * 3).map((_, i) => (i * 37) % 65_536);
+    const deep = await sharp(raw, { raw: { width: 32, height: 32, channels: 3 } }).toColourspace('rgb16').png().toBuffer();
+    for (const target of ['png', 'tiff']) {
+      const { bytes } = await c.convert('a.png', deep, target);
+      const out = await sharp(bytes).toColourspace('rgb16').raw({ depth: 'ushort' }).toBuffer();
+      assert.deepEqual(new Uint16Array(out.buffer, out.byteOffset, raw.length), raw, target);
+    }
+  });
+
+  it('makes PDF pages of the size a picture has on paper', async () => {
+    const jpeg = (width, height, density) => sharp({ create: { width, height, channels: 3, background: '#456' } }).withMetadata({ density }).jpeg().toBuffer();
+    assert.deepEqual(await pageSize((await c.convert('scan.jpg', await jpeg(2480, 3508, 300), 'pdf')).bytes), [595, 842]);
+    const phone = await pageSize((await c.convert('phone.jpg', await jpeg(4000, 3000, 72), 'pdf')).bytes);
+    assert.ok(Math.max(...phone) <= 850, `a photo without a real density fits A4, not ${phone}`);
+  });
+
+  it('mentions the place in a photo and removes it on request', async () => {
+    const photo = await sharp({ create: { width: 60, height: 40, channels: 3, background: '#456' } })
+      .withExif({ IFD0: { Make: 'x' }, IFD3: { GPSLatitude: '1/1 2/1 3/1', GPSLatitudeRef: 'N' } })
+      .jpeg()
+      .toBuffer();
+    for (const target of ['webp', 'pdf']) {
+      const kept = await c.convert('p.jpg', photo, target);
+      assert.ok(kept.warnings.some((w) => w.includes('GPS')), target);
+      const stripped = await c.convert('p.jpg', photo, target, { stripMetadata: true });
+      assert.deepEqual(stripped.warnings, []);
+      assert.equal(stripped.bytes.includes('Exif'), false, target);
+    }
+  });
+
+  it('really stops a long encoding when it is cancelled', async () => {
+    const file = path.join(c.work, 'large.jpg');
+    await sharp({ create: { width: 5000, height: 3600, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 40 } } }).jpeg().toFile(file);
+    const upload = await c.manager.registerUpload(file, 'large.jpg', 'jpg', '');
+    const run = c.manager.runConversion(upload.id, 'avif', {}, 'job-large').then(() => 'finished', (err) => err.name);
+    await new Promise((r) => setTimeout(r, 1500));
+    const cancelled = Date.now();
+    assert.equal(c.manager.cancelJob('job-large'), true);
+    assert.equal(await run, 'ConversionCancelledError');
+    assert.ok(Date.now() - cancelled < 2000);
+    assert.deepEqual(await fs.readdir(c.manager.outputsDir).then((l) => l.filter((f) => f.includes('large'))), []);
+    assert.deepEqual((await fs.readdir(c.manager.tempRoot)).filter((f) => f.startsWith('image-')), []);
+  });
+
+  it('gets the same result from the separate process', async () => {
+    const file = path.join(c.work, 'large.jpg');
+    const { bytes, result } = await c.convert('large.jpg', file, 'jpg', { targetSizeKB: 900, width: 2600 });
+    assert.equal((await sharp(bytes).metadata()).width <= 2600, true);
+    assert.ok(result.outputSize <= 900 * 1024);
+  });
+});
+
+describe('Sound and video', () => {
+  let c;
+  let tone;
+  before(async () => {
+    c = await createConverter('media');
+    tone = path.join(c.work, 'tone.wav');
+    await runFfmpeg(['-y', '-f', 'lavfi', '-i', 'sine=d=2', '-c:a', 'pcm_s24le', '-metadata', 'title=Tone', tone]);
+  });
+  after(() => c.dispose());
+  const audio = async (file) => (await probeStreams(file)).find((s) => s.type === 'audio');
+
+  it('keeps the depth of lossless sound', async () => {
+    for (const target of ['wav', 'aiff', 'flac']) {
+      const { outputPath } = await c.convert('tone.wav', tone, target);
+      assert.equal((await audio(outputPath)).bitDepth, 24, target);
+    }
+  });
+
+  it('takes cover, title and artist along', async () => {
+    const cover = path.join(c.work, 'cover.jpg');
+    await sharp({ create: { width: 60, height: 60, channels: 3, background: '#a33' } }).jpeg().toFile(cover);
+    const song = path.join(c.work, 'song.mp3');
+    await runFfmpeg(['-y', '-i', tone, '-i', cover, '-map', '0', '-map', '1', '-c:v', 'copy', '-disposition:v', 'attached_pic', '-c:a', 'libmp3lame', song]);
+    for (const target of ['flac', 'm4a', 'mp3', 'aiff']) {
+      const { outputPath, warnings } = await c.convert('song.mp3', song, target, { trimStart: 1 });
+      const streams = await probeStreams(outputPath);
+      assert.deepEqual([streams.filter((s) => s.isCover).length, warnings], [1, []], target);
+      assert.ok((await fs.readFile(outputPath)).includes('Tone'), `${target} keeps the title`);
+    }
+    const ogg = await c.convert('song.mp3', song, 'ogg');
+    assert.match(ogg.warnings.join(), /封面/);
+    const back = await c.convert('song.ogg', ogg.bytes, 'mp3');
+    assert.ok(back.bytes.includes('Tone'), 'Ogg keeps its tags with the track');
+  });
+
+  it('cuts frames and clips only where there is something, in the size asked for', async () => {
+    const video = path.join(c.work, 'clip.mp4');
+    await runFfmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:d=1:r=10', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', video]);
+    const late = await c.convert('clip.mp4', video, 'jpg', { frameTime: 60, width: 320 });
+    assert.match(late.warnings.join(), /最后一帧/);
+    assert.equal((await sharp(late.bytes).metadata()).width, 320);
+    const [low, high] = await Promise.all([10, 95].map((quality) => c.convert('clip.mp4', video, 'jpg', { quality })));
+    assert.ok(low.bytes.length * 2 < high.bytes.length);
+    const gif = await c.convert('clip.mp4', video, 'gif', { resolution: '720p', trimEnd: 0.3 });
+    assert.deepEqual([gif.result.metadata.width, gif.result.metadata.height], [1280, 720]);
+    for (const target of ['mp4', 'gif', 'webm']) {
+      await assert.rejects(c.convert('clip.mp4', video, target, { trimStart: 30, trimEnd: 40 }), /片长只有 1 秒/);
+    }
+    await assert.rejects(c.convert('clip.mp4', video, 'mp3'), /没有声音/);
+  });
+});
+
+describe('Archives', () => {
+  let c;
+  let dir;
+  const modified = new Date(2020, 4, 6, 7, 8, 10);
+  before(async () => {
+    c = await createConverter('archives');
+    dir = path.join(c.work, 'src');
+    await fs.mkdir(path.join(dir, 'sub'), { recursive: true });
+    await fs.writeFile(path.join(dir, 'run.sh'), '#!/bin/sh\n', { mode: 0o755 });
+    await fs.writeFile(path.join(dir, 'sub', 'note.txt'), 'x', { mode: 0o640 });
+    for (const file of ['run.sh', 'sub/note.txt']) await fs.utimes(path.join(dir, file), modified, modified);
+    await tar.create({ file: path.join(c.work, 'a.tar'), cwd: dir }, ['run.sh', 'sub']);
+  });
+  after(() => c.dispose());
+
+  /** name -> [time, permissions] */
+  async function inspectZip(bytes) {
+    const zip = await JSZip.loadAsync(bytes);
+    const local = (d) => new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds());
+    return Object.fromEntries(Object.values(zip.files).map((f) => [f.name, [local(f.date).getTime(), f.unixPermissions & 0o777]]));
+  }
+  async function inspectTar(file) {
+    const found = {};
+    await tar.list({ file, onReadEntry: (e) => (found[e.path] = [e.mtime.getTime(), e.mode & 0o777]) });
+    return found;
+  }
+
+  it('keep the time and the permissions of every file', async () => {
+    const expected = { 'run.sh': [modified.getTime(), posix ? 0o755 : 0o666], 'sub/note.txt': [modified.getTime(), posix ? 0o640 : 0o666] };
+    const zip = await c.convert('a.tar', path.join(c.work, 'a.tar'), 'zip');
+    const inZip = await inspectZip(zip.bytes);
+    for (const [name, value] of Object.entries(expected)) assert.deepEqual(inZip[name], value, `zip ${name}`);
+    const back = await c.convert('a.zip', zip.bytes, 'targz');
+    const inTar = await inspectTar(back.outputPath);
+    for (const [name, value] of Object.entries(expected)) assert.deepEqual(inTar[name], value, `tar.gz ${name}`);
+    if (posix) {
+      const seven = await c.convert('a.zip', zip.bytes, '7z');
+      const again = await c.convert('a.7z', seven.bytes, 'zip');
+      assert.deepEqual((await inspectZip(again.bytes))['run.sh'], expected['run.sh'], 'by way of 7z');
+    }
+  });
+
+  it('names what was inside a .gz file', async () => {
+    const zip = await c.convert('data.csv.gz', zlib.gzipSync('a,b\n1,2\n'), 'zip');
+    assert.deepEqual(Object.keys(await inspectZip(zip.bytes)), ['data.csv']);
+  });
+
+  it('pack a single file with its time', async () => {
+    const packed = await Promise.all(
+      ['zip', 'gz', 'tar', 'targz'].map((format) =>
+        packSingleFileToArchive(path.join(dir, 'run.sh'), 'run.sh', format, path.join(c.work, `single.${format}`), {}, c.work)
+      )
+    );
+    assert.deepEqual((await inspectZip(await fs.readFile(packed[0].outputPath)))['run.sh'][0], modified.getTime());
+    assert.equal(zlib.gunzipSync(await fs.readFile(packed[1].outputPath)).toString(), '#!/bin/sh\n');
+    for (const at of [2, 3]) assert.deepEqual((await inspectTar(packed[at].outputPath))['run.sh'][0], modified.getTime());
+  });
+});

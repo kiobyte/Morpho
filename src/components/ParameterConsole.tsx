@@ -1102,7 +1102,7 @@ export function ParameterConsole({
                     <SegChip
                       key={res}
                       label={res === 'original' ? (lang === 'zh' ? '原画' : 'Original') : res}
-                      active={(opts.resolution ?? 'original') === res}
+                      active={(opts.resolution ?? (['gif', 'webp', 'apng'].includes(target) ? '480p' : 'original')) === res}
                       onClick={() => onUpdateOptions({ resolution: res })}
                     />
                   ))}
@@ -1117,7 +1117,7 @@ export function ParameterConsole({
                     <SegChip
                       key={fps}
                       label={fps === 0 ? (lang === 'zh' ? '原帧率' : 'Auto') : `${fps}fps`}
-                      active={(opts.fps ?? 0) === fps}
+                      active={(opts.fps || (['gif', 'webp', 'apng'].includes(target) ? 15 : 0)) === fps}
                       onClick={() => onUpdateOptions({ fps })}
                     />
                   ))}

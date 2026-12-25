@@ -84,6 +84,17 @@ export async function readTextFile(filePath: string): Promise<string> {
   return decodeText(await fs.readFile(filePath));
 }
 
+/** For previews: never holds more than `maxBytes` of a file in memory. */
+export async function readTextStart(filePath: string, maxBytes: number): Promise<string> {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(maxBytes), 0, maxBytes, 0);
+    return decodeText(buffer.subarray(0, bytesRead));
+  } finally {
+    await handle.close();
+  }
+}
+
 /** Excel only recognises UTF-8 in CSV/TSV files that start with a byte order mark. */
 export function withBom(text: string): string {
   return text.startsWith('\uFEFF') ? text : `\uFEFF${text}`;

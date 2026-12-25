@@ -591,7 +591,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'xlsx',
     label: 'XLSX',
     ext: 'xlsx',
-    aliases: ['xls', 'ods'],
+    aliases: ['xls', 'ods', 'xlsm', 'xlsb', 'xltx'],
     category: 'data',
     mimeTypes: [
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -713,6 +713,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'docx',
     label: 'DOCX',
     ext: 'docx',
+    aliases: ['docm', 'dotx'],
     category: 'document',
     mimeTypes: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
     descriptionZh: 'Microsoft Word 现代文档，支持双向读写转换',
@@ -726,6 +727,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'pptx',
     label: 'PPTX',
     ext: 'pptx',
+    aliases: ['ppt', 'pps', 'ppsx', 'pptm', 'potx'],
     category: 'document',
     mimeTypes: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
     descriptionZh: 'PowerPoint 演示文稿，通过本机 LibreOffice 导出高保真 PDF 与长图',
@@ -1256,6 +1258,10 @@ export const SAMPLE_PRESETS: SamplePreset[] = [
 ];
 
 export function detectFormatFromFilename(filename: string, mimeType?: string): string {
+  return findFormatByFilename(filename, mimeType) ?? 'txt';
+}
+
+export function findFormatByFilename(filename: string, mimeType?: string): string | undefined {
   const lower = filename.toLowerCase().trim();
   if (lower.endsWith('.tar.gz') || lower.endsWith('.tgz')) return 'targz';
   if (lower.endsWith('.b64.txt')) return 'base64';
@@ -1284,7 +1290,35 @@ export function detectFormatFromFilename(filename: string, mimeType?: string): s
     }
   }
 
-  return 'txt';
+  return undefined;
+}
+
+/** For the first part of a text that is too long to be parsed. */
+export function startsLikeJson(text: string): boolean {
+  return /^\s*(\{\s*"(?:[^"\\]|\\.)*"\s*:|\[\s*(?:[[{"\d-]|true\b|false\b|null\b))/.test(text);
+}
+
+const TOML_VALUE = /^("|'|\[|\{|true\b|false\b|[+-]?(\d|inf\b|nan\b))/;
+
+/** Every line has to fit; one "Note: something" does not make a text YAML. */
+function looksLikeYaml(lines: string[]): boolean {
+  const content = lines.filter((l) => !/^\s*#/.test(l) && !/^(---|\.\.\.)\s*$/.test(l));
+  let inBlock = false; // after "key: |" indented lines may hold anything
+  let keys = 0;
+  for (const line of content) {
+    if (inBlock && /^\s/.test(line)) continue;
+    inBlock = false;
+    if (!/^\s*(- |-$|(- )*("[^"]*"|'[^']*'|[\w.$/@-]+)\s*:(\s|$))/.test(line)) return false;
+    if (/^("[^"]*"|'[^']*'|[\w.$/@-]+)\s*:(\s|$)/.test(line)) keys++;
+    inBlock = /:\s*[|>][+-]?\s*$/.test(line);
+  }
+  return keys > 0 && content.length >= 2;
+}
+
+function looksLikeCss(text: string): boolean {
+  const code = text.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  if (/^[[{]/.test(code) || /=>|=\s*\{|\b(const|let|var|function|return|import .* from|def|class)\s/.test(code)) return false;
+  return /(^|[{}\s])[^{}=;()]+(\([^{};]*\)[^{}=;]*)?\{\s*(--)?[a-zA-Z-]+\s*:[^{};]+[;}]/.test(code);
 }
 
 export function detectFormatFromTextContent(content: string): string {
@@ -1294,7 +1328,10 @@ export function detectFormatFromTextContent(content: string): string {
   if (trimmed.startsWith('WEBVTT')) return 'vtt';
   if (/^\[Script Info\]/im.test(trimmed) && /^Dialogue:/im.test(trimmed)) return 'ass';
   if (/^\d+\r?\n\d{2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{2}:\d{2}:\d{2},\d{3}/.test(trimmed)) return 'srt';
-  if (/^<svg[\s>]/i.test(trimmed) || (trimmed.startsWith('<?xml') && trimmed.includes('<svg'))) return 'svg';
+  const root = trimmed.replace(/^(?:<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!doctype[^[>]*(?:\[[\s\S]*?\])?\s*>|\s+)+/i, '');
+  if (/^<(?:svg:)?svg[\s>]/i.test(root)) return 'svg';
+  if (trimmed.startsWith('<?xml') && /^<html[\s>]/i.test(root)) return 'html';
+  if (trimmed.startsWith('#!')) return 'txt'; // a script
   if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed) || /^<(div|section|article|h1|p|table)[\s>]/i.test(trimmed)) return 'html';
   if (trimmed.startsWith('<?xml') || /^<[a-zA-Z_][\w.-]*(\s[^>]*)?>[\s\S]*<\/[a-zA-Z_][\w.-]*>$/.test(trimmed)) return 'xml';
 
@@ -1318,35 +1355,33 @@ export function detectFormatFromTextContent(content: string): string {
     }
   }
 
+  // Formats with a strict line structure come first: their comments look like Markdown headings
+  const settings = lines.map((l) => l.trim()).filter((l) => !/^[#;]/.test(l));
+  if (settings.length > 0 && settings.every((l) => /^(export\s+)?[A-Z_][A-Z0-9_]*=/.test(l))) return 'env';
+
+  const isSection = (l: string) => /^\[{1,2}[^\][]+\]{1,2}$/.test(l);
+  if (settings.some(isSection) && settings.some((l) => /^[^=\s][^=]*=/.test(l) && !isSection(l))) {
+    const values = settings.map((l) => l.match(/^[\w."' -]+=\s*(.*)$/)?.[1]).filter((v) => v !== undefined);
+    if (values.length > 0 && values.every((v) => TOML_VALUE.test(v))) return 'toml';
+    if (settings.every((l) => isSection(l) || /^[^=]+=/.test(l))) return 'ini';
+  }
+
+  if (looksLikeYaml(lines)) return 'yaml';
+
   // Check Markdown headings/tables/lists
   if (/^#{1,6}\s+.+/m.test(trimmed) || /```[\s\S]+```/.test(trimmed)) return 'md';
 
-  // Check ENV (KEY=VALUE lines)
-  if (lines.length >= 1 && lines.every((l) => l.startsWith('#') || /^[A-Z_][A-Z0-9_]*=/.test(l.trim()))) {
-    return 'env';
-  }
-
-  // Check TOML / INI
-  if (/^\[[a-zA-Z0-9_.-]+\]\s*$/m.test(trimmed) && /^[a-zA-Z0-9_.-]+\s*=\s*.+/m.test(trimmed)) {
-    if (/=\s*["'\[{]/.test(trimmed) || /=\s*(true|false|\d+)/.test(trimmed)) return 'toml';
-    return 'ini';
-  }
-
   // Check CSV
   if (lines.length >= 2) {
-    const commaCounts = lines.slice(0, 5).map((l) => (l.match(/,/g) || []).length);
+    const sample = lines.slice(0, 20);
+    if (content.length >= 16_000) sample.splice(Math.max(2, lines.length - 1)); // the last line may be cut off
+    const commaCounts = sample.map((l) => (l.replace(/"[^"]*"/g, '').match(/,/g) || []).length);
     if (commaCounts[0] >= 1 && commaCounts.every((c) => c === commaCounts[0])) return 'csv';
-    const tabCounts = lines.slice(0, 5).map((l) => (l.match(/\t/g) || []).length);
+    const tabCounts = sample.map((l) => (l.match(/\t/g) || []).length);
     if (tabCounts[0] >= 1 && tabCounts.every((c) => c === tabCounts[0])) return 'tsv';
   }
 
-  // Check YAML
-  if (lines.length >= 2 && lines.some((l) => /^[a-zA-Z_][\w-]*:\s+\S/.test(l)) && !trimmed.includes(';')) {
-    return 'yaml';
-  }
-
-  // Check CSS
-  if (/[.#a-zA-Z][^{]*\{[^}]*:[^}]*\}/.test(trimmed)) return 'css';
+  if (looksLikeCss(trimmed)) return 'css';
 
   // Check Base64 (must not contain inline spaces like normal prose; only optional line breaks)
   if (/^[A-Za-z0-9+/=\r\n]{24,}$/.test(trimmed)) {

@@ -1,19 +1,26 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import JSZip from 'jszip';
 import type { FormatDetectionInfo } from '../../shared/types.js';
 import {
   FORMAT_BY_ID,
-  detectFormatFromFilename,
   detectFormatFromTextContent,
+  findFormatByFilename,
+  getCategoryForFormat,
+  startsLikeJson,
 } from './formats.js';
+import { readOleEntryNames, readZipDirectory } from './containerDirectory.js';
 import { probeMediaMetadata } from '../engines/mediaEngine.js';
 import { decodeText } from '../engines/textDecoding.js';
 
 export interface SniffResult {
   formatId: string;
   detection: FormatDetectionInfo;
+}
+
+/** The file is something Morpho cannot convert; the message says so in words for the user. */
+export class UnsupportedFileError extends Error {
+  readonly statusCode = 415;
 }
 
 function getRawExtension(filename: string): string {
@@ -54,6 +61,48 @@ function finalize(
   };
 }
 
+const TEXT_CATEGORIES = new Set(['document', 'data', 'code']);
+const BINARY_DOCUMENTS = new Set(['pdf', 'docx', 'doc', 'odt', 'pptx', 'xlsx', 'rtf']);
+
+function isTextFormat(formatId: string): boolean {
+  return formatId === 'svg' || (TEXT_CATEGORIES.has(getCategoryForFormat(formatId)) && !BINARY_DOCUMENTS.has(formatId));
+}
+
+/** Formats that every regular file of the kind starts with a signature of; without it the file is damaged or something else. */
+function alwaysHasSignature(formatId: string): boolean {
+  return BINARY_DOCUMENTS.has(formatId) || (getCategoryForFormat(formatId) === 'archive' && formatId !== 'tar');
+}
+
+function unsupported(filename: string): UnsupportedFileError {
+  const ext = getRawExtension(filename);
+  if (!ext) return new UnsupportedFileError('无法识别这个文件的类型');
+  return new UnsupportedFileError(
+    findFormatByFilename(filename) ? `内容不是有效的 .${ext} 文件，可能已损坏或改过扩展名` : `暂不支持 .${ext} 文件`
+  );
+}
+
+/** Formats that announce themselves, so that a different extension must be wrong. */
+const SELF_EVIDENT = new Set(['svg', 'html', 'xml', 'json', 'ndjson', 'srt', 'vtt', 'ass']);
+/** Pairs where the content also is what the extension says: JSON is YAML, XHTML is XML, Markdown may hold HTML. */
+const ALSO_IS: Record<string, string[]> = {
+  html: ['xml'],
+  yaml: ['json'],
+  ndjson: ['json'],
+  md: ['html', 'xml', 'json', 'ndjson', 'svg'],
+};
+
+/** Whether to go by what the text looks like instead of what the file is called. */
+function contentDecides(contentFormat: string, namedFormat: string | undefined, rawExt: string, text: string): boolean {
+  if (contentFormat === 'txt') return false;
+  if (!rawExt || (namedFormat && !isTextFormat(namedFormat))) return true;
+  if (SELF_EVIDENT.has(contentFormat)) {
+    if (contentFormat === 'html' && namedFormat !== undefined && !/^\s*<(!doctype\s+html|html[\s>])/i.test(text)) return false;
+    return !(namedFormat && ALSO_IS[namedFormat]?.includes(contentFormat));
+  }
+  // Tables are often exported as .txt; with every other format the extension or the lack of one is the better guide
+  return namedFormat === 'txt' && (contentFormat === 'tsv' || (contentFormat === 'csv' && !/,\s/.test(text)));
+}
+
 function isLikelyTextBuffer(buf: Buffer): boolean {
   const len = Math.min(buf.length, 4096);
   if (len === 0) return true;
@@ -89,26 +138,24 @@ function isTarHeader(buf: Buffer): boolean {
  * Proactive 3-Stage File Format Identifier:
  *   1. Binary Magic Bytes + Container Internal Inspection (ZIP->DOCX/XLSX, ISO BMFF, EBML, OGG, GZIP->TAR.GZ, APNG)
  *   2. UTF-8 Text Structural AST Analysis (JSON/YAML/TOML/XML/CSV/TSV/MD/HTML/SVG/SRT/VTT/ASS/CSS/INI/ENV)
- *   3. FFprobe Media Fallback + Filename Extension Fallback
+ *   3. Filename extension, for binary formats without a signature
+ *
+ * Throws UnsupportedFileError for files that are none of the known formats.
  */
 export async function sniffFileFormat(
   filePath: string,
   originalName: string,
   mimeType?: string
 ): Promise<SniffResult> {
-  let head = Buffer.alloc(0);
+  const handle = await fs.open(filePath, 'r');
+  let head: Buffer;
+  let fileSize: number;
   try {
-    const fh = await fs.open(filePath, 'r');
-    try {
-      const sample = Buffer.alloc(16384);
-      const { bytesRead } = await fh.read(sample, 0, sample.length, 0);
-      head = sample.subarray(0, bytesRead);
-    } finally {
-      await fh.close();
-    }
-  } catch {
-    const extFmt = detectFormatFromFilename(originalName, mimeType);
-    return finalize(extFmt, 'extension', '按文件名扩展识别', 'Matched by file extension', originalName);
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(16384), 0, 16384, 0);
+    head = buffer.subarray(0, bytesRead);
+    fileSize = (await handle.stat()).size;
+  } finally {
+    await handle.close();
   }
 
   // ==================== STAGE 1: BINARY MAGIC BYTES ====================
@@ -374,20 +421,15 @@ export async function sniffFileFormat(
 
   // GZIP: 1F 8B -> Distinguish TAR.GZ vs standalone GZ
   if (head.length >= 3 && head[0] === 0x1f && head[1] === 0x8b) {
+    let isTar = /\.(tar\.gz|tgz)$/i.test(originalName);
     try {
-      const fullCompressed = await fs.readFile(filePath);
-      const decompressed = zlib.gunzipSync(fullCompressed.subarray(0, Math.min(fullCompressed.length, 256 * 1024)), {
-        finishFlush: zlib.constants.Z_SYNC_FLUSH,
-      });
-      if (isTarHeader(decompressed)) {
-        return finalize('targz', 'container', 'TAR.GZ 归档容器 (GZIP + ustar)', 'TAR.GZ container', originalName);
-      }
+      isTar = isTarHeader(zlib.gunzipSync(head, { finishFlush: zlib.constants.Z_SYNC_FLUSH }));
     } catch {
-      if (originalName.toLowerCase().endsWith('.tar.gz') || originalName.toLowerCase().endsWith('.tgz')) {
-        return finalize('targz', 'signature', 'TAR.GZ 压缩包签名 (1F 8B)', 'TAR.GZ signature', originalName);
-      }
+      // damaged: go by the name
     }
-    return finalize('gz', 'signature', 'GZIP 压缩流签名 (1F 8B)', 'GZIP binary signature', originalName);
+    return isTar
+      ? finalize('targz', 'container', 'TAR.GZ 归档容器 (GZIP + ustar)', 'TAR.GZ container', originalName)
+      : finalize('gz', 'signature', 'GZIP 压缩流签名 (1F 8B)', 'GZIP binary signature', originalName);
   }
 
   // TAR: ustar at offset 257
@@ -407,11 +449,20 @@ export async function sniffFileFormat(
     head[6] === 0x1a &&
     head[7] === 0xe1
   ) {
-    const rawExt = getRawExtension(originalName);
-    if (rawExt === 'xls') {
+    const names = await readOleEntryNames(filePath).catch(() => new Set<string>());
+    if (names.has('EncryptedPackage')) {
+      throw new UnsupportedFileError('这个 Office 文件设置了打开密码，请先用 Office 或 WPS 去掉密码再转换');
+    }
+    if (names.has('WordDocument')) {
+      return finalize('doc', 'signature', 'Word 97-2003 文档容器 (OLE2 DOC)', 'Legacy Word OLE2 container', originalName);
+    }
+    if (names.has('Workbook') || names.has('Book')) {
       return finalize('xlsx', 'signature', 'Excel 97-2003 表格容器 (OLE2)', 'Legacy Excel OLE2 container', originalName);
     }
-    return finalize('doc', 'signature', 'Word 97-2003 文档容器 (OLE2 DOC)', 'Legacy Word OLE2 container', originalName);
+    if (names.has('PowerPoint Document')) {
+      return finalize('pptx', 'signature', 'PowerPoint 97-2003 演示容器 (OLE2)', 'Legacy PowerPoint OLE2 container', originalName);
+    }
+    throw unsupported(originalName);
   }
 
   // ZIP / OOXML / ODF Container: PK\x03\x04 -> Inspect inner entries for DOCX / XLSX / PPTX / ODT vs ZIP!
@@ -422,101 +473,72 @@ export async function sniffFileFormat(
     (head[2] === 0x03 || head[2] === 0x05) &&
     (head[3] === 0x04 || head[3] === 0x06)
   ) {
-    try {
-      const st = await fs.stat(filePath);
-      // Only parse central directory in memory for files <= 120MB
-      if (st.size <= 120 * 1024 * 1024) {
-        const zipBuf = await fs.readFile(filePath);
-        const zip = await JSZip.loadAsync(zipBuf);
-        const names = Object.keys(zip.files);
-        if (names.some((n) => n === 'word/document.xml')) {
-          return finalize('docx', 'container', 'Word DOCX 文档容器 (word/document.xml)', 'OOXML Word container', originalName);
-        }
-        if (names.some((n) => n === 'xl/workbook.xml')) {
-          return finalize('xlsx', 'container', 'Excel XLSX 表格容器 (xl/workbook.xml)', 'OOXML Excel container', originalName);
-        }
-        if (names.some((n) => n === 'ppt/presentation.xml')) {
-          return finalize('pptx', 'container', 'PowerPoint PPTX 演示容器 (ppt/presentation.xml)', 'OOXML PowerPoint container', originalName);
-        }
-        if (names.includes('mimetype') && names.includes('content.xml')) {
-          const mimeEntry = await zip.files['mimetype'].async('string').catch(() => '');
-          if (mimeEntry.includes('opendocument.text')) {
-            return finalize('odt', 'container', 'OpenDocument ODT 文档容器', 'ODF OpenDocument Text container', originalName);
-          }
-          if (mimeEntry.includes('opendocument.spreadsheet')) {
-            return finalize('xlsx', 'container', 'OpenDocument ODS 表格容器', 'ODF OpenDocument Spreadsheet', originalName);
-          }
-        }
-      }
-    } catch {
-      // Fall through to generic ZIP
+    // OpenDocument files start with their type, uncompressed
+    const start = head.subarray(30, 120).toString('latin1');
+    if (start.startsWith('mimetypeapplication/vnd.oasis.opendocument.text')) {
+      return finalize('odt', 'container', 'OpenDocument ODT 文档容器', 'ODF OpenDocument Text container', originalName);
+    }
+    if (start.startsWith('mimetypeapplication/vnd.oasis.opendocument.spreadsheet')) {
+      return finalize('xlsx', 'container', 'OpenDocument ODS 表格容器', 'ODF OpenDocument Spreadsheet', originalName);
+    }
+    const names = new Set(await readZipDirectory(filePath).then((list) => list.map((entry) => entry.name), () => []));
+    if (names.has('content.xml') && names.has('mimetype') && /\.od[ts]$/i.test(originalName)) {
+      return /t$/i.test(originalName)
+        ? finalize('odt', 'container', 'OpenDocument ODT 文档容器', 'ODF OpenDocument Text container', originalName)
+        : finalize('xlsx', 'container', 'OpenDocument ODS 表格容器', 'ODF OpenDocument Spreadsheet', originalName);
+    }
+    if (names.has('word/document.xml')) {
+      return finalize('docx', 'container', 'Word DOCX 文档容器 (word/document.xml)', 'OOXML Word container', originalName);
+    }
+    if (names.has('xl/workbook.xml') || names.has('xl/workbook.bin')) {
+      return finalize('xlsx', 'container', 'Excel XLSX 表格容器 (xl/workbook)', 'OOXML Excel container', originalName);
+    }
+    if (names.has('ppt/presentation.xml')) {
+      return finalize('pptx', 'container', 'PowerPoint PPTX 演示容器 (ppt/presentation.xml)', 'OOXML PowerPoint container', originalName);
     }
     return finalize('zip', 'signature', 'ZIP 压缩包文件头 (PK 03 04)', 'ZIP binary header', originalName);
   }
 
-  // ==================== STAGE 2: UTF-8 TEXT & STRUCTURAL AST ====================
-  const hasUtf16Bom = head.length >= 2 && ((head[0] === 0xff && head[1] === 0xfe) || (head[0] === 0xfe && head[1] === 0xff));
-  if (hasUtf16Bom ? isLikelyTextBuffer(Buffer.from(decodeText(head), 'utf-8')) : isLikelyTextBuffer(head)) {
-    const textSample = decodeText(head);
-    if (/^\{\\rtf\d*/i.test(textSample.trimStart())) {
+  // ==================== STAGE 2: TEXT ====================
+  const namedFormat = findFormatByFilename(originalName, mimeType);
+  const text = decodeText(head);
+  if (fileSize === 0 && namedFormat && !isTextFormat(namedFormat)) throw new UnsupportedFileError('文件是空的（0 字节），无法转换');
+  if (isLikelyTextBuffer(Buffer.from(text, 'utf-8'))) {
+    if (/^\s*\{\\rtf\d/i.test(text)) {
       return finalize('rtf', 'signature', 'RTF 富文本文档头 ({\\rtf)', 'RTF document header', originalName);
     }
-    const extGuess = detectFormatFromFilename(originalName, mimeType);
-    const contentGuess = detectFormatFromTextContent(textSample);
+    const rawExt = getRawExtension(originalName);
+    let contentFormat = detectFormatFromTextContent(text);
+    if (fileSize > head.length && contentFormat === 'txt' && startsLikeJson(text)) contentFormat = 'json';
 
-    // Trust high-confidence structural signatures even if extension is missing or .txt
-    const strongContentFormats = new Set([
-      'svg',
-      'html',
-      'xml',
-      'json',
-      'ndjson',
-      'srt',
-      'vtt',
-      'ass',
-      'toml',
-    ]);
-
-    if (strongContentFormats.has(contentGuess)) {
+    if (contentDecides(contentFormat, namedFormat, rawExt, text)) {
       return finalize(
-        contentGuess,
+        contentFormat,
         'content',
-        `内容语法树自动识别 (${contentGuess.toUpperCase()})`,
-        `Detected via ${contentGuess.toUpperCase()} syntax`,
+        `文本内容结构识别 (${contentFormat.toUpperCase()})`,
+        `Inferred from text structure (${contentFormat.toUpperCase()})`,
         originalName
       );
     }
-
-    // If filename has a known input-capable text extension (e.g. .yaml, .csv, .md, .css, .ini, .env, .tsv), respect it
-    const rawExt = getRawExtension(originalName);
-    if (rawExt && FORMAT_BY_ID[extGuess]?.canInput && extGuess !== 'txt') {
+    if (namedFormat && namedFormat !== 'txt' && isTextFormat(namedFormat)) {
       return finalize(
-        extGuess,
+        namedFormat,
         'extension',
         `文本结构与扩展名确认 (.${rawExt})`,
         `Verified text format (.${rawExt})`,
         originalName
       );
     }
-
-    // Markdown is a way to read text, not a fact about it: a .txt with "#" or "*" at the start of lines stays as written
-    if (contentGuess !== 'txt' && !(contentGuess === 'md' && ['txt', 'text', 'log'].includes(rawExt))) {
-      return finalize(
-        contentGuess,
-        'content',
-        `文本内容结构识别 (${contentGuess.toUpperCase()})`,
-        `Inferred from text structure (${contentGuess.toUpperCase()})`,
-        originalName
-      );
-    }
-
     return finalize('txt', 'content', 'UTF-8 纯文本内容识别', 'UTF-8 plain text', originalName);
   }
 
-  // ==================== STAGE 3: EXTENSION / FFPROBE FALLBACK ====================
-  const extFmt = detectFormatFromFilename(originalName, mimeType);
-  if (extFmt === 'tga') {
-    return finalize('tga', 'extension', 'TGA 图像扩展名识别', 'TGA image extension', originalName);
-  }
-  return finalize(extFmt, 'extension', `按文件扩展名识别 (${extFmt.toUpperCase()})`, `Matched extension (${extFmt.toUpperCase()})`, originalName);
+  // ==================== STAGE 3: EXTENSION, FOR BINARY FORMATS WITHOUT A SIGNATURE (TGA, MPEG-PS, ...) ====================
+  if (!namedFormat || isTextFormat(namedFormat) || alwaysHasSignature(namedFormat)) throw unsupported(originalName);
+  return finalize(
+    namedFormat,
+    'extension',
+    `按文件扩展名识别 (${namedFormat.toUpperCase()})`,
+    `Matched extension (${namedFormat.toUpperCase()})`,
+    originalName
+  );
 }

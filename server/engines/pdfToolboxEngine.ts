@@ -15,7 +15,7 @@ import type {
 } from '../../shared/types.js';
 import { zipDate } from './archiveEngine.js';
 import { parsePdfPageRange } from '../../shared/pdfRange.js';
-import { pictureSizeInPoints } from './pdfImagePage.js';
+import { pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import { compressImagesInPlace } from './pdfImageCompressor.js';
 import { PdfPageCollector, dropUnreachableObjects } from './pdfPageCopy.js';
@@ -241,7 +241,7 @@ export async function imagesToPdf(
             .toBuffer({ resolveWithObject: true });
           imgW = info.width || 800;
           imgH = info.height || 600;
-          embedded = await pdfDoc.embedJpg(data);
+          embedded = await embedJpeg(pdfDoc, data);
         }
 
         if (pageSize === 'original') {
@@ -495,7 +495,7 @@ async function rasterizePages(
         .toColourspace(grayscale ? 'b-w' : 'srgb')
         .jpeg({ quality, mozjpeg: true })
         .toBuffer();
-      out.addPage([pageW, pageH]).drawImage(await out.embedJpg(jpg), { x: 0, y: 0, width: pageW, height: pageH });
+      out.addPage([pageW, pageH]).drawImage(await embedJpeg(out, jpg), { x: 0, y: 0, width: pageW, height: pageH });
       onProgress?.(45 + Math.round(((i + 1) / doc.pageCount) * 45), `正在重绘第 ${i + 1}/${doc.pageCount} 页 (${dpi} DPI)`);
     }
   });

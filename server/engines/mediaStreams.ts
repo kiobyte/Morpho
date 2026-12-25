@@ -8,6 +8,18 @@ export interface MediaStream {
   isCover: boolean;
   isDefault: boolean;
   label: string;
+  /** Of uncompressed and lossless audio; undefined for lossy codecs, which have no such thing. */
+  bitDepth?: 16 | 24 | 32;
+  isFloat?: boolean;
+}
+
+function audioDepth(stream: Record<string, unknown>): Pick<MediaStream, 'bitDepth' | 'isFloat'> {
+  const codec = String(stream.codec_name ?? '');
+  if (/^pcm_f/.test(codec)) return { bitDepth: 32, isFloat: true };
+  const lossless = /^(pcm_|flac$|alac$|ape$|wavpack$|tta$|truehd$|mlp$)/.test(codec);
+  if (!lossless) return {};
+  const bits = Number(stream.bits_per_raw_sample) || Number(codec.match(/^pcm_[su](\d+)/)?.[1]) || 16;
+  return { bitDepth: bits > 24 ? 32 : bits > 16 ? 24 : 16 };
 }
 
 export async function probeStreams(filePath: string): Promise<MediaStream[]> {
@@ -34,6 +46,7 @@ export async function probeStreams(filePath: string): Promise<MediaStream[]> {
         isCover: Boolean(s.disposition?.attached_pic),
         isDefault: Boolean(s.disposition?.default),
         label: name ? `${name} (${codecLabel})` : codecLabel,
+        ...(s.codec_type === 'audio' ? audioDepth(s) : {}),
       };
     });
   } catch {

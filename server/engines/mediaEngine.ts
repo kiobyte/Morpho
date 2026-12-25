@@ -315,6 +315,14 @@ function resolutionHeight(res?: ConversionOptions['resolution']): number | null 
   }
 }
 
+/** Animated pictures grow quickly, so without a choice they are kept small. */
+function animationHeight(res?: ConversionOptions['resolution']): number {
+  return resolutionHeight(res) ?? (res === 'original' ? 16_384 : 480);
+}
+
+/** Formats that can hold a cover picture, in the form FFmpeg writes it. */
+const COVER_FORMATS = new Set(['mp3', 'm4a', 'flac', 'aiff']);
+
 function selectHardwareEncoder(
   requestedAccel: ConversionOptions['hardwareAccel'],
   desiredCodec: 'h264' | 'h265' | 'av1',
@@ -408,51 +416,56 @@ export async function convertMedia(
   ) {
     throw new Error('裁剪起始时间必须小于结束时间');
   }
+  if (duration && options.trimStart && options.trimStart >= duration) {
+    throw new Error(`裁剪从第 ${options.trimStart} 秒开始，但片长只有 ${duration} 秒`);
+  }
   if (typeof options.trimStart === 'number' && options.trimStart > 0) {
     inputTrimArgs.push('-ss', String(options.trimStart));
   }
   if (typeof options.trimEnd === 'number' && options.trimEnd > 0) {
     inputTrimArgs.push('-to', String(options.trimEnd));
   }
+  /** What the progress is measured against. */
+  const outputDuration = duration && Math.min(options.trimEnd || duration, duration) - (options.trimStart || 0);
 
   // Case 1: Video / APNG -> Keyframe Image (PNG / JPG / BMP / TIFF / AVIF / ICO)
   if (['png', 'jpg', 'bmp', 'tiff', 'avif', 'ico'].includes(targetFormat)) {
+    const warnings: string[] = [];
     const ts = sourceFormat === 'apng' ? 0 : options.frameTime ?? Math.min(1, (duration ?? 2) * 0.25);
-    if (['avif', 'ico'].includes(targetFormat)) {
-      const tmpPng = path.join(tempDir, `frame-${Date.now()}-${nanoid(6)}.png`);
-      await runFfmpeg(['-y', '-ss', String(ts), '-i', inputPath, '-frames:v', '1', tmpPng], 1, onProgress, signal);
-      try {
-        const { convertImage } = await import('./imageEngine.js');
-        const imgRes = await convertImage(tmpPng, 'png', targetFormat, outputPath, options, tempDir, onProgress);
-        return {
-          outputPath: imgRes.outputPath,
-          engineUsed: `FFmpeg + ${imgRes.engineUsed}`,
-          metadata: imgRes.metadata,
-          commandSummary: `ffmpeg frame@${ts}s -> ${targetFormat}`,
-        };
-      } finally {
-        await fs.unlink(tmpPng).catch(() => {});
+    const frame = path.join(tempDir, `frame-${Date.now()}-${nanoid(6)}.png`);
+    // 8 bits per channel are what every viewer shows; only APNG has transparency to keep
+    const picture = ['-map', '0:v:0', '-pix_fmt', sourceFormat === 'apng' ? 'rgba' : 'rgb24'];
+    try {
+      await runFfmpeg(['-y', '-ss', String(ts), '-i', inputPath, ...picture, '-frames:v', '1', frame], 1, onProgress, signal);
+      if (!(await fs.stat(frame).catch(() => null))) {
+        // Nothing is shown at that time any more: the end of the video, or only sound goes on
+        await runFfmpeg(['-y', '-sseof', '-3', '-i', inputPath, ...picture, '-update', '1', frame], undefined, undefined, signal);
+        if (!(await fs.stat(frame).catch(() => null))) throw new Error('视频里没有可以截取的画面');
+        warnings.push(`第 ${ts} 秒没有画面${duration ? `（片长 ${duration} 秒）` : ''}，已改为截取最后一帧`);
       }
+      const { convertImage } = await import('./imageEngine.js');
+      const height = resolutionHeight(options.resolution);
+      const sized = height && !options.width && !options.height ? { ...options, height } : options;
+      const res = await convertImage(frame, 'png', targetFormat, outputPath, sized, tempDir, onProgress, signal);
+      onProgress?.(100, '关键帧提取完成');
+      return {
+        outputPath: res.outputPath,
+        engineUsed: `FFmpeg + ${res.engineUsed}`,
+        metadata: res.metadata,
+        warnings: [...warnings, ...(res.warnings ?? [])],
+        commandSummary: `ffmpeg frame@${ts}s -> ${targetFormat}`,
+      };
+    } finally {
+      await fs.unlink(frame).catch(() => {});
     }
-    const args = ['-y', '-ss', String(ts), '-i', inputPath, '-frames:v', '1', '-q:v', '2', outputPath];
-    await runFfmpeg(args, 1, onProgress, signal);
-    onProgress?.(100, '关键帧提取完成');
-    const outMeta = await probeMediaMetadata(outputPath);
-    return {
-      outputPath,
-      engineUsed: 'FFmpeg Frame Extractor',
-      metadata: outMeta,
-      commandSummary: `ffmpeg -ss ${ts}s -frames:v 1 -> ${targetFormat}`,
-    };
   }
 
   // Case 2: Video -> High-quality 2-pass Palette GIF
   if (targetFormat === 'gif') {
     const fps = options.fps && options.fps > 0 ? options.fps : 15;
-    const targetH = resolutionHeight(options.resolution) ?? 480;
-    const widthScale = targetH >= 720 ? 800 : targetH >= 480 ? 640 : 480;
+    const targetH = animationHeight(options.resolution);
     const palettePath = path.join(tempDir, `palette-${Date.now()}-${nanoid(6)}.png`);
-    const vf = `fps=${fps},scale='min(${widthScale},iw)':-1:flags=lanczos`;
+    const vf = `fps=${fps},scale=-1:'min(${targetH},ih)':flags=lanczos`;
 
     try {
       onProgress?.(25, '第 1 阶段: 生成最佳色彩调色板 (palettegen)');
@@ -470,7 +483,7 @@ export async function convertMedia(
           `${vf} [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=3`,
           outputPath,
         ],
-        duration,
+        outputDuration,
         onProgress,
         signal
       );
@@ -484,14 +497,14 @@ export async function convertMedia(
       outputPath,
       engineUsed: 'FFmpeg (2-Pass PaletteGen)',
       metadata: outMeta,
-      commandSummary: `ffmpeg palettegen/paletteuse fps=${fps} maxW=${widthScale}`,
+      commandSummary: `ffmpeg palettegen/paletteuse fps=${fps} maxH=${targetH}`,
     };
   }
 
   // Case 3: Video -> Animated WebP or APNG
   if (targetFormat === 'webp' || targetFormat === 'apng') {
     const fps = options.fps && options.fps > 0 ? options.fps : 15;
-    const targetH = resolutionHeight(options.resolution) ?? 480;
+    const targetH = animationHeight(options.resolution);
     const vf = `fps=${fps},scale=-2:'min(${targetH},ih)':flags=lanczos`;
     const args =
       targetFormat === 'webp'
@@ -513,7 +526,7 @@ export async function convertMedia(
           ]
         : ['-y', ...inputTrimArgs, '-i', inputPath, '-vf', vf, '-plays', '0', '-f', 'apng', '-an', outputPath];
 
-    await runFfmpeg(args, duration, onProgress, signal);
+    await runFfmpeg(args, outputDuration, onProgress, signal);
     onProgress?.(100, `${targetFormat.toUpperCase()} 动图编码完成`);
     const outMeta = await probeMediaMetadata(outputPath);
     return {
@@ -527,7 +540,9 @@ export async function convertMedia(
   // Case 4: Audio output (from Audio OR Video!)
   const AUDIO_TARGETS = ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'aiff', 'ac3', 'wma', 'mp2', 'amr'];
   if (AUDIO_TARGETS.includes(targetFormat)) {
-    const args: string[] = ['-y', ...inputTrimArgs, '-i', inputPath, '-vn'];
+    const args: string[] = [];
+    const source = streams.find((st) => st.type === 'audio');
+    if (!source) throw new Error('这个文件里没有声音，无法提取音频');
 
     const filters: string[] = [];
     if (options.normalizeAudio) filters.push('loudnorm=I=-16:TP=-1.5:LRA=11');
@@ -567,15 +582,21 @@ export async function convertMedia(
     }
     if (audioTracks > 1) warnings.push(`源文件有 ${audioTracks} 条音轨，只提取了 1 条`);
 
+    const cover = streams.find((st) => st.isCover);
+    const keepsCover = cover !== undefined && COVER_FORMATS.has(targetFormat);
+    if (cover && !keepsCover) warnings.push(`${targetFormat.toUpperCase()} 不能内嵌封面，封面图片未保留`);
+
+    const depth = source.bitDepth ?? 16;
     switch (targetFormat) {
       case 'mp3':
         args.push('-c:a', 'libmp3lame', '-b:a', bitrate);
         break;
       case 'wav':
-        args.push('-c:a', 'pcm_s16le');
+        args.push('-c:a', source.isFloat ? 'pcm_f32le' : `pcm_s${depth}le`);
         break;
       case 'flac':
-        args.push('-c:a', 'flac', '-compression_level', '6');
+        // FLAC has no floating point; its 24 bits are more than any recording holds
+        args.push('-c:a', 'flac', '-sample_fmt', depth > 16 ? 's32' : 's16', '-compression_level', '6');
         break;
       case 'aac':
         args.push('-c:a', 'aac', '-b:a', bitrate);
@@ -590,7 +611,7 @@ export async function convertMedia(
         args.push('-c:a', 'libopus', '-b:a', bitrate);
         break;
       case 'aiff':
-        args.push('-c:a', 'pcm_s16be');
+        args.push('-c:a', `pcm_s${depth}be`, '-write_id3v2', '1');
         break;
       case 'ac3':
         args.push('-c:a', 'ac3', '-b:a', bitrate);
@@ -606,8 +627,27 @@ export async function convertMedia(
         break;
     }
 
-    args.push(outputPath);
-    await runFfmpeg(args, duration, onProgress, signal);
+    // Ogg files keep title and artist with the audio track, all others with the file
+    if (['ogg', 'opus'].includes(sourceFormat)) args.push('-map_metadata', '0:s:a:0');
+    const run = (coverArgs: string[]) =>
+      runFfmpeg(
+        ['-y', ...inputTrimArgs, '-i', inputPath, '-map', `0:${source.index}`, ...coverArgs, ...args, outputPath],
+        outputDuration && outputDuration / (options.tempo || 1),
+        onProgress,
+        signal
+      );
+    if (keepsCover) {
+      const codec = ['mjpeg', 'png'].includes(cover.codec) ? 'copy' : 'mjpeg';
+      try {
+        await run(['-map', `0:${cover.index}`, '-c:v', codec, '-disposition:v', 'attached_pic']);
+      } catch (err) {
+        if (err instanceof ConversionCancelledError) throw err;
+        warnings.push('封面图片无法写入，已只保留声音');
+        await run([]);
+      }
+    } else {
+      await run([]);
+    }
     onProgress?.(100, `${targetFormat.toUpperCase()} 音频转码完成`);
     const outMeta = await probeMediaMetadata(outputPath);
     return {
@@ -651,7 +691,7 @@ export async function convertMedia(
             ...muxerArgs,
             outputPath,
           ],
-          duration,
+          outputDuration,
           onProgress,
           signal
         );
@@ -748,7 +788,7 @@ export async function convertMedia(
   const encode = (encoder: { args: string[] }, trackArgs: string[]) =>
     runFfmpeg(
       ['-y', ...inputTrimArgs, '-i', inputPath, ...trackArgs, '-vf', vFilters.join(','), ...encoder.args, ...muxerArgs, outputPath],
-      duration,
+      outputDuration,
       onProgress,
       signal
     );

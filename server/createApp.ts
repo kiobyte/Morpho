@@ -27,7 +27,7 @@ import {
   getCommonTargetsForSources,
   getDefaultTargetForSource,
 } from './registry/formats.js';
-import { sniffFileFormat } from './registry/fileSniffer.js';
+import { sniffFileFormat, UnsupportedFileError } from './registry/fileSniffer.js';
 import { ConversionManager, ConversionValidationError, type ProgressEvent } from './engines/router.js';
 import { PdfPasswordRequiredError } from './engines/pdfiumEngine.js';
 import {
@@ -86,6 +86,27 @@ function decodeUploadedFilename(raw: string): string {
   } catch {
     return raw;
   }
+}
+
+interface SkippedFile {
+  name: string;
+  reason: string;
+}
+
+async function sniffOrSkip(filePath: string, name: string, skipped: SkippedFile[], mimeType?: string) {
+  try {
+    return await sniffFileFormat(filePath, name, mimeType);
+  } catch (err) {
+    if (err instanceof UnsupportedFileError) skipped.push({ name, reason: err.message });
+    else skipped.push({ name, reason: `无法读取（${describeWriteError(err)}）` });
+    return null;
+  }
+}
+
+function describeSkipped(skipped: SkippedFile[]): string | undefined {
+  if (skipped.length === 0) return undefined;
+  const more = skipped.length > 1 ? `（另有 ${skipped.length - 1} 个文件也无法使用）` : '';
+  return `${skipped[0].name}：${skipped[0].reason}${more}`;
 }
 
 /** Why a folder could not be written to, in the user's words. */
@@ -386,12 +407,14 @@ export async function startMorphoServer(options: {
         return;
       }
       const results = [];
+      const skipped: SkippedFile[] = [];
       for (const rawPath of paths) {
         if (!rawPath || !existsSync(rawPath)) continue;
         const st = await fs.stat(rawPath);
         if (!st.isFile()) continue;
         const cleanName = path.basename(rawPath);
-        const sniffed = await sniffFileFormat(rawPath, cleanName);
+        const sniffed = await sniffOrSkip(rawPath, cleanName, skipped);
+        if (!sniffed) continue;
         const sourceFormat = sniffed.formatId;
         const mime = FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream';
         const record = await manager.registerUpload(rawPath, cleanName, sourceFormat, mime, sniffed.detection);
@@ -399,10 +422,10 @@ export async function startMorphoServer(options: {
         results.push(serializeUpload(record, rawPath));
       }
       if (results.length === 0) {
-        res.status(400).json({ error: '所选路径中不包含可读取的文件' });
+        res.status(400).json({ error: describeSkipped(skipped) ?? '所选路径中不包含可读取的文件' });
         return;
       }
-      res.json({ files: results });
+      res.json({ files: results, skipped });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '本地路径装载失败' });
     }
@@ -418,12 +441,14 @@ export async function startMorphoServer(options: {
       }
 
       const inspected = [];
+      const skipped: SkippedFile[] = [];
       for (const rawPath of paths.slice(0, 24)) {
         if (!rawPath || !existsSync(rawPath)) continue;
         const st = await fs.stat(rawPath);
         if (!st.isFile()) continue;
         const cleanName = path.basename(rawPath);
-        const sniffed = await sniffFileFormat(rawPath, cleanName);
+        const sniffed = await sniffOrSkip(rawPath, cleanName, skipped);
+        if (!sniffed) continue;
         const sourceFormat = sniffed.formatId;
         const fmtDef = FORMAT_BY_ID[sourceFormat];
         const mime = fmtDef?.mimeTypes[0] || 'application/octet-stream';
@@ -443,7 +468,7 @@ export async function startMorphoServer(options: {
       }
 
       if (inspected.length === 0) {
-        res.status(400).json({ error: '所选路径中不包含可读取的文件' });
+        res.status(400).json({ error: describeSkipped(skipped) ?? '所选路径中不包含可读取的文件' });
         return;
       }
 
@@ -458,6 +483,7 @@ export async function startMorphoServer(options: {
 
       res.json({
         files: inspected,
+        skipped,
         folderPath: inspected[0].folderPath,
         totalValidTargetCount: totalValidCount,
         matchingPresets,
@@ -541,15 +567,24 @@ export async function startMorphoServer(options: {
         return;
       }
       const results = [];
+      const skipped: SkippedFile[] = [];
       for (const f of files) {
         const cleanName = decodeUploadedFilename(f.originalname);
-        const sniffed = await sniffFileFormat(f.path, cleanName, f.mimetype);
+        const sniffed = await sniffOrSkip(f.path, cleanName, skipped, f.mimetype);
+        if (!sniffed) {
+          await fs.unlink(f.path).catch(() => {});
+          continue;
+        }
         const sourceFormat = sniffed.formatId;
         const mime = FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || f.mimetype;
         const record = await manager.registerUpload(f.path, cleanName, sourceFormat, mime, sniffed.detection);
         results.push(serializeUpload(record));
       }
-      res.json({ files: results });
+      if (results.length === 0) {
+        res.status(400).json({ error: describeSkipped(skipped) });
+        return;
+      }
+      res.json({ files: results, skipped });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '上传处理失败' });
     }

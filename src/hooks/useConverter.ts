@@ -230,6 +230,15 @@ export function useConverter() {
     [capabilities, preferredTargetOverride]
   );
 
+  const reportLoaded = useCallback(
+    (count: number, skipped: Array<{ name: string; reason: string }> = []) => {
+      if (skipped.length === 0) return showToast(`已装载 ${count} 个文件`, 'success');
+      const more = skipped.length > 1 ? ` 等 ${skipped.length} 个文件` : '';
+      showToast(`已装载 ${count} 个文件；跳过 ${skipped[0].name}${more}：${skipped[0].reason}`, 'info');
+    },
+    [showToast]
+  );
+
   const registerNativePaths = useCallback(
     async (paths: string[], explicitTarget?: string) => {
       if (!paths.length) return;
@@ -249,14 +258,14 @@ export function useConverter() {
         setItems((prev) => [...newItems, ...prev]);
         setSelectedId(newItems[0]?.id ?? null);
         soundEngine.playSnap();
-        showToast(`已装载 ${newItems.length} 个本地文件`, 'success');
+        reportLoaded(newItems.length, data.skipped);
       } catch (err) {
         showToast(err instanceof Error ? err.message : '文件装载失败', 'error');
       } finally {
         setUploading(false);
       }
     },
-    [hydrateUploaded, showToast]
+    [hydrateUploaded, reportLoaded, showToast]
   );
 
   const uploadFiles = useCallback(
@@ -289,14 +298,14 @@ export function useConverter() {
         setItems((prev) => [...newItems, ...prev]);
         setSelectedId(newItems[0]?.id ?? null);
         soundEngine.playSnap();
-        showToast(`已装载 ${newItems.length} 个文件`, 'success');
+        reportLoaded(newItems.length, data.skipped);
       } catch (err) {
         showToast(err instanceof Error ? err.message : '文件装载失败', 'error');
       } finally {
         setUploading(false);
       }
     },
-    [hydrateUploaded, registerNativePaths, showToast]
+    [hydrateUploaded, registerNativePaths, reportLoaded, showToast]
   );
 
   const pickNativeFiles = useCallback(
@@ -556,14 +565,25 @@ export function useConverter() {
     [capabilities, showToast]
   );
 
+  /** Stops the item's running or waiting conversion; without this the engine would carry on unseen. */
+  const stopJob = useCallback((itemId: string) => {
+    cancelledItemIdsRef.current.add(itemId);
+    abortControllersRef.current.get(itemId)?.abort();
+    abortControllersRef.current.delete(itemId);
+    const jobId = activeJobIdsRef.current.get(itemId);
+    activeJobIdsRef.current.delete(itemId);
+    if (jobId) fetch(`/api/cancel/${encodeURIComponent(jobId)}`, { method: 'POST' }).catch(() => {});
+  }, []);
+
   const removeItem = useCallback((itemId: string) => {
     soundEngine.playClick(420);
+    stopJob(itemId);
     setItems((prev) => {
       const next = prev.filter((i) => i.id !== itemId);
       setSelectedId((cur) => (cur === itemId ? next[0]?.id ?? null : cur));
       return next;
     });
-  }, []);
+  }, [stopJob]);
 
   const moveItem = useCallback((itemId: string, direction: 'up' | 'down') => {
     soundEngine.playClick(540);
@@ -581,9 +601,10 @@ export function useConverter() {
 
   const clearQueue = useCallback(() => {
     soundEngine.playClick(380);
+    items.forEach((it) => stopJob(it.id));
     setItems([]);
     setSelectedId(null);
-  }, []);
+  }, [items, stopJob]);
 
   const clearHistory = useCallback(() => {
     soundEngine.playClick(380);
@@ -615,17 +636,7 @@ export function useConverter() {
 
   const cancelItem = useCallback(
     async (itemId: string) => {
-      cancelledItemIdsRef.current.add(itemId);
-      const jobId = activeJobIdsRef.current.get(itemId);
-      const ctrl = abortControllersRef.current.get(itemId);
-      if (ctrl) {
-        ctrl.abort();
-        abortControllersRef.current.delete(itemId);
-      }
-      if (jobId) {
-        activeJobIdsRef.current.delete(itemId);
-        fetch(`/api/cancel/${encodeURIComponent(jobId)}`, { method: 'POST' }).catch(() => {});
-      }
+      stopJob(itemId);
       soundEngine.playClick(380);
       setItems((prev) =>
         prev.map((it) =>
@@ -643,15 +654,12 @@ export function useConverter() {
       );
       showToast('已取消该转换任务', 'info');
     },
-    [showToast]
+    [showToast, stopJob]
   );
 
   const convertSingleItem = useCallback(
-    async (item: UploadedFileItem, batchSeq = 1) => {
-      if (cancelledItemIdsRef.current.has(item.id)) {
-        cancelledItemIdsRef.current.delete(item.id);
-        return false;
-      }
+    async (item: UploadedFileItem, batchSeq = 1): Promise<'done' | 'failed' | 'cancelled'> => {
+      cancelledItemIdsRef.current.delete(item.id); // left over from an earlier run
       const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
       const controller = new AbortController();
       abortControllersRef.current.set(item.id, controller);
@@ -758,7 +766,7 @@ export function useConverter() {
                 : it
             )
           );
-          return false;
+          return 'cancelled';
         }
         if (!res.ok) throw new Error(data.error || '转换失败');
 
@@ -797,7 +805,7 @@ export function useConverter() {
             ...prev,
           ].slice(0, 100)
         );
-        return true;
+        return 'done';
       } catch (err) {
         sse.close();
         abortControllersRef.current.delete(item.id);
@@ -814,7 +822,7 @@ export function useConverter() {
                 : it
             )
           );
-          return false;
+          return 'cancelled';
         }
         const msg = err instanceof Error ? err.message : '转换发生未知错误';
         setItems((prev) =>
@@ -824,10 +832,28 @@ export function useConverter() {
               : it
           )
         );
-        return false;
+        return 'failed';
       }
     },
     [customOutputDir, namingTemplate, outputMode]
+  );
+
+  /** Three at a time. Items that are cancelled or removed before their turn are left out. */
+  const convertQueue = useCallback(
+    async (targets: UploadedFileItem[]) => {
+      targets.forEach((item) => cancelledItemIdsRef.current.delete(item.id));
+      const queue = targets.map((item, idx) => ({ item, seq: idx + 1 }));
+      const count = { done: 0, failed: 0, cancelled: 0 };
+      const worker = async () => {
+        for (let next = queue.shift(); next; next = queue.shift()) {
+          const stopped = cancelledItemIdsRef.current.delete(next.item.id);
+          count[stopped ? 'cancelled' : await convertSingleItem(next.item, next.seq)]++;
+        }
+      };
+      await Promise.all(Array.from({ length: 3 }, worker));
+      return count;
+    },
+    [convertSingleItem]
   );
 
   const convertAllPending = useCallback(async () => {
@@ -843,19 +869,11 @@ export function useConverter() {
       )
     );
 
-    let okCount = 0;
-    const queue = targets.map((item, idx) => ({ item, seq: idx + 1 }));
-    const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
-      while (queue.length > 0) {
-        const next = queue.shift();
-        if (!next) break;
-        const ok = await convertSingleItem(next.item, next.seq);
-        if (ok) okCount++;
-      }
-    });
-    await Promise.all(workers);
-
-    if (okCount === targets.length) {
+    const { done, failed } = await convertQueue(targets);
+    if (failed > 0) {
+      soundEngine.playClick(340);
+      showToast(done > 0 ? `部分完成：${done} 个成功，${failed} 个失败` : '文件转换失败，请检查错误详情', 'error');
+    } else if (done > 0) {
       soundEngine.playComplete();
       const allVirtual = targets.every((t) => !t.nativePath);
       const destNote =
@@ -864,34 +882,20 @@ export function useConverter() {
           : outputMode === 'source' && !allVirtual
             ? '源文件同目录'
             : defaultOutputDir.split(/[\\/]/).pop() || 'Morpho Output';
-      showToast(`转换完成：${okCount}/${targets.length} 个文件已保存至 ${destNote}`, 'success');
-    } else if (okCount > 0) {
-      soundEngine.playClick(340);
-      showToast(`部分完成：${okCount}/${targets.length} 成功，${targets.length - okCount} 个失败`, 'error');
-    } else {
-      showToast('文件转换失败，请检查错误详情', 'error');
+      showToast(`转换完成：${done} 个文件已保存至 ${destNote}`, 'success');
     }
-  }, [items, convertSingleItem, showToast, outputMode, customOutputDir, defaultOutputDir]);
+  }, [items, convertQueue, showToast, outputMode, customOutputDir, defaultOutputDir]);
 
   const reconvertAll = useCallback(async () => {
     if (items.length === 0) return;
     soundEngine.playClick(540);
-    const targets = items.map((item, idx) => ({ item, seq: idx + 1 }));
-    let okCount = 0;
-    const workers = Array.from({ length: Math.min(3, targets.length) }, async () => {
-      while (targets.length > 0) {
-        const next = targets.shift();
-        if (!next) break;
-        const ok = await convertSingleItem(next.item, next.seq);
-        if (ok) okCount++;
-      }
-    });
-    await Promise.all(workers);
-    if (okCount > 0) {
+    const { done, failed } = await convertQueue(items);
+    if (failed > 0) showToast(`重新转换：${done} 个已更新，${failed} 个失败`, 'error');
+    else if (done > 0) {
       soundEngine.playComplete();
-      showToast(`重新转换完成：${okCount} 个文件已更新`, 'success');
+      showToast(`重新转换完成：${done} 个文件已更新`, 'success');
     }
-  }, [items, convertSingleItem, showToast]);
+  }, [items, convertQueue, showToast]);
 
   const reconvertWithChanges = useCallback(
     async (

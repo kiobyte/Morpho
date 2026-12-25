@@ -1,4 +1,4 @@
-import { degrees, type PDFDocument } from 'pdf-lib';
+import { degrees, type PDFDocument, type PDFImage } from 'pdf-lib';
 import sharp from 'sharp';
 
 /** Clockwise page rotation that shows a JPEG upright. Mirrored orientations have to be re-encoded instead. */
@@ -54,6 +54,11 @@ function withoutJpegMetadata(jpeg: Buffer): Buffer {
   return Buffer.concat([...kept, jpeg.subarray(offset)]);
 }
 
+/** pdf-lib reads the memory behind a Buffer from its start, but Node keeps several small Buffers in one block. */
+export function embedJpeg(doc: PDFDocument, jpeg: Buffer): Promise<PDFImage> {
+  return doc.embedJpg(new Uint8Array(jpeg));
+}
+
 /** Adds a page showing the JPEG exactly as it is stored, without a new round of compression. */
 export async function addOriginalJpegPage(
   doc: PDFDocument,
@@ -63,7 +68,7 @@ export async function addOriginalJpegPage(
   const rotation = await originalJpegRotation(jpeg);
   if (rotation === null) return null;
   const { density } = await sharp(jpeg).metadata();
-  const image = await doc.embedJpg(options.stripMetadata ? withoutJpegMetadata(jpeg) : jpeg);
+  const image = await embedJpeg(doc, options.stripMetadata ? withoutJpegMetadata(jpeg) : jpeg);
   const size = pictureSizeInPoints(image.width, image.height, density);
   const page = doc.addPage([size.width, size.height]);
   page.drawImage(image, { x: 0, y: 0, ...size });

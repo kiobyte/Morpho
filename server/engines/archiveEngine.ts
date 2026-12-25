@@ -10,6 +10,7 @@ import { nanoid } from 'nanoid';
 import JSZip from 'jszip';
 import * as tar from 'tar';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
+import { readZipDirectory } from '../registry/containerDirectory.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { resolveSevenZipCommand } from './sevenZipLocator.js';
 import { decodeText } from './textDecoding.js';
@@ -367,19 +368,7 @@ async function listEntriesRecursive(baseDir: string, currentDir = baseDir): Prom
 }
 
 export async function inspectZipEntries(zipPath: string): Promise<ArchiveEntryInfo[]> {
-  const buf = await fs.readFile(zipPath);
-  const zip = await JSZip.loadAsync(buf, ZIP_READ_OPTIONS);
-  const entries: ArchiveEntryInfo[] = [];
-  for (const [name, obj] of Object.entries(zip.files)) {
-    const internal = obj as unknown as { _data?: { uncompressedSize?: number; compressedSize?: number } };
-    entries.push({
-      name,
-      isDir: obj.dir,
-      size: internal._data?.uncompressedSize ?? 0,
-      compressedSize: internal._data?.compressedSize,
-    });
-  }
-  return entries;
+  return (await readZipDirectory(zipPath)).map((entry) => ({ ...entry, isDir: entry.name.endsWith('/') }));
 }
 
 export async function packSingleFileToArchive(

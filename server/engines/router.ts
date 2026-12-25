@@ -28,7 +28,7 @@ import {
   inspectZipEntries,
   packSingleFileToArchive,
 } from './archiveEngine.js';
-import { readTextFile } from './textDecoding.js';
+import { readTextFile, readTextStart } from './textDecoding.js';
 import { ocrImageToDocument } from './ocrEngine.js';
 import { withPdfDocument } from './pdfiumEngine.js';
 import { convertEncodingOrUtility } from './encodeEngine.js';
@@ -67,6 +67,9 @@ export interface StoredOutput {
   result: ConversionResult;
   createdAt: number;
 }
+
+/** Page and line counts are a nicety; for larger files they would take longer than it takes to add the file. */
+const MAX_PROBED_BYTES = 64 * 1024 * 1024;
 
 export interface ProgressEvent {
   jobId: string;
@@ -135,7 +138,7 @@ export class ConversionManager {
       const metadata = await probeImageMetadata(filePath, formatId);
       let textSnippet: string | undefined;
       if (formatId === 'svg') {
-        textSnippet = (await readTextFile(filePath)).slice(0, 4000);
+        textSnippet = (await readTextStart(filePath, 16_000)).slice(0, 4000);
       }
       return { metadata, textSnippet };
     }
@@ -145,6 +148,7 @@ export class ConversionManager {
     }
     if (formatId === 'pdf') {
       try {
+        if ((await fs.stat(filePath)).size > MAX_PROBED_BYTES) return { metadata: { format: 'PDF' } };
         const pages = await withPdfDocument(await fs.readFile(filePath), (doc) => doc.pageCount);
         return { metadata: { pages: Math.max(1, pages), format: 'PDF' } };
       } catch {
@@ -169,6 +173,9 @@ export class ConversionManager {
     }
     if (['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'ndjson', 'ini', 'env', 'md', 'html', 'txt', 'srt', 'vtt', 'ass', 'css', 'base64', 'hex'].includes(formatId)) {
       try {
+        if ((await fs.stat(filePath)).size > MAX_PROBED_BYTES) {
+          return { metadata: { format: formatId.toUpperCase() }, textSnippet: (await readTextStart(filePath, 32_000)).slice(0, 6000) };
+        }
         const raw = await readTextFile(filePath);
         return {
           metadata: { lines: raw.split(/\r?\n/).length, chars: raw.length, format: formatId.toUpperCase() },

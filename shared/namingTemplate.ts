@@ -32,7 +32,8 @@ export function stripOriginalExtension(originalName: string): string {
     .replace(/\.hex\.txt$/i, '')
     .replace(/\.uri\.txt$/i, '')
     .replace(/\.checksum\.json$/i, '')
-    .replace(/\.[^.]+$/, '');
+    // "report v1.2" and "Dr. Smith" have no extension
+    .replace(/(?<=.)\.(7z|3gp|3g2|[a-z][a-z0-9_+-]{0,14})$/i, '');
   return stem || 'morpho-output';
 }
 
@@ -48,25 +49,26 @@ function formatTimeToken(d: Date): string {
   return `${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
 }
 
-function sanitizeStem(raw: string, fallback: string): string {
-  const cleaned = raw
-    .replace(/\0/g, '')
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .replace(/([_-])\1{2,}/g, '$1')
-    .replace(/^[._\-\s]+|[._\-\s]+$/g, '')
-    .trim()
-    .slice(0, 140);
-  if (cleaned && cleaned !== '.' && cleaned !== '..') {
-    return cleaned;
-  }
-  const safeFallback = fallback
-    .replace(/\0/g, '')
-    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-    .replace(/^\.+|\.+$/g, '')
-    .trim()
-    .slice(0, 120);
-  return safeFallback || 'morpho-output';
+/** Device names that Windows does not allow as file names, with or without an extension. */
+const RESERVED_ON_WINDOWS = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?=\.|$)/i;
+
+function sanitizeStem(raw: string): string {
+  const cleaned = Array.from(
+    raw
+      .replace(/(^|[/\\])\.+(?=[/\\])/g, '$1') // "../"
+      .replace(/^[/\\]+/, '')
+      .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+      .replace(/^[.\s]+/, '')
+  )
+    .slice(0, 140)
+    .join('')
+    .replace(/[.\s]+$/, '')
+    .replace(RESERVED_ON_WINDOWS, '$1_');
+  return cleaned || 'morpho-output';
 }
+
+/** Stands for a token without a value until the separators around it are tidied up. */
+const NO_VALUE = '\u0000';
 
 /**
  * Render an output filename (with target extension) from a user naming template.
@@ -89,55 +91,46 @@ export function formatOutputFilename(
   const tpl = (template ?? '').trim();
 
   if (!tpl || tpl === DEFAULT_NAMING_TEMPLATE) {
-    return `${sanitizeStem(fallbackStem, 'morpho-output')}.${cleanExt}`;
+    return `${sanitizeStem(fallbackStem)}.${cleanExt}`;
   }
 
   const now = ctx.now ?? new Date();
   const seqNum = Math.max(1, Math.floor(ctx.seq ?? 1));
   const hasDims = Boolean(ctx.width && ctx.width > 0 && ctx.height && ctx.height > 0);
-  const widthStr = hasDims ? String(Math.round(ctx.width!)) : '';
-  const heightStr = hasDims ? String(Math.round(ctx.height!)) : '';
-  const dateStr = formatDateToken(now);
-  const timeStr = formatTimeToken(now);
-  const fmtUpper = (ctx.targetFormat || cleanExt).toUpperCase();
-  const srcLower = (ctx.sourceFormat || '').toLowerCase();
-
-  let rendered = tpl;
-
-  // Cleanly collapse "{width}x{height}" (and optional preceding separator) when dimensions don't exist
-  if (!hasDims) {
-    rendered = rendered.replace(/[-_\s]*\{width\}\s*[x×]\s*\{height\}/gi, '');
-    rendered = rendered.replace(/[-_\s]*\{width\}/gi, '');
-    rendered = rendered.replace(/[-_\s]*\{height\}/gi, '');
-  }
-
-  rendered = rendered.replace(/\{([a-zA-Z]+)(?::(0?\d+))?\}/g, (_match, rawKey: string, padSpec?: string) => {
-    const key = rawKey.toLowerCase();
-    switch (key) {
+  const valueOf = (key: string, padSpec?: string): string | undefined => {
+    switch (key.toLowerCase()) {
       case 'name':
         return fallbackStem;
       case 'width':
-        return widthStr;
+        return hasDims ? String(Math.round(ctx.width!)) : undefined;
       case 'height':
-        return heightStr;
+        return hasDims ? String(Math.round(ctx.height!)) : undefined;
       case 'date':
-        return dateStr;
+        return formatDateToken(now);
       case 'time':
-        return timeStr;
+        return formatTimeToken(now);
       case 'format':
-        return fmtUpper;
+        return (ctx.targetFormat || cleanExt).toUpperCase();
       case 'ext':
         return cleanExt.toLowerCase();
       case 'source':
-        return srcLower;
+        return ctx.sourceFormat?.toLowerCase() || undefined;
       case 'seq': {
         const width = padSpec ? Math.min(8, Math.max(1, Number.parseInt(padSpec, 10) || 1)) : 1;
         return String(seqNum).padStart(width, '0');
       }
       default:
-        return '';
+        return undefined;
     }
-  });
+  };
+
+  // Tokens without a value go first, together with the separators around them; those inside the name itself stay
+  const token = /\{([a-zA-Z]+)(?::(0?\d+))?\}/g;
+  let rendered = tpl
+    .replace(hasDims ? /$^/ : /\{width\}\s*[x×]\s*\{height\}/gi, NO_VALUE)
+    .replace(token, (match, key: string) => (valueOf(key) === undefined ? NO_VALUE : match))
+    .replace(/[-_\s]*\u0000(?:[-_\s]*\u0000)*([-_\s]*)/g, (_gap, after: string, at: number) => (at === 0 ? '' : after))
+    .replace(token, (_match, key: string, padSpec?: string) => valueOf(key, padSpec) ?? '');
 
   // Strip trailing extension if the user explicitly typed `.{ext}` at the end of template
   const extSuffix = `.${cleanExt.toLowerCase()}`;
@@ -145,6 +138,5 @@ export function formatOutputFilename(
     rendered = rendered.slice(0, rendered.length - extSuffix.length);
   }
 
-  const finalStem = sanitizeStem(rendered, fallbackStem);
-  return `${finalStem}.${cleanExt}`;
+  return `${sanitizeStem(/[^.\s]/.test(rendered) ? rendered : fallbackStem)}.${cleanExt}`;
 }
