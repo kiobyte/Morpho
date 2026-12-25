@@ -43,7 +43,7 @@ pnpm run typecheck
 # 生产构建
 pnpm run build
 
-# 运行完整自动化回归测试（typecheck + build + 20 项单元/引擎/API/并发/安全/桥接测试）
+# 运行完整自动化回归测试（typecheck + build + tests/ 下的全部测试；没有安装的可选组件会跳过）
 pnpm test
 
 # 仅快速运行注册表/嗅探与 API/安全测试（需已 build）

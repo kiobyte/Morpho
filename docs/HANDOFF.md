@@ -77,7 +77,7 @@ Morpho/
 │   ├── hooks/useConverter.ts        # 队列状态、并发转换、cancelItem、命名模板、应用预设、PDF 工具箱操作
 │   ├── hooks/usePresets.ts          # 用户自定义预设状态管理与跨窗口同步
 │   └── components/                  # ConvertWorkspace / PipelineStudioView / WatchFolderView / DropPortalOverlay / ParameterConsole / InspectorDrawer / AudioLab / HistoryView / SettingsView / FormatDirectoryView / QuickOverlay / CommandPalette
-├── tests/                           # 正式自动化测试套件（9 组测试文件，40 项用例，pnpm test 全量运行）
+├── tests/                           # 正式自动化测试套件（pnpm test 全量运行）
 │   ├── registry-sniffer.test.mjs
 │   ├── engines-matrix.test.mjs
 │   ├── api-concurrency-security.test.mjs
@@ -86,7 +86,14 @@ Morpho/
 │   ├── presets-overlay.test.mjs
 │   ├── archive7z-ocr.test.mjs
 │   ├── v2-watch-pipeline-cli.test.mjs
-│   └── electron-bridge.test.mjs
+│   ├── data-fidelity.test.mjs       # 数据保真（CSV / 编码 / PDF / CLI 不覆盖）
+│   ├── watch-rules.test.mjs         # 监控规则：防循环、断开重连、预设同步
+│   ├── pipeline-rules.test.mjs      # 流水线：跳过提示、保存位置
+│   ├── documents.test.mjs           # PDF 工具、Markdown / HTML / Word / ODT / 字幕
+│   ├── images-media.test.mjs        # 动图、照片方向、多轨音视频
+│   ├── tables-archives-ocr.test.mjs # 多工作表、XML / SQL / ENV、压缩包、OCR
+│   ├── electron-bridge.test.mjs
+│   └── helpers/convert.mjs          # 测试共用：识别 → 登记 → 转换
 └── docs/                            # 交接文档、QA 测试报告、竞品分析与路线图
 ```
 
