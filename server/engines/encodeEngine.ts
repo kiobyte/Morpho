@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
+import { formatCss } from './cssText.js';
+import { parseJson, toJson } from './exactNumbers.js';
 import { decodeText } from './textDecoding.js';
 
 export interface EncodeConvertResult {
@@ -12,172 +14,43 @@ export interface EncodeConvertResult {
   commandSummary?: string;
 }
 
-/**
- * Lexer-aware CSS minifier:
- * - Preserves string literals ("..." / '...') verbatim
- * - Preserves required whitespace around +/- inside calc()/min()/max()/clamp()
- * - Strips comments safely without touching strings
- */
-function minifyCss(css: string): string {
-  let out = '';
-  let i = 0;
-  const len = css.length;
-  let parenDepth = 0;
-  let mathFuncDepth = 0;
-  const mathStack: boolean[] = [];
+const show = (text: string) => (text.length > 12 ? `${text.slice(0, 12)}…` : text);
 
-  while (i < len) {
-    const ch = css[i];
-
-    // String literals: preserve verbatim
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      out += ch;
-      i++;
-      while (i < len) {
-        const c = css[i];
-        out += c;
-        i++;
-        if (c === '\\' && i < len) {
-          out += css[i++];
-        } else if (c === quote) {
-          break;
-        }
-      }
-      continue;
-    }
-
-    // Comments: strip
-    if (ch === '/' && css[i + 1] === '*') {
-      i += 2;
-      while (i < len && !(css[i] === '*' && css[i + 1] === '/')) i++;
-      i += 2;
-      continue;
-    }
-
-    // Track math function contexts (calc, min, max, clamp) where +/- require surrounding spaces
-    if (ch === '(') {
-      const isMath = /(?:^|[^a-zA-Z0-9_-])(?:calc|min|max|clamp)$/i.test(out);
-      mathStack.push(isMath);
-      if (isMath) mathFuncDepth++;
-      parenDepth++;
-      out += '(';
-      i++;
-      continue;
-    }
-    if (ch === ')') {
-      if (parenDepth > 0) parenDepth--;
-      const wasMath = mathStack.pop();
-      if (wasMath && mathFuncDepth > 0) mathFuncDepth--;
-      out = out.replace(/ +$/, '') + ')';
-      i++;
-      continue;
-    }
-
-    // Collapse whitespace
-    if (/\s/.test(ch)) {
-      while (i < len && /\s/.test(css[i])) i++;
-      const prev = out[out.length - 1] || '';
-      const next = css[i] || '';
-      if (!prev || !next) continue;
-
-      if (mathFuncDepth > 0 && (prev === '+' || prev === '-' || next === '+' || next === '-')) {
-        out += ' ';
-        continue;
-      }
-
-      const noSpaceBefore = '{}:;,>+~)';
-      const noSpaceAfter = '{}:;,>+~(';
-      if (noSpaceBefore.includes(next) || noSpaceAfter.includes(prev)) {
-        // Keep space before '(' after at-rule keywords like `@media (min-width: ...)` or `and (`
-        if (next === '(' && /[a-zA-Z0-9)]$/.test(prev)) {
-          // Only preserve space for media/supports logical keywords
-          if (/(?:^|[\s{;])(?:@media|@supports|@container|and|or|not)$/i.test(out)) {
-            out += ' ';
-          }
-        }
-        continue;
-      }
-      out += ' ';
-      continue;
-    }
-
-    // Strip redundant semicolon right before '}'
-    if (ch === ';') {
-      let j = i + 1;
-      while (j < len && /\s/.test(css[j])) j++;
-      if (css[j] === '}') {
-        i++;
-        continue;
-      }
-    }
-
-    // Inside math functions, keep space around '+' and '-' if present in source (handled above),
-    // outside math functions trim space before combinators/delimiters
-    if (mathFuncDepth === 0 && '{}:;,>+~'.includes(ch)) {
-      out = out.replace(/ +$/, '') + ch;
-      i++;
-      continue;
-    }
-
-    out += ch;
-    i++;
-  }
-
-  return out.trim();
+/** Reads what people paste as hex: 4869, "48 69", 48:69, 0x48,0x69, \x48\x69 or { 0x48, 0x69 }. */
+export function decodeHex(text: string): Buffer {
+  const prefixed = /0x|\\x/i.test(text);
+  let tokens = text.replace(/0x|\\x/gi, ' ').split(/[\s,;:{}[\]"'-]+/).filter(Boolean);
+  const wrong = tokens.find((t) => /[^0-9a-f]/i.test(t));
+  if (wrong) throw new Error(`内容不是十六进制：无法识别「${show(wrong)}」`);
+  if (prefixed) tokens = tokens.map((t) => (t.length === 1 ? `0${t}` : t));
+  const hex = tokens.join('');
+  // Lines may break in the middle of a byte, but then there is no telling whether a single digit is one byte
+  if (hex.length % 2 !== 0) throw new Error('十六进制的位数是奇数，内容可能不完整');
+  return Buffer.from(hex, 'hex');
 }
 
-function beautifyCss(css: string, indentSize = 2): string {
-  const unit = ' '.repeat(indentSize);
-  const clean = minifyCss(css);
-  let out = '';
-  let depth = 0;
-  let i = 0;
-  const len = clean.length;
+/** Accepts line breaks, data URIs, PEM blocks and the URL-safe alphabet. */
+export function decodeBase64(text: string): Buffer {
+  const compact = text
+    .trim()
+    .replace(/^data:[^,]*;base64,/i, '')
+    .replace(/^-----[^\n]*-----\s*$/gm, '')
+    .replace(/\s+/g, '')
+    .replace(/-/g, '+')
+    .replace(/_/g, '/');
+  const digits = compact.replace(/=+$/, '');
+  const wrong = digits.match(/[^A-Za-z0-9+/]+/)?.[0];
+  if (wrong) throw new Error(`内容不是 Base64：无法识别「${show(wrong)}」`);
+  if (digits.length % 4 === 1) throw new Error('Base64 内容不完整，末尾缺少字符');
+  return Buffer.from(digits, 'base64');
+}
 
-  while (i < len) {
-    const ch = clean[i];
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      out += ch;
-      i++;
-      while (i < len) {
-        const c = clean[i];
-        out += c;
-        i++;
-        if (c === '\\' && i < len) out += clean[i++];
-        else if (c === quote) break;
-      }
-      continue;
-    }
-    if (ch === '{') {
-      depth++;
-      out += ' {\n' + unit.repeat(depth);
-    } else if (ch === '}') {
-      depth = Math.max(0, depth - 1);
-      out = out.replace(/[ \t]+$/, '');
-      if (!out.endsWith('\n')) out += '\n';
-      out += unit.repeat(depth) + '}\n';
-      if (depth === 0) out += '\n';
-      else out += unit.repeat(depth);
-    } else if (ch === ';') {
-      out += ';\n' + unit.repeat(depth);
-    } else if (ch === ':' && depth > 0) {
-      // Property separator vs pseudo-class inside nested selector
-      const rest = clean.slice(i);
-      const nextSemi = rest.indexOf(';');
-      const nextBrace = rest.indexOf('{');
-      const nextClose = rest.indexOf('}');
-      const isDecl = (nextSemi !== -1 && (nextBrace === -1 || nextSemi < nextBrace)) ||
-        (nextClose !== -1 && (nextBrace === -1 || nextClose < nextBrace));
-      out += isDecl ? ': ' : ':';
-    } else {
-      out += ch;
-    }
-    i++;
+function decodedText(bytes: Buffer): string {
+  const text = decodeText(bytes);
+  if (/[\u0000-\u0008\u000e-\u001a]/.test(text)) {
+    throw new Error('解码后是二进制数据（例如图片或压缩包），不是文本');
   }
-
-  return out.replace(/\n{3,}/g, '\n\n').trim() + '\n';
+  return text;
 }
 
 export async function convertEncodingOrUtility(
@@ -220,8 +93,7 @@ export async function convertEncodingOrUtility(
   if (targetFormat === 'base64') {
     let encoded: string;
     if (sourceFormat === 'hex') {
-      const cleanHex = decodeText(rawBuf).replace(/[^0-9a-fA-F]/g, '');
-      encoded = Buffer.from(cleanHex, 'hex').toString('base64');
+      encoded = decodeHex(decodeText(rawBuf)).toString('base64');
     } else {
       encoded = rawBuf.toString('base64');
     }
@@ -253,8 +125,7 @@ export async function convertEncodingOrUtility(
   if (targetFormat === 'hex') {
     let hexStr: string;
     if (sourceFormat === 'base64') {
-      const cleanB64 = decodeText(rawBuf).replace(/\s+/g, '');
-      hexStr = Buffer.from(cleanB64, 'base64').toString('hex');
+      hexStr = decodeBase64(decodeText(rawBuf)).toString('hex');
     } else {
       hexStr = rawBuf.toString('hex');
     }
@@ -271,9 +142,8 @@ export async function convertEncodingOrUtility(
   }
 
   if (sourceFormat === 'base64' && (targetFormat === 'txt' || targetFormat === 'json')) {
-    const cleanB64 = decodeText(rawBuf).replace(/^data:[^;]+;base64,/, '').replace(/\s+/g, '');
-    const decoded = decodeText(Buffer.from(cleanB64, 'base64'));
-    const finalOut = targetFormat === 'json' ? JSON.stringify(JSON.parse(decoded), null, 2) : decoded;
+    const decoded = decodedText(decodeBase64(decodeText(rawBuf)));
+    const finalOut = targetFormat === 'json' ? toJson(parseJson(decoded), 2) : decoded;
     await fs.writeFile(outputPath, finalOut, 'utf-8');
     onProgress?.(100, 'Base64 解码完成');
     return {
@@ -286,8 +156,7 @@ export async function convertEncodingOrUtility(
   }
 
   if (sourceFormat === 'hex' && targetFormat === 'txt') {
-    const cleanHex = decodeText(rawBuf).replace(/[^0-9a-fA-F]/g, '');
-    const decoded = decodeText(Buffer.from(cleanHex, 'hex'));
+    const decoded = decodedText(decodeHex(decodeText(rawBuf)));
     await fs.writeFile(outputPath, decoded, 'utf-8');
     onProgress?.(100, 'Hex 解码完成');
     return {
@@ -300,8 +169,7 @@ export async function convertEncodingOrUtility(
   }
 
   if (sourceFormat === 'css') {
-    const rawCss = decodeText(rawBuf);
-    const out = options.pretty === false ? minifyCss(rawCss) : beautifyCss(rawCss, options.indent ?? 2);
+    const { text: out, balanced } = formatCss(decodeText(rawBuf), options.pretty === false ? null : options.indent ?? 2);
     await fs.writeFile(outputPath, out, 'utf-8');
     onProgress?.(100, options.pretty === false ? 'CSS 压缩完成' : 'CSS 格式化完成');
     return {
@@ -309,6 +177,7 @@ export async function convertEncodingOrUtility(
       engineUsed: 'Morpho CSS Formatter',
       metadata: { lines: out.split(/\r?\n/).length, chars: out.length, format: 'CSS' },
       textPreview: out.slice(0, 8000),
+      warnings: balanced ? undefined : ['CSS 里的大括号不成对，请检查结果'],
       commandSummary: options.pretty === false ? 'css minify' : 'css beautify',
     };
   }

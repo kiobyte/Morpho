@@ -233,6 +233,74 @@ describe('Sound and video', () => {
   });
 });
 
+describe('Data and code', () => {
+  let c;
+  before(async () => (c = await createConverter('data')));
+  after(() => c.dispose());
+  const convert = async (name, content, target, options) => (await c.convert(name, Buffer.from(content), target, options)).text;
+
+  it('passes long integers on digit by digit', async () => {
+    const id = '1234567890123456789';
+    for (const target of ['json', 'yaml', 'toml', 'xml', 'csv', 'sql', 'ini', 'env', 'ndjson']) {
+      assert.ok((await convert('a.json', `{"id":${id},"n":[1]}`, target)).includes(id), `json -> ${target}`);
+    }
+    for (const [name, content] of [['a.yaml', `id: ${id}\n`], ['a.toml', `id = ${id}\n`], ['a.ndjson', `{"id":${id}}\n{"id":2}\n`]]) {
+      assert.ok((await convert(name, content, 'json')).includes(`"id": ${id}`), name);
+    }
+    const sheet = XLSX.read((await c.convert('a.json', `[{"id":${id}}]`, 'xlsx')).bytes);
+    assert.equal(sheet.Sheets[sheet.SheetNames[0]].A2.v, id);
+    const rounded = await c.convert('a.json', '{"pi":3.14159265358979323846}', 'json');
+    assert.match(rounded.warnings.join(), /四舍五入/);
+  });
+
+  it('reads files with several YAML documents, repeated sections and quoted variables', async () => {
+    assert.deepEqual(JSON.parse(await convert('k.yaml', 'a: 1\n---\nb: 2\n---\n', 'json')), [{ a: 1 }, { b: 2 }]);
+    assert.equal(await convert('k.yaml', 'a: 1\n---\nb: 2\n', 'yaml'), 'a: 1\n---\nb: 2\n');
+    const ini = "[remote]\nurl=a\n[core]\nskip-x\n[remote]\nurl=b\nname=it's\n[constructor]\na=1\n";
+    assert.deepEqual(JSON.parse(await convert('g.ini', ini, 'json')), {
+      remote: { url: ['a', 'b'], name: "it's" },
+      core: { 'skip-x': null },
+      constructor: { a: '1' },
+    });
+    assert.equal(await convert('g.ini', '[r]\nurl=a\n[r]\nurl=b\nskip\n', 'ini'), '[r]\nurl = a\nurl = b\nskip');
+    const env = `export A="x\\ny"\nB='x # y'\nC=plain # comment\nKEY="1\n2"\nP=C:\\new\n`;
+    assert.deepEqual(JSON.parse(await convert('e.env', env, 'json')), { A: 'x\ny', B: 'x # y', C: 'plain', KEY: '1\n2', P: 'C:\\new' });
+  });
+
+  it('derives types from all samples, with a name for every shape', async () => {
+    const data = { users: [{ id: 1, addr: { city: 'x' } }, { id: 'b', addr: { city: 'y' } }], addr: { street: 's' }, none: null, '名称': 'x', 'a-b': [] };
+    const types = await convert('t.json', JSON.stringify(data), 'ts');
+    assert.match(types, /id: number \| string;/);
+    assert.match(types, /interface Addr \{\n  city: string;\n\}/);
+    assert.match(types, /interface MorphoRootAddr \{\n  street: string;\n\}/);
+    assert.match(types, /名称: string;\n  "a-b": unknown\[\];/);
+    assert.match(await convert('t.json', '[{"a":1},{"a":null,"b":true}]', 'ts'), /a: number \| null;\n  b\?: boolean;/);
+  });
+
+  it('formats and minifies CSS without changing what it means', async () => {
+    const css = '/* head */.a :hover,.b>.c{background:url(data:image/png;base64,AA==);content:"a;b{c}"}a:hover{width:calc(1px + 2px)}:root{--x:{a:b;c:d};--y: a , b}.n{color:red;&:hover{x:y}}';
+    const pretty = await convert('a.css', css, 'css');
+    assert.match(pretty, /^\/\* head \*\/\n\.a :hover,\n\.b > \.c \{\n  background: url\(data:image\/png;base64,AA==\);\n  content: "a;b\{c\}";\n\}\n/);
+    assert.match(pretty, /--x: \{a:b;c:d\};\n  --y: a , b;/);
+    assert.match(pretty, /color: red;\n\n  &:hover \{\n    x: y;/);
+    assert.equal(await convert('a.css', pretty, 'css'), pretty, 'formatting twice changes nothing');
+    const small = await convert('a.css', css, 'css', { pretty: false });
+    assert.equal(await convert('a.css', pretty, 'css', { pretty: false }), small);
+    assert.ok(small.startsWith('.a :hover,.b>.c{background:url(data:image/png;base64,AA==);content:"a;b{c}"}a:hover{width:calc(1px + 2px)}'), small);
+    assert.match((await c.convert('a.css', '.a{b:c', 'css')).warnings.join(), /大括号/);
+  });
+
+  it('decodes the usual spellings of hex and Base64 and refuses anything else', async () => {
+    for (const hex of ['48 69', '4869', '0x48, 0x69', '\\x48\\x69', '48:69', '486\n9']) assert.equal(await convert('h.hex', hex, 'txt'), 'Hi', hex);
+    for (const b64 of ['SGk=', 'SGk', ' SG\nk= ', 'data:text/plain;charset=utf-8;base64,SGk=']) assert.equal(await convert('b.b64', b64, 'hex'), '48 69', b64);
+    await assert.rejects(c.convert('h.hex', 'hello', 'txt'), /不是十六进制/);
+    await assert.rejects(c.convert('h.hex', '48 6', 'txt'), /奇数/);
+    await assert.rejects(c.convert('b.b64', 'SGVsb!!G8=', 'txt'), /不是 Base64/);
+    await assert.rejects(c.convert('b.b64', 'SGVsb', 'txt'), /不完整/);
+    await assert.rejects(c.convert('b.b64', 'iVBORw0KGgoAAAANSUhEUg==', 'txt'), /二进制/);
+  });
+});
+
 describe('Archives', () => {
   let c;
   let dir;

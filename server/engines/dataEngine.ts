@@ -7,8 +7,10 @@ import * as XLSX from 'xlsx';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
 import { zipDate } from './archiveEngine.js';
 import { renderHtmlToPdf } from './docEngine.js';
+import { EXACT_YAML, parseJson, toJson } from './exactNumbers.js';
 import { openWorkbook, readWorkbookTables, sheetName, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { readTextFile, withBom } from './textDecoding.js';
+import { generateTypeScript } from './typeInference.js';
 import { buildXml, parseXml, reformatXml } from './xmlText.js';
 
 export interface DataConvertResult {
@@ -49,63 +51,61 @@ function sortObjectDeep(value: unknown): unknown {
   return value;
 }
 
+/** Settings that are written more than once in the same section belong to a list, as in Git or systemd files. */
+function addSetting(section: Record<string, unknown>, key: string, value: string | null): void {
+  const earlier = section[key];
+  if (earlier === undefined) section[key] = value;
+  else if (Array.isArray(earlier)) earlier.push(value);
+  else section[key] = [earlier, value];
+}
+
+const unquote = (text: string) => (/^(["']).*\1$/.test(text) && text.length > 1 ? text.slice(1, -1) : text);
+
 function parseIni(text: string): Record<string, unknown> {
-  const result: Record<string, unknown> = {};
-  let currentSection: Record<string, unknown> = result;
+  // Without a prototype, so that a section called "constructor" is nothing special
+  const newSection = () => Object.create(null) as Record<string, unknown>;
+  const result = newSection();
+  let section = result;
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith(';') || line.startsWith('#')) continue;
-    const secMatch = line.match(/^\[(.+)\]$/);
-    if (secMatch) {
-      const name = secMatch[1].trim();
-      result[name] = {};
-      currentSection = result[name] as Record<string, unknown>;
+    const heading = line.match(/^\[(.+)\]$/)?.[1].trim();
+    if (heading !== undefined) {
+      const known = result[heading];
+      const name = known === undefined || isRecord(known) ? heading : `[${heading}]`; // a setting has that name already
+      section = (result[name] ??= newSection()) as Record<string, unknown>;
       continue;
     }
-    const idx = line.indexOf('=');
-    if (idx > 0) {
-      const key = line.slice(0, idx).trim();
-      const val = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
-      currentSection[key] = val;
-    }
+    const [, key, value] = line.match(/^(.*?)\s*(?:=|:(?=\s|$))\s*(.*)$/) ?? [];
+    if (key) addSetting(section, key, unquote(value));
+    else if (key === undefined) addSetting(section, line, null); // a switch such as "skip-networking"
   }
   return result;
 }
 
 function stringifyIni(data: unknown): string {
-  const obj = typeof data === 'object' && data && !Array.isArray(data)
-    ? (data as Record<string, unknown>)
-    : { items: data };
-
-  const rootLines: string[] = [];
-  const sectionBlocks: string[] = [];
-
-  for (const [k, v] of Object.entries(obj)) {
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      const subLines = [`[${k}]`];
-      for (const [sk, sv] of Object.entries(v as Record<string, unknown>)) {
-        subLines.push(`${sk} = ${typeof sv === 'object' ? JSON.stringify(sv) : String(sv ?? '')}`);
-      }
-      sectionBlocks.push(subLines.join('\n'));
-    } else {
-      rootLines.push(`${k} = ${typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')}`);
-    }
-  }
-
-  return [...rootLines, ...(rootLines.length && sectionBlocks.length ? [''] : []), ...sectionBlocks].join('\n');
+  const obj = isRecord(data) ? data : { items: data };
+  const lines = (settings: Record<string, unknown>) =>
+    Object.entries(settings).flatMap(([key, value]) => {
+      const values = Array.isArray(value) && value.length > 0 && !value.some((v) => v && typeof v === 'object') ? value : [value];
+      return values.map((v) => (v === null || v === undefined ? key : `${key} = ${typeof v === 'object' ? toJson(v) : String(v)}`));
+    });
+  const sections = Object.entries(obj).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]));
+  const root = lines(Object.fromEntries(Object.entries(obj).filter(([, value]) => !isRecord(value))));
+  return [
+    ...(root.length > 0 ? [root.join('\n')] : []),
+    ...sections.map(([name, settings]) => [`[${name}]`, ...lines(settings)].join('\n')),
+  ].join('\n\n');
 }
 
+/** The rules of dotenv: "export" in front, comments behind, quoted values over several lines. */
 function parseEnv(text: string): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith('#')) continue;
-    const idx = line.indexOf('=');
-    if (idx > 0) {
-      const key = line.slice(0, idx).trim();
-      const val = line.slice(idx + 1).trim().replace(/^["']|["']$/g, '');
-      result[key] = val;
-    }
+  const result: Record<string, string> = Object.create(null);
+  const line =
+    /^[ \t]*(?:export[ \t]+)?([\p{L}\p{N}_.-]+)[ \t]*=[ \t]*(?:"((?:[^"\\]|\\[\s\S])*)"[ \t]*(?:#.*)?$|'([^']*)'[ \t]*(?:#.*)?$|(.*)$)/gmu;
+  const escapes: Record<string, string> = { n: '\n', r: '\r', t: '\t', '"': '"', '\\': '\\' };
+  for (const [, key, double, single, plain] of text.replace(/\r\n?/g, '\n').matchAll(line)) {
+    result[key] = double?.replace(/\\([nrt"\\])/g, (_all, c: string) => escapes[c]) ?? single ?? plain.replace(/(^|\s+)#.*$/, '').trim();
   }
   return result;
 }
@@ -131,7 +131,7 @@ function toEnv(data: unknown, keepNames: boolean): { text: string; warnings: str
   };
   visit(data, '');
 
-  const text = [...entries].map(([k, v]) => `${k}=${/[\s"'#]/.test(v) ? JSON.stringify(v) : v}`).join('\n') + '\n';
+  const text = [...entries].map(([k, v]) => `${k}=${/[\s"'#\\]/.test(v) ? JSON.stringify(v) : v}`).join('\n') + '\n';
   const warnings: string[] = [];
   if (clashes.length > 0) warnings.push(`有 ${clashes.length} 个变量重名，已加编号：${clashes.slice(0, 3).join('、')}`);
   if ([...entries.keys()].some((k) => !/^\w+$/.test(k))) warnings.push('部分变量名含中文等非英文字符，有些程序可能读不了');
@@ -143,7 +143,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 function toCell(value: unknown): unknown {
   if (value instanceof Date) return dateText(value);
-  return value && typeof value === 'object' ? JSON.stringify(value) : value;
+  return value && typeof value === 'object' ? toJson(value) : value;
 }
 
 function listToRows(list: unknown[]): TableRow[] {
@@ -170,52 +170,18 @@ function toTables(data: unknown): { tables: DataTable[]; leftOut: string[] } {
   return { tables: [{ name: '', rows: entries.map(([key, value]) => ({ key, value: toCell(value) })) }], leftOut: [] };
 }
 
-function inferTsType(val: unknown, name: string, interfaces: Map<string, string>): string {
-  if (val === null || val === undefined) return 'null';
-  if (typeof val === 'string') return 'string';
-  if (typeof val === 'number') return 'number';
-  if (typeof val === 'boolean') return 'boolean';
-  if (Array.isArray(val)) {
-    if (val.length === 0) return 'unknown[]';
-    const itemName = name.endsWith('s') ? name.slice(0, -1) : `${name}Item`;
-    const firstType = inferTsType(val[0], itemName, interfaces);
-    return `${firstType}[]`;
-  }
-  if (typeof val === 'object') {
-    const ifaceName = name.replace(/[^a-zA-Z0-9]/g, '').replace(/^./, (c) => c.toUpperCase()) || 'MorphoRecord';
-    const props = Object.entries(val as Record<string, unknown>).map(([k, v]) => {
-      const safeKey = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(k) ? k : JSON.stringify(k);
-      const childType = inferTsType(v, k, interfaces);
-      return `  ${safeKey}: ${childType};`;
-    });
-    interfaces.set(ifaceName, `export interface ${ifaceName} {\n${props.join('\n')}\n}`);
-    return ifaceName;
-  }
-  return 'unknown';
-}
-
-function generateTypeScript(data: unknown, rootName: string): string {
-  const interfaces = new Map<string, string>();
-  const rootType = inferTsType(data, rootName, interfaces);
-  const blocks = Array.from(interfaces.values());
-  if (!interfaces.has(rootName)) {
-    blocks.push(`export type ${rootName} = ${rootType};`);
-  }
-  return `// Auto-generated by Morpho Type Inference Engine\n\n${blocks.join('\n\n')}\n`;
-}
-
 function generateSql(rows: TableRow[], tableName: string): string {
   const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
   if (rows.length === 0) return `-- No rows found for table ${tableName}\n`;
   // The whole column decides: one text among numbers makes it TEXT, or the INSERT would fail
   const columns = columnNames(rows).map((name) => {
     const values = rows.map((r) => r[name]).filter((v) => v !== null && v !== undefined);
-    const all = (type: string) => values.length > 0 && values.every((v) => typeof v === type);
-    return { name, type: all('number') ? 'NUMERIC' : all('boolean') ? 'BOOLEAN' : 'TEXT' };
+    const all = (...types: string[]) => values.length > 0 && values.every((v) => types.includes(typeof v));
+    return { name, type: all('number', 'bigint') ? 'NUMERIC' : all('boolean') ? 'BOOLEAN' : 'TEXT' };
   });
   const literal = (value: unknown, type: string): string => {
     if (value === null || value === undefined) return 'NULL';
-    if (type === 'NUMERIC') return Number.isFinite(value) ? String(value) : 'NULL';
+    if (type === 'NUMERIC') return typeof value === 'bigint' || Number.isFinite(value) ? String(value) : 'NULL';
     if (type === 'BOOLEAN') return value ? 'TRUE' : 'FALSE';
     return `'${String(value).replace(/'/g, "''")}'`;
   };
@@ -388,6 +354,11 @@ function applyExcelNumbers(ws: XLSX.WorkSheet, rows: TableRow[]): void {
   });
 }
 
+/** Excel would round them, so they become text like all long IDs. */
+function withoutBigInts(row: TableRow): TableRow {
+  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === 'bigint' ? String(value) : value]));
+}
+
 /** Applies the lossless number rule to the text nodes of a parsed XML tree; attributes stay text. */
 function typeXmlValues(node: unknown, key = ''): unknown {
   if (Array.isArray(node)) return node.map((n) => typeXmlValues(n, key));
@@ -399,17 +370,27 @@ function typeXmlValues(node: unknown, key = ''): unknown {
   return toLosslessNumber(node) ?? node;
 }
 
+/** Several YAML documents in one file, as used by Kubernetes; they are written back the same way. */
+class YamlDocuments extends Array<unknown> {}
+
 /** @param inferTypes turn numeric and true/false columns of CSV/TSV into typed values where nothing is lost */
-async function parseStructuredData(inputPath: string, sourceFormat: string, inferTypes: boolean): Promise<unknown> {
+async function parseStructuredData(
+  inputPath: string,
+  sourceFormat: string,
+  inferTypes: boolean,
+  onRounded: () => void
+): Promise<unknown> {
   const raw = await readTextFile(inputPath);
 
   switch (sourceFormat) {
     case 'json':
-      return JSON.parse(raw);
-    case 'yaml':
-      return yaml.load(raw);
+      return parseJson(raw, onRounded);
+    case 'yaml': {
+      const documents = (yaml.loadAll(raw, undefined, { schema: EXACT_YAML }) as unknown[]).filter((d) => d !== null && d !== undefined);
+      return documents.length > 1 ? YamlDocuments.from(documents) : documents[0] ?? null;
+    }
     case 'toml':
-      return TOML.parse(raw);
+      return TOML.parse(raw, { integersAsBigInt: 'asNeeded' });
     case 'xml':
       return typeXmlValues(parseXml(raw));
     case 'csv':
@@ -422,13 +403,13 @@ async function parseStructuredData(inputPath: string, sourceFormat: string, infe
         .split(/\r?\n/)
         .map((l) => l.trim())
         .filter(Boolean)
-        .map((l) => JSON.parse(l));
+        .map((l) => parseJson(l, onRounded));
     case 'ini':
       return parseIni(raw);
     case 'env':
       return parseEnv(raw);
     default:
-      return JSON.parse(raw);
+      return parseJson(raw, onRounded);
   }
 }
 
@@ -458,8 +439,12 @@ export async function convertData(
   } else {
     // Table targets show the cells as they were written; only formats with real types get typed values
     const inferTypes = !['csv', 'tsv', 'xlsx', 'html', 'md', 'pdf'].includes(targetFormat);
-    data = await parseStructuredData(inputPath, sourceFormat, inferTypes);
+    let rounded = 0;
+    data = await parseStructuredData(inputPath, sourceFormat, inferTypes, () => rounded++);
+    if (rounded > 0) warnings.push(`有 ${rounded} 个数字超过 17 位有效数字，已四舍五入`);
   }
+  const documents = data instanceof YamlDocuments ? data.length : 0;
+  if (documents > 0 && targetFormat !== 'yaml') warnings.push(`文件里有 ${documents} 个 YAML 文档，已合并成一个列表`);
   // YAML and TOML have a date type of their own; everywhere else a date is text
   const keepsDates = targetFormat === 'yaml' || targetFormat === 'toml';
   data = mapDeep(data, (v) => (v instanceof Date ? (keepsDates ? new TOML.TomlDate(dateText(v)) : dateText(v)) : v));
@@ -481,7 +466,7 @@ export async function convertData(
       wb = XLSX.utils.book_new();
       const used = new Set<string>();
       for (const { name, rows } of tables) {
-        const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ data: JSON.stringify(data) }]);
+        const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows.map(withoutBigInts) : [{ data: toJson(data) }]);
         if (sourceFormat === 'csv' || sourceFormat === 'tsv') applyExcelNumbers(ws, rows);
         XLSX.utils.book_append_sheet(wb, ws, sheetName(name || 'MorphoData', used));
       }
@@ -548,10 +533,12 @@ export async function convertData(
 
   switch (targetFormat) {
     case 'json':
-      outputText = pretty ? JSON.stringify(data, null, indent) : JSON.stringify(data);
+      outputText = toJson(data, pretty ? indent : undefined);
       break;
     case 'yaml':
-      outputText = yaml.dump(data, { indent, noRefs: true, lineWidth: 120 });
+      outputText = (documents > 0 ? (data as unknown[]) : [data])
+        .map((doc) => yaml.dump(doc, { indent, noRefs: true, lineWidth: 120, schema: EXACT_YAML }))
+        .join('---\n');
       engineUsed = 'js-yaml';
       break;
     case 'toml': {
@@ -571,7 +558,7 @@ export async function convertData(
       if (sourceFormat === 'xml') {
         outputText = reformatXml(await readTextFile(inputPath), pretty ? indent : null);
       } else {
-        const xml = buildXml(data, pretty ? indent : null);
+        const xml = buildXml(mapDeep(data, (v) => (typeof v === 'bigint' ? String(v) : v)), pretty ? indent : null);
         outputText = xml.text;
         if (xml.renamedKeys.length > 0) {
           warnings.push(`有 ${xml.renamedKeys.length} 个名称不能直接用作 XML 标签，已调整：${xml.renamedKeys.slice(0, 5).join('、')}`);
@@ -594,7 +581,7 @@ export async function convertData(
         : tables.length > 1
           ? tables.flatMap((t) => t.rows.map((r) => ({ _table: t.name, ...r })))
           : tables[0].rows;
-      outputText = records.map((r) => JSON.stringify(r)).join('\n') + '\n';
+      outputText = records.map((r) => toJson(r)).join('\n') + '\n';
       break;
     }
     case 'ini':
@@ -627,10 +614,10 @@ export async function convertData(
       engineUsed = 'Morpho Type Infer';
       break;
     case 'txt':
-      outputText = JSON.stringify(data, null, 2);
+      outputText = toJson(data, 2);
       break;
     default:
-      outputText = JSON.stringify(data, null, indent);
+      outputText = toJson(data, indent);
   }
 
   const needsBom = targetFormat === 'csv' || targetFormat === 'tsv';
