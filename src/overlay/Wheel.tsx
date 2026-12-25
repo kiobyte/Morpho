@@ -53,6 +53,8 @@ function sector(inner: number, outer: number, from: number, to: number, round: n
 export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choices, onPick, onCancel }: WheelProps) {
   const [aimed, setAimed] = useState<number | null>(null);
   const [leaving, setLeaving] = useState(false);
+  // The pointer usually rests on the file when the wheel opens: that does not mean closing it yet
+  const wentOut = useRef(false);
   const box = useRef<HTMLDivElement>(null);
   const outside = useId();
   const n = choices.length;
@@ -113,9 +115,12 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
       style={{ width: outer * 2, height: outer * 2 }}
       onPointerMove={(e) => {
         aim(at(e));
-        setLeaving(onCancel !== undefined && inHole(e));
+        const inside = inHole(e);
+        if (!inside) wentOut.current = true;
+        setLeaving(onCancel !== undefined && inside && wentOut.current);
       }}
       onPointerLeave={() => {
+        wentOut.current = true;
         aim(null);
         setLeaving(false);
       }}

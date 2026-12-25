@@ -55,7 +55,7 @@ function nameOf(files: QuickInspectFile[]): string {
 /** 文档和字幕: only the first word, as there may be seven of them in a row. */
 const shortName = (category: FormatCategory): string => categoryName(category).split('和')[0];
 
-const countOf = (files: QuickInspectFile[], name = nameOf(files)): string => tr(`${files.length} 个${/^\w/.test(name) ? ' ' : ''}${name}`, `${files.length} ${name}`);
+const countOf = (files: QuickInspectFile[], name = nameOf(files)): string => tr(`${files.length} 个${/^\w/.test(name) ? ' ' : ''}${name}`, `${files.length} ${files.length === 1 ? name.replace(/(?<=[a-z])s$/, '') : name}`);
 
 export function QuickOverlay() {
   useTheme();
