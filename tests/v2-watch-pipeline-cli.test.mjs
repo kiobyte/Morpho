@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
+import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 
@@ -377,8 +378,12 @@ test('v2.0 Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion witho
     assert.equal((await sniffFileFormat(odtPath, 'notes.bin')).formatId, 'odt');
 
     const docPath = path.join(tmpDir, 'legacy.doc');
-    await fs.writeFile(docPath, Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, 0x00, 0x00]));
+    const compound = XLSX.CFB.utils.cfb_new();
+    XLSX.CFB.utils.cfb_add(compound, 'WordDocument', Buffer.alloc(5000, 1));
+    await fs.writeFile(docPath, XLSX.CFB.write(compound, { type: 'buffer' }));
     assert.equal((await sniffFileFormat(docPath, 'legacy.doc')).formatId, 'doc');
+    await fs.writeFile(docPath, (await fs.readFile(docPath)).subarray(0, 10));
+    await assert.rejects(sniffFileFormat(docPath, 'legacy.doc'), /损坏/, 'only the first bytes of a document');
 
     const rtfContent = '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Helvetica;}}\\f0\\fs24 Morpho Native RTF Engine\\par Hello World 2026!}';
     const rtfPath = path.join(tmpDir, 'memo.rtf');
