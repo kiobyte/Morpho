@@ -12,7 +12,7 @@ import {
   PDFStream,
   decodePDFRawStream,
 } from 'pdf-lib';
-import sharp from 'sharp';
+import sharp, { type Sharp } from 'sharp';
 
 const N = (name: string): PDFName => PDFName.of(name);
 
@@ -213,7 +213,7 @@ function undoPredictor(data: Buffer, parms: PDFDict | undefined, columns: number
 }
 
 interface Decoded extends Size {
-  pixels: sharp.Sharp;
+  pixels: Sharp;
   channels: number;
 }
 

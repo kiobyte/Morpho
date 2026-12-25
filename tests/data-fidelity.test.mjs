@@ -173,7 +173,7 @@ describe('Data fidelity', () => {
       const { bytes } = await convert('a.tiff', tiff, 'png', { quality: 60 });
       assert.ok(raw.equals(await sharp(bytes).removeAlpha().raw().toBuffer()), 'pixels must be identical');
       const reduced = await convert('a.tiff', tiff, 'png', { quality: 60, pngPalette: true });
-      assert.equal((await sharp(reduced.bytes).metadata()).paletteBitDepth > 0, true);
+      assert.equal((await sharp(reduced.bytes).metadata()).isPalette, true);
     });
 
     it('keeps true colour when the target size is already met', async () => {

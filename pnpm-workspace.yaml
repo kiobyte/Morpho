@@ -7,3 +7,8 @@ onlyBuiltDependencies:
   - electron
   - esbuild
   - sharp
+# Security fixes that svgo and html-to-text have not picked up yet
+overrides:
+  html-to-text>htmlparser2: ^12.0.0
+  svgo>css-select: ^7.0.0
+  svgo>css-what: ^8.1.0

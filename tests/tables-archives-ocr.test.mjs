@@ -117,7 +117,7 @@ describe('Archives', () => {
     if (format === '7z') return (await inspectArchiveWithSevenZip(file)).filter((e) => !e.isDir).map((e) => e.name);
     if (format === 'zip') return Object.values((await JSZip.loadAsync(await fs.readFile(file))).files).filter((e) => !e.dir).map((e) => e.name);
     const found = [];
-    await tar.list({ file, onReadEntry: (entry) => entry.type === 'File' && found.push(entry.path.replace(/^\.\//, '')) });
+    await tar.list({ file, onEntry: (entry) => entry.type === 'File' && found.push(entry.path.replace(/^\.\//, '')) });
     return found;
   }
 
@@ -137,6 +137,62 @@ describe('Archives', () => {
       assert.equal(warnings.length, linked ? 1 : 0, target);
     }
     if (!sevenZip) t.diagnostic('7-Zip is not installed, 7Z was not checked');
+  });
+
+  /** One 512-byte header, and the content padded to full blocks. */
+  function tarEntry({ name, type = '0', link = '', body = '' }) {
+    const header = Buffer.alloc(512);
+    header.write(name, 0);
+    header.write('0000644\x000000000\x000000000\x00', 100);
+    header.write(`${Buffer.byteLength(body).toString(8).padStart(11, '0')}\x00`, 124);
+    header.write('00000000000\x00        ', 136);
+    header.write(type, 156);
+    header.write(link, 157);
+    header.write('ustar\x0000', 257);
+    header.write(`${header.reduce((sum, byte) => sum + byte, 0).toString(8).padStart(6, '0')}\x00 `, 148);
+    const content = Buffer.alloc(Math.ceil(Buffer.byteLength(body) / 512) * 512);
+    content.write(body);
+    return Buffer.concat([header, content]);
+  }
+  const tarFile = (...entries) => Buffer.concat([...entries.map(tarEntry), Buffer.alloc(1024)]);
+
+  it('never writes or reads outside the folder a TAR is unpacked into', async () => {
+    const secret = path.join(converter.work, 'secret.txt');
+    await fs.writeFile(secret, 'SECRET');
+    const hostile = tarFile(
+      { name: 'ok.txt', body: 'fine' },
+      { name: '../../escaped.txt', body: 'x' },
+      { name: 'out', type: '2', link: '../../..' },
+      { name: 'out/through-link.txt', body: 'x' },
+      { name: 'peek.txt', type: '2', link: secret },
+      { name: 'hard.txt', type: '1', link: secret },
+      { name: 'hard2.txt', type: '1', link: '../../secret.txt' }
+    );
+    const { outputPath, warnings } = await convert('hostile.tar', hostile, 'zip');
+    const zip = await JSZip.loadAsync(await fs.readFile(outputPath));
+    assert.deepEqual(Object.keys(zip.files).filter((n) => !zip.files[n].dir).sort(), ['ok.txt', 'out/through-link.txt']);
+    for (const file of Object.values(zip.files)) assert.doesNotMatch(await file.async('string'), /SECRET/);
+    assert.match(warnings.join(), /2 个符号链接.*3 个条目的路径不安全/);
+    const written = await fs.readdir(converter.work, { recursive: true });
+    assert.ok(!written.some((name) => path.basename(name) === 'escaped.txt'));
+  });
+
+  it('keeps files that a TAR stores as hard links, and counts their size', async () => {
+    const twice = tarFile({ name: 'a.txt', body: 'same' }, { name: 'b.txt', type: '1', link: 'a.txt' });
+    const { outputPath } = await convert('twice.tar', twice, 'zip');
+    const zip = await JSZip.loadAsync(await fs.readFile(outputPath));
+    assert.equal(await zip.file('b.txt').async('string'), 'same');
+
+    const big = 'a'.repeat(1024 * 1024);
+    const links = Array.from({ length: 5000 }, (_, i) => ({ name: `l${i}`, type: '1', link: 'big' }));
+    await assert.rejects(convert('links.tar', tarFile({ name: 'big', body: big }, ...links), 'zip'), /超过|压缩炸弹/);
+  });
+
+  it('accepts an empty TAR and refuses a damaged one', async () => {
+    const { outputPath } = await convert('empty.tar', Buffer.alloc(10240), 'zip');
+    assert.equal(Object.keys((await JSZip.loadAsync(await fs.readFile(outputPath))).files).length, 0);
+    const whole = tarFile({ name: 'a.txt', body: 'a'.repeat(5000) });
+    await assert.rejects(convert('cut.tar', whole.subarray(0, 3000), 'zip'), /已损坏或不完整/);
   });
 
   it('stops unpacking decompression bombs', async () => {

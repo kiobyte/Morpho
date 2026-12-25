@@ -148,6 +148,69 @@ async function sanitizeExtractedTree(resolvedRoot: string, currentDir = resolved
   return links;
 }
 
+/** A TAR without entries is only zero blocks, which node-tar cannot tell from a file of some other kind. */
+async function isEmptyTar(inputPath: string): Promise<boolean> {
+  const { bytesRead, buffer } = await fs.open(inputPath).then(async (handle) => {
+    try {
+      return await handle.read(Buffer.alloc(64 * 1024), 0, 64 * 1024, 0);
+    } finally {
+      await handle.close();
+    }
+  });
+  let head = buffer.subarray(0, bytesRead);
+  if (head[0] === 0x1f && head[1] === 0x8b) {
+    try {
+      head = zlib.gunzipSync(head, { finishFlush: zlib.constants.Z_SYNC_FLUSH, maxOutputLength: 64 * 1024 * 1024 });
+    } catch {
+      return false;
+    }
+  }
+  return head.length >= 512 && head.every((byte) => byte === 0);
+}
+
+/** Symbolic links are left out. Without them, hard links can only point at files from the same archive. */
+async function unpackTar(
+  inputPath: string,
+  destination: string,
+  budget: UnpackBudget,
+  signal?: AbortSignal
+): Promise<{ links: number; refused: number }> {
+  const sizes = new Map<string, number>();
+  const key = (name: string) => path.posix.normalize(name.replace(/^\/+/, '')).replace(/\/$/, '');
+  let links = 0;
+  let refused = 0;
+  try {
+    await tar.extract({
+      input: createReadStream(inputPath, { signal }),
+      cwd: destination,
+      preserveOwner: false,
+      onwarn: (code) => {
+        if (code !== 'TAR_ENTRY_INFO') refused++;
+      },
+      filter: (name, entry) => {
+        const { type, size, linkpath } = entry as tar.ReadEntry;
+        if (type === 'SymbolicLink') {
+          links++;
+          return false;
+        }
+        // A hard link takes no space here, but it becomes a full copy in the new archive
+        const bytes = type === 'Link' ? (sizes.get(key(linkpath ?? '')) ?? 0) : (size ?? 0);
+        budget.add(bytes, 1);
+        sizes.set(key(name), bytes);
+        return true;
+      },
+    });
+  } catch (err) {
+    const { tarCode } = err as { tarCode?: string };
+    if (tarCode === 'TAR_BAD_ARCHIVE' && sizes.size === 0 && links === 0 && (await isEmptyTar(inputPath))) return { links, refused };
+    if (tarCode === 'TAR_BAD_ARCHIVE' || tarCode === 'TAR_ABORT') {
+      throw new Error('压缩包已损坏或不完整，无法完整解压', { cause: err });
+    }
+    throw err;
+  }
+  return { links, refused };
+}
+
 export async function inspectArchiveWithSevenZip(archivePath: string): Promise<ArchiveEntryInfo[]> {
   return (await listWithSevenZip(archivePath)).entries;
 }
@@ -335,6 +398,7 @@ export async function convertArchive(
   await fs.mkdir(extractDir, { recursive: true });
   const budget = new UnpackBudget((await fs.stat(inputPath)).size);
   let skippedLinks = 0;
+  let skippedEntries = 0;
 
   try {
     onProgress?.(20, `正在解包 ${sourceFormat.toUpperCase()} 归档容器`);
@@ -378,30 +442,9 @@ export async function convertArchive(
       }
       skippedLinks = links.length + (await sanitizeExtractedTree(resolvedExtractRoot));
     } else if (sourceFormat === 'tar' || sourceFormat === 'targz') {
-      const stop = new AbortController();
-      let refusal: unknown;
-      const extractor = tar.extract({
-        cwd: extractDir,
-        filter: (_path, entry) => {
-          if (refusal) return false;
-          if ('type' in entry && entry.type === 'SymbolicLink') {
-            skippedLinks++;
-            return false;
-          }
-          try {
-            budget.add(entry.size ?? 0, 1);
-            return true;
-          } catch (err) {
-            refusal = err;
-            stop.abort();
-            return false;
-          }
-        },
-      });
-      const signals = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
-      await pipeline(createReadStream(inputPath), extractor as unknown as NodeJS.WritableStream, { signal: signals }).catch((err) => {
-        throw refusal ?? err;
-      });
+      const { links, refused } = await unpackTar(inputPath, extractDir, budget, signal);
+      skippedLinks = links + (await sanitizeExtractedTree(resolvedExtractRoot));
+      skippedEntries = refused;
     } else if (sourceFormat === 'gz') {
       const unpacked = path.join(extractDir, 'decompressed.bin');
       await pipeline(createReadStream(inputPath), zlib.createGunzip(), budget.meter(), createWriteStream(unpacked), { signal });
@@ -421,7 +464,9 @@ export async function convertArchive(
       }
     }
 
-    const warnings = skippedLinks > 0 ? [`压缩包里有 ${skippedLinks} 个符号链接（快捷方式），未保留`] : [];
+    const warnings: string[] = [];
+    if (skippedLinks > 0) warnings.push(`压缩包里有 ${skippedLinks} 个符号链接（快捷方式），未保留`);
+    if (skippedEntries > 0) warnings.push(`压缩包里有 ${skippedEntries} 个条目的路径不安全或无法写入，已跳过`);
     const entries = await listEntriesRecursive(extractDir);
     onProgress?.(60, `已索引 ${entries.length} 个条目，正在重打包为 ${targetFormat.toUpperCase()}`);
 

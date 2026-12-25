@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
-import sharp from 'sharp';
+import sharp, { type Sharp } from 'sharp';
 import { PDFDocument } from 'pdf-lib';
 import { optimize as optimizeSvg } from 'svgo';
 import type {
@@ -200,7 +200,7 @@ function buildWatermarkSvg(
 const LOSSLESS_PNG = 100;
 
 /** PNG is lossless true colour unless a quality below 100 asks for a palette of at most 256 colours. */
-function encodePng(pipe: sharp.Sharp, quality: number): sharp.Sharp {
+function encodePng(pipe: Sharp, quality: number): Sharp {
   // sharp switches to a palette as soon as `quality` or `effort` is present, so they are only passed on purpose
   return quality >= LOSSLESS_PNG
     ? pipe.png({ compressionLevel: 9, palette: false })
@@ -216,7 +216,7 @@ interface Picture {
   loop?: number;
 }
 
-function openPicture(picture: Picture): sharp.Sharp {
+function openPicture(picture: Picture): Sharp {
   return picture.frames.length > 1
     ? sharp(picture.frames, { join: { animated: true, background: '#ffffff' } })
     : sharp(picture.frames[0]);
@@ -251,7 +251,7 @@ async function encodeRasterBufferAtQuality(
   return encodePng(pipe, quality).toBuffer();
 }
 
-function withKeptExif(pipe: sharp.Sharp, options: ConversionOptions): sharp.Sharp {
+function withKeptExif(pipe: Sharp, options: ConversionOptions): Sharp {
   return options.stripMetadata ? pipe : pipe.keepExif();
 }
 
@@ -576,7 +576,7 @@ export async function convertImage(
     if (hasWatermark) summaryTags.push(`wm=${options.watermarkPosition || 'bottom-right'}`);
 
     /** Applies every edit to one image. Animations and multi-page files go through here frame by frame. */
-    const edit = async (source: sharp.Sharp): Promise<sharp.Sharp> => {
+    const edit = async (source: Sharp): Promise<Sharp> => {
       const meta = await source.metadata();
       // Upright first: the EXIF orientation of phone photos has to be settled before anything counts in width and height
       let pipeline = source.autoOrient();
@@ -680,7 +680,7 @@ export async function convertImage(
         (origMeta.orientation ?? 1) > 1 || sourceFormat === 'tiff'
     );
     let picture: Picture | undefined;
-    let pipeline: sharp.Sharp;
+    let pipeline: Sharp;
     if (hasTargetSize || (pageCount > 1 && needsFrameByFrame)) {
       picture = await editPages();
       pipeline = withKeptExif(openPicture(picture), options);
