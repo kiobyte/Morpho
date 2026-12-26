@@ -146,6 +146,8 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
 /** Login items start Mutabo with this flag: only the tray icon shows up. */
 const HIDDEN_START_FLAG = '--hidden';
 let isQuitting = false;
+/** Windows is shutting down, which must not wait for an answer. */
+let isSessionEnding = false;
 let keepWatchingInBackground = true;
 let explainedBackgroundMode = false;
 
@@ -867,6 +869,22 @@ async function createMainWindow() {
   });
   mainWindow.on('query-session-end', () => {
     isQuitting = true;
+    isSessionEnding = true;
+  });
+  // The page holds on to its window while something is being converted
+  mainWindow.webContents.on('will-prevent-unload', (ev) => {
+    if (isSessionEnding || !mainWindow) return ev.preventDefault();
+    const answer = dialog.showMessageBoxSync(mainWindow, {
+      type: 'question',
+      message: say('还有文件正在转换', 'Files are still being converted'),
+      detail: say('现在离开的话，没转完的会停下来。已经转好的不受影响。', 'If you leave now, those that are not done yet stop. Finished ones stay.'),
+      buttons: [say('继续转换', 'Keep converting'), say('停止并离开', 'Stop and leave')],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (answer === 1) ev.preventDefault(); // that is, do not let the page prevent it
+    else isQuitting = false;
   });
   mainWindow.on('closed', () => {
     clearTimeout(revealFallbackTimer);
@@ -1192,6 +1210,12 @@ listenToApp('mutabo:quick-overlay-converted', (_ev, data) => {
 
 // ==================== App Lifecycle ====================
 
+/** The menu that Electron comes with is out of sight, but its keys work: Ctrl+R empties the list and Ctrl+W closes the window. */
+function setShortcuts(): void {
+  if (process.platform === 'darwin' || !app.isPackaged) return;
+  Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'Mutabo', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] }]));
+}
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
@@ -1209,6 +1233,7 @@ if (!gotSingleInstanceLock) {
       await loadQuickSettings();
       await loadBackgroundSettings();
       renewLoginItem();
+      setShortcuts();
       await createMainWindow();
       registerQuickShortcut();
       createAppTray();

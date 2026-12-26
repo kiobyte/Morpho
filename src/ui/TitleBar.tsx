@@ -36,7 +36,7 @@ export function TitleBar({ page, pages, counts, dark, near, onGo, onSearch, onTo
       </button>
       <Pages page={page} pages={pages} counts={counts} onGo={onGo} />
       <div className="flex items-center justify-end self-stretch">
-        <div className="no-drag flex items-center gap-0.5 pr-3">
+        <div className={`no-drag flex items-center gap-0.5 ${near ? 'glass mr-3 rounded-full bg-sheet px-1 py-px shadow-[var(--raise)]' : 'pr-3'}`}>
           <button
             type="button"
             title={tr('搜索', 'Search')}
@@ -63,7 +63,7 @@ export function TitleBar({ page, pages, counts, dark, near, onGo, onSearch, onTo
           </IconButton>
         </div>
         {desktop && (
-          <div className="no-drag -ml-1 flex self-stretch">
+          <div className={`no-drag flex ${near ? 'glass overflow-hidden self-start rounded-bl-[18px] bg-sheet' : '-ml-1 self-stretch'}`}>
             {(
               [
                 [tr('最小化', 'Minimize'), desktop.minimize, <Minus key="i" size={15} />],

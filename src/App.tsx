@@ -106,6 +106,15 @@ export function App() {
     });
   }, []);
 
+  // Closing or reloading the window would stop what is running. The app asks in a window of its own, see electron/main.ts
+  const working = conv.items.some(isBusy) || conv.pdfToolboxBusy !== null || pipeline.running;
+  useEffect(() => {
+    if (!working) return;
+    const ask = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', ask);
+    return () => window.removeEventListener('beforeunload', ask);
+  }, [working]);
+
   // Files can be dropped, and pasted, anywhere
   useEffect(() => {
     let depth = 0;

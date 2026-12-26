@@ -9,7 +9,7 @@ import { FormIcon } from '../form/FormIcon';
 import { categoryOf } from '../form/formats';
 import { getLang, plural, said, tr } from '../i18n/lang';
 import { IconButton, Switch } from '../ui/controls';
-import { Popover } from '../ui/layers';
+import { Confirm, Popover } from '../ui/layers';
 import { Digits, Island, SETTLE } from '../ui/motion';
 import { useAccent } from '../ui/accent';
 import { describeChange, formatBytes, seconds } from '../utils/formatUtils';
@@ -166,6 +166,7 @@ export function Pipeline({ pipeline, conv, reaching, dropRef, onInspect }: Pipel
 
 /** Own pipelines and the built-in ones, each shown as its string of beads. */
 function Shelf({ pipeline }: { pipeline: PipelineStore }) {
+  const [leaving, setLeaving] = useState<PipelineDefinition | null>(null);
   const row = (p: PipelineDefinition) => (
     <li key={p.id} className="group relative">
       <button
@@ -177,7 +178,10 @@ function Shelf({ pipeline }: { pipeline: PipelineStore }) {
         className={`relative w-full rounded-[14px] px-3 py-2.5 text-left -outline-offset-2 transition-colors ${p.id === pipeline.openId ? '' : 'hover:bg-[color-mix(in_srgb,var(--well)_60%,transparent)]'}`}
       >
         {p.id === pipeline.openId && <motion.span layoutId="open pipeline" transition={SETTLE} className="absolute inset-0 rounded-[14px] bg-well" />}
-        <span className="relative block truncate pr-6 font-medium">{pipelineName(p)}</span>
+        <span className="relative flex items-baseline gap-1.5 pr-6 font-medium">
+          <span className="truncate">{pipelineName(p)}</span>
+          {pipeline.unsaved.has(p.id) && <span className="shrink-0 text-[12px] font-normal text-warn">{tr('没保存', 'Not saved')}</span>}
+        </span>
         <span className="relative mt-1.5 flex items-center">
           {p.steps.map((s, i) => (
             <span key={s.id} className="flex items-center" title={titleOf(s.type)}>
@@ -191,7 +195,7 @@ function Shelf({ pipeline }: { pipeline: PipelineStore }) {
         <IconButton
           label={tr(`删除「${p.name}」`, `Delete "${p.name}"`)}
           className="absolute right-2 top-1.5 size-7 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
-          onClick={() => void pipeline.removeSaved(p.id)}
+          onClick={() => setLeaving(p)}
         >
           <Trash size={15} />
         </IconButton>
@@ -212,6 +216,14 @@ function Shelf({ pipeline }: { pipeline: PipelineStore }) {
         <h2 className="px-3 py-1.5 text-[13px] text-soft">{tr('现成的', 'Ready made')}</h2>
         <ul className="space-y-0.5">{BUILTIN_PIPELINE_TEMPLATES.map(row)}</ul>
       </div>
+      <Confirm
+        open={leaving !== null}
+        title={tr(`删除「${leaving?.name ?? ''}」？`, `Delete "${leaving?.name ?? ''}"?`)}
+        text={tr('这条流水线和它的设置会消失，已经转换好的文件不受影响。', 'This pipeline and its settings will be gone. Files that were made with it stay.')}
+        action={tr('删除', 'Delete')}
+        onConfirm={() => void pipeline.removeSaved(leaving!.id)}
+        onClose={() => setLeaving(null)}
+      />
     </div>
   );
 }
@@ -455,10 +467,15 @@ function AddStep({ label, full, big, onAdd }: { label: string; full: boolean; bi
 
 function Results({ pipeline, conv, onInspect }: { pipeline: PipelineStore; conv: Converter; onInspect: (record: HistoryRecord) => void }) {
   const { result, inputs } = pipeline;
+  const box = useRef<HTMLDivElement>(null);
+  // Below the steps, where it may be out of sight
+  useEffect(() => {
+    if (result) box.current?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }, [result]);
   return (
     <AnimatePresence>
       {result && (
-        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.28, ease: [0.23, 1, 0.32, 1] }}>
+        <motion.div ref={box} className="scroll-mb-28" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={{ duration: 0.28, ease: [0.23, 1, 0.32, 1] }}>
           <h2 className="pb-2 text-[21px] font-extrabold tracking-[-0.01em]">
             {tr(`得到 ${result.outputs.length} 个文件，用时 ${seconds(result.totalDurationMs)}`, `${plural(result.outputs.length, 'file')} in ${seconds(result.totalDurationMs)}`)}
           </h2>

@@ -70,6 +70,7 @@ import {
 } from './engines/watchFolderEngine.js';
 import { PipelineEngine, PipelineValidationError } from './engines/pipelineEngine.js';
 import { copyWithoutOverwrite } from './engines/safeFiles.js';
+import { openFolders } from './engines/openFolders.js';
 import { mapAtOnce } from './engines/mapAtOnce.js';
 import { describeSkipped, type SkippedFile } from '../shared/skippedFiles.js';
 import { LiveEvents, openEventStream } from './liveEvents.js';
@@ -487,6 +488,18 @@ export async function startMutaboServer(options: {
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '本地路径装载失败' });
     }
+  });
+
+  /** Dropped folders become the files in them. */
+  app.post('/api/open-folders', async (req, res) => {
+    const { paths } = req.body as { paths?: unknown };
+    if (!Array.isArray(paths) || !paths.every((p): p is string => typeof p === 'string' && path.isAbsolute(p))) {
+      res.status(400).json({ error: '未选择任何本地文件路径' });
+      return;
+    }
+    const opened = await openFolders(paths);
+    if (opened.paths.length === 0) res.status(400).json({ error: describeSkipped(opened.skipped) ?? '文件夹里没有文件' });
+    else res.json(opened);
   });
 
   // 2b. Fast Explorer Quick-Inspect (magic-byte sniff + register native paths + top common valid targets)

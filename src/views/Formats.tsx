@@ -114,6 +114,7 @@ export function Formats({ conv, reaching, dropRef, onBrowse, onGoConvert }: Form
               </div>
             );
           })}
+          {!caps.formats.some(matches) && <p className="py-16 text-center text-soft">{tr(`没有叫「${query.trim()}」的格式，换个说法试试`, `No format called "${query.trim()}". Try another word`)}</p>}
         </div>
       </section>
       <aside className="flex w-[348px] shrink-0 flex-col items-center pb-3 pl-3 text-center">

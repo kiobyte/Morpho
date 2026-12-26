@@ -23,6 +23,8 @@ export function usePipeline(conv: Converter) {
   const [naming, setNamingState] = useState(BUILTIN_PIPELINE_TEMPLATES[1].namingTemplate ?? '');
   const [steps, setStepsState] = useState<PipelineStep[]>(() => copySteps(BUILTIN_PIPELINE_TEMPLATES[1].steps));
   const [dirty, setDirty] = useState(false);
+  /** Changes that were not saved when another pipeline was opened; an empty id is that of a new one. */
+  const [drafts, setDrafts] = useState<Map<string, { name: string | null; naming: string; steps: PipelineStep[] }>>(new Map());
 
   const [inputs, setInputs] = useState<PipelineInput[]>([]);
   const [readings, setReadings] = useState(0); // several selections can be read at once
@@ -55,13 +57,22 @@ export function usePipeline(conv: Converter) {
   };
 
   const show = (p: PipelineDefinition | null) => {
-    setOpenId(p?.id ?? '');
-    setNameState(p ? null : '');
-    setNamingState(p?.namingTemplate ?? '');
-    setStepsState(p ? copySteps(p.steps) : []);
-    setDirty(false);
+    const id = p?.id ?? '';
+    if (id !== openId || !id) {
+      const next = new Map(drafts);
+      if (dirty && id !== openId) next.set(openId, { name, naming, steps });
+      const draft = id !== openId ? next.get(id) : undefined;
+      next.delete(id);
+      setDrafts(next);
+      setOpenId(id);
+      setNameState(draft ? draft.name : p ? null : '');
+      setNamingState(draft?.naming ?? p?.namingTemplate ?? '');
+      setStepsState(draft?.steps ?? (p ? copySteps(p.steps) : []));
+      setDirty(Boolean(draft));
+    }
     forgetRun();
   };
+  const unsaved = new Set(dirty ? [...drafts.keys(), openId] : drafts.keys());
 
   /** Any change makes the last result one of something else. */
   const setSteps = (next: PipelineStep[] | ((prev: PipelineStep[]) => PipelineStep[])) => {
@@ -111,6 +122,7 @@ export function usePipeline(conv: Converter) {
     if (!res?.ok) return fail(null, tr('流水线没有删除', 'Could not delete the pipeline'));
     await load();
     if (openId === id) show(BUILTIN_PIPELINE_TEMPLATES[0]);
+    setDrafts((prev) => new Map([...prev].filter(([draft]) => draft !== id)));
   };
 
   const addInputs = (files: PipelineInput[]) => {
@@ -204,6 +216,7 @@ export function usePipeline(conv: Converter) {
     },
     steps,
     dirty,
+    unsaved,
     show,
     change,
     setOptions,

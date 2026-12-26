@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { ArrowClockwise, ArrowUUpLeft, DownloadSimple, FolderOpen, Package, Plus, Repeat, SquaresFour, Stop, Warning } from '@phosphor-icons/react';
+import { ArrowClockwise, ArrowUUpLeft, DownloadSimple, FolderOpen, Package, Plus, Repeat, SquaresFour, Stack, Stop, Warning } from '@phosphor-icons/react';
 import type { FormatDefinition, UploadedFileItem } from '../../shared/types';
-import type { Converter, HistoryRecord } from '../hooks/useConverter';
+import { differs, similarTo, type Converter, type HistoryRecord } from '../hooks/useConverter';
 import type { PresetStore } from '../hooks/usePresets';
 import { useEstimates } from '../hooks/useEstimates';
 import type { Near } from '../form/field';
@@ -188,7 +188,6 @@ function Choose({
   const formats = useMemo(() => groups.flatMap((g) => g.formats), [groups]);
   const target = formats.find((f) => f.id === item.targetFormat);
   const similar = conv.items.filter((i) => i.category === item.category);
-  const twins = similar.filter((i) => i.targetFormat === item.targetFormat).length;
   const facts = [labelOf(item.sourceFormat), formatBytes(item.size), ...describeFile(item.metadata)];
   const mismatch = item.detection?.extensionMismatch;
   const estimates = useEstimates(item, formats);
@@ -292,12 +291,9 @@ function Choose({
           <OptionsPanel item={item} capabilities={conv.capabilities!} onChange={(patch) => conv.updateItemOptions(item.id, patch)} />
         </div>
         <SavingRows plain conv={conv} sample={item} />
-        {twins > 1 && (
-          <button type="button" className="btn btn-plain my-2 w-full" onClick={() => conv.copyOptionsToSimilar(item.id)}>
-            {tr(`这些设置用于全部 ${twins} 个`, `Use these settings for all ${twins}`)}
-          </button>
-        )}
       </div>
+
+      <ForAll conv={conv} item={item} />
 
       <Go conv={conv} item={item} />
     </aside>
@@ -318,6 +314,22 @@ function Outlook({ item, target, size }: { item: UploadedFileItem; target?: Form
   );
 }
 
+/** Once one file is set differently from the others: a way to set all of them like it. */
+function ForAll({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
+  const similar = similarTo(item, conv.items, conv.capabilities);
+  const others = similar.filter((i) => differs(i, item));
+  if (others.length === 0) return null;
+  const format = labelOf(item.targetFormat);
+  return (
+    <button type="button" className="btn btn-raised bloom -mb-2 mt-3 h-10 w-full shrink-0 rounded-full" onClick={() => conv.copyToSimilar(item.id)}>
+      <Stack size={17} weight="fill" />
+      {others.some((i) => i.targetFormat !== item.targetFormat)
+        ? tr(`全部 ${similar.length} 个都变成 ${format}`, `Turn all ${similar.length} into ${format}`)
+        : tr(`这些设置用于全部 ${similar.length} 个`, `Use these settings for all ${similar.length}`)}
+    </button>
+  );
+}
+
 /** The one button that starts everything. */
 function Go({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
   const pending = conv.items.filter(isPending);
@@ -329,7 +341,7 @@ function Go({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
         <span className="min-w-0 flex-1 truncate">{tr(`正在转另外 ${busy.length} 个`, `Converting ${busy.length} others`)}</span>
         <button type="button" className="btn btn-raised h-10 rounded-full px-4" onClick={() => busy.forEach((i) => void conv.cancelItem(i.id))}>
           <Stop size={14} weight="fill" />
-          {tr('停止', 'Stop')}
+          {busy.length > 1 ? tr('全部停止', 'Stop all') : tr('停止', 'Stop')}
         </button>
       </div>
     );
@@ -391,10 +403,17 @@ function Working({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
               .join(tr('，', ', '))}
           </p>
         </div>
-        <button type="button" className="btn btn-raised mb-1 h-12 shrink-0 rounded-full px-7" disabled={busy.length === 0} onClick={() => busy.forEach((i) => void conv.cancelItem(i.id))}>
-          <Stop size={14} weight="fill" />
-          {tr('停止', 'Stop')}
-        </button>
+        <div className="mb-1 flex shrink-0 gap-2.5">
+          {busy.length > 1 && isBusy(item) && (
+            <button type="button" className="btn btn-raised h-12 rounded-full px-6" onClick={() => void conv.cancelItem(item.id)}>
+              {tr('只停这个', 'Stop this one')}
+            </button>
+          )}
+          <button type="button" className="btn btn-raised h-12 rounded-full px-7" disabled={busy.length === 0} onClick={() => busy.forEach((i) => void conv.cancelItem(i.id))}>
+            <Stop size={14} weight="fill" />
+            {busy.length > 1 ? tr('全部停止', 'Stop all') : tr('停止', 'Stop')}
+          </button>
+        </div>
       </div>
     </div>
   );
@@ -438,7 +457,7 @@ function Done({
         <div className="min-w-0 flex-1">
           <p className="name truncate text-[clamp(34px,3.6vw,52px)] font-extrabold leading-[1.1] [font-stretch:140%]">{formatBytes(result.outputSize)}</p>
           <p className={`mt-1 truncate font-semibold ${change.smaller ? 'text-good' : 'text-soft'}`}>
-            {tr(`原来 ${formatBytes(result.sourceSize)}，${change.text}`, `Was ${formatBytes(result.sourceSize)}, ${change.text}`)}
+            {[tr(`原来 ${formatBytes(result.sourceSize)}`, `Was ${formatBytes(result.sourceSize)}`), change.text].filter(Boolean).join(tr('，', ', '))}
             <span className="font-normal text-soft">{tr(`，用时 ${seconds(result.durationMs)}`, `, in ${seconds(result.durationMs)}`)}</span>
           </p>
         </div>
@@ -471,7 +490,7 @@ function Done({
           <Also icon={<Repeat size={18} weight="bold" />} onClick={onAgain}>
             {tr('换个格式再转', 'Another format')}
           </Also>
-          <Also icon={<ArrowClockwise size={18} weight="bold" />} onClick={() => void conv.chainOutputToInput(result.jobId)}>
+          <Also icon={<ArrowClockwise size={18} weight="bold" />} onClick={() => void conv.chainOutputToInput(result.jobId, result.savedPath)}>
             {tr('拿结果接着转', 'Convert the result')}
           </Also>
           {finished.length > 1 && (
