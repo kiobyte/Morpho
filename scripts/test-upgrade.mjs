@@ -145,8 +145,6 @@ assert.deepEqual(outside, [], 'The program went online by itself');
 app = await open(after.exe);
 assert.equal(await app.run(`localStorage.getItem('upgrade-test')`), 'kept', 'The window forgets everything when the program is closed');
 await app.run(`localStorage.removeItem('upgrade-test')`);
-<<<<<<< HEAD
-=======
 
 // Only for the trial build: printing and watching in the packaged program
 const printed = await app.run(`(async () => {
@@ -168,11 +166,12 @@ const results = async () => (await fs.readdir(path.join(watched, 'Mutabo Output'
 await until('the new files', async () => (await results()).length >= 25);
 await put('new3', 'changed-text');
 await until('the changed file', async () => (await fs.readFile(path.join(watched, 'Mutabo Output', 'new3.json'), 'utf8')).includes('changed-text'));
+// Renamed after it was converted: that is no new file
+await fs.rename(path.join(watched, 'new5.csv'), path.join(watched, 'another-name.csv'));
 await sleep(8000);
 assert.deepEqual(await results(), Array.from({ length: 25 }, (_, i) => `new${i}.json`).sort(), 'Something was left out or converted twice');
 // TRIAL END
 console.log('TRIAL: the packaged program prints with its own browser, and watches a folder without leaving out or repeating a file');
->>>>>>> 0e50555 (tmp: plain version number for the trial build, and check going back to the release)
 await app.run('app.updateBackgroundSettings({ openAtLogin: false })');
 await app.close();
 // Back to the released version: the rule is still there, and nothing is converted a second time
