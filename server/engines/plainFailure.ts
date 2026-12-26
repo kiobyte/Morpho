@@ -31,3 +31,27 @@ export function syntaxFailure(format: string, text: string, where?: number | 'cu
   if (where === 'cut') return new Error(`${format} 内容不完整，可能是没有下载完`);
   return new Error(where ? `${format} 写法有误，请看第 ${where} 行` : `${format} 写法有误`);
 }
+
+const UNREACHABLE = '没有权限读写，或者文件正被别的程序打开';
+const GONE = '文件或文件夹不在了，可能被移走、改名或删除了';
+const SYSTEM: Partial<Record<string, string>> = {
+  ENOSPC: '磁盘空间不足',
+  EDQUOT: '磁盘空间不足',
+  EACCES: UNREACHABLE,
+  EPERM: UNREACHABLE,
+  EROFS: UNREACHABLE,
+  EBUSY: UNREACHABLE,
+  ENOENT: GONE,
+  ENOTDIR: GONE,
+  EIO: '读写出错，存放文件的磁盘可能断开了',
+};
+
+/** What a failure of the system ("ENOSPC: no space left on device, write") means; undefined for every other one. */
+export function systemReason(err: unknown): string | undefined {
+  if (!(err instanceof Error)) return undefined;
+  const { code } = err as NodeJS.ErrnoException;
+  return code && err.message.startsWith(`${code}: `) ? SYSTEM[code] : undefined;
+}
+
+/** What went wrong, in the words that the user gets to read. */
+export const reasonOf = (err: unknown, otherwise: string): string => systemReason(err) ?? (err instanceof Error ? err.message : otherwise);
