@@ -164,8 +164,14 @@ export class PipelineEngine {
     return valid;
   }
 
-  private persist(list: PipelineDefinition[]): Promise<void> {
-    return this.file.save(list);
+  /** What cannot be saved is taken back, so that the list shows what is there after the next start. */
+  private async persist(list: PipelineDefinition[], undo: () => void): Promise<void> {
+    try {
+      await this.file.save(list);
+    } catch (err) {
+      undo();
+      throw err;
+    }
   }
 
   async list(): Promise<{ pipelines: PipelineDefinition[]; templates: PipelineDefinition[] }> {
@@ -200,7 +206,7 @@ export class PipelineEngine {
       updatedAt: now,
     };
     list.unshift(def);
-    await this.persist(list);
+    await this.persist(list, () => list.splice(list.indexOf(def), 1));
     return def;
   }
 
@@ -230,7 +236,7 @@ export class PipelineEngine {
       updatedAt: Date.now(),
     };
     list[idx] = updated;
-    await this.persist(list);
+    await this.persist(list, () => (list[list.indexOf(updated)] = cur));
     return updated;
   }
 
@@ -241,8 +247,8 @@ export class PipelineEngine {
     const list = await this.ensureLoaded();
     const idx = list.findIndex((p) => p.id === id);
     if (idx < 0) return false;
-    list.splice(idx, 1);
-    await this.persist(list);
+    const [deleted] = list.splice(idx, 1);
+    await this.persist(list, () => list.splice(idx, 0, deleted));
     return true;
   }
 

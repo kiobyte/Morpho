@@ -1,5 +1,5 @@
 import { MissingToolError } from './missingTool.js';
-import { spawn } from 'node:child_process';
+import { startProgram, versionOf } from './startProgram.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
@@ -48,35 +48,9 @@ export const detectFfmpeg = () => ffmpegDetection.get();
 export const detectHardwareEncoders = () => hwEncoderDetection.get();
 
 async function findFfmpeg(): Promise<FfmpegDetection> {
-  const resolved = resolveBinaryWithSource('ffmpeg');
-  return new Promise((resolve) => {
-    const proc = spawn(resolved.command, ['-version'], { windowsHide: true });
-    let out = '';
-    proc.stdout.on('data', (d) => (out += d.toString()));
-    // Generous: right after signing in, a slow disk needs its time for a program of this size
-    const timer = setTimeout(() => {
-      proc.kill();
-      resolve({ available: false, source: 'missing' });
-    }, 30_000);
-    proc.on('error', () => {
-      clearTimeout(timer);
-      resolve({ available: false, source: 'missing' });
-    });
-    proc.on('close', (code) => {
-      clearTimeout(timer);
-      if (code === 0) {
-        const firstLine = out.split(/\r?\n/)[0]?.trim() || 'FFmpeg';
-        resolve({
-          available: true,
-          version: firstLine,
-          source: resolved.source,
-          ffmpegPath: resolved.command,
-        });
-      } else {
-        resolve({ available: false, source: 'missing' });
-      }
-    });
-  });
+  const { command, source } = resolveBinaryWithSource('ffmpeg');
+  const version = await versionOf(command);
+  return version ? { available: true, version, source, ffmpegPath: command } : { available: false, source: 'missing' };
 }
 
 /**
@@ -85,7 +59,7 @@ async function findFfmpeg(): Promise<FfmpegDetection> {
 async function probeHardwareEncoderUsable(encoderName: string): Promise<boolean> {
   const ffmpegBin = resolveFfmpegCommand();
   return new Promise((resolve) => {
-    const proc = spawn(
+    const proc = startProgram(
       ffmpegBin,
       [
         '-hide_banner',
@@ -130,7 +104,7 @@ async function findHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
 
   // First inspect ffmpeg -encoders list so we only probe encoders compiled into this binary
   const encoderListText = await new Promise<string>((resolve) => {
-    const proc = spawn(resolveFfmpegCommand(), ['-hide_banner', '-encoders'], { windowsHide: true });
+    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-encoders'], { windowsHide: true });
     let out = '';
     proc.stdout.on('data', (d) => (out += d.toString()));
     proc.on('error', () => resolve(''));
@@ -194,12 +168,15 @@ async function findHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
   return found;
 }
 
+/** A file on a slow share takes its time, but a program that never ends must not hold up everything. */
+export const PROBE_TIME_LIMIT_MS = 20_000;
+
 export async function probeMediaMetadata(filePath: string): Promise<FileMetadata | undefined> {
   return new Promise((resolve) => {
-    const proc = spawn(
+    const proc = startProgram(
       resolveFfprobeCommand(),
       ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
-      { windowsHide: true }
+      { windowsHide: true, timeout: PROBE_TIME_LIMIT_MS }
     );
     let out = '';
     proc.stdout.on('data', (d) => (out += d.toString()));
@@ -255,7 +232,7 @@ export async function runFfmpeg(
   }
 
   return new Promise((resolve, reject) => {
-    const proc = spawn(resolveFfmpegCommand(), ['-hide_banner', ...args], { windowsHide: true });
+    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', ...args], { windowsHide: true });
     let stderrTail = '';
     let aborted = false;
 
@@ -283,7 +260,7 @@ export async function runFfmpeg(
       signal?.removeEventListener('abort', onAbort);
       if (aborted) reject(new ConversionCancelledError());
       else if ((err as NodeJS.ErrnoException).code === 'ENOENT') reject(new MissingToolError('ffmpeg'));
-      else reject(new Error(`FFmpeg 启动失败: ${err.message}`));
+      else reject(new MissingToolError('ffmpeg', true)); // there, but Windows cannot start it
     });
     proc.on('close', (code) => {
       signal?.removeEventListener('abort', onAbort);
@@ -292,7 +269,10 @@ export async function runFfmpeg(
       } else if (code === 0) {
         resolve();
       } else {
-        reject(new Error(`FFmpeg 退出码 ${code}: ${stderrTail.slice(-400)}`));
+        // It is the file in most cases. A damaged program fails at anything, even at telling its version
+        void versionOf(resolveFfmpegCommand()).then((works) =>
+          reject(works ? new Error(`FFmpeg 退出码 ${code}: ${stderrTail.slice(-400)}`) : new MissingToolError('ffmpeg', true))
+        );
       }
     });
   });

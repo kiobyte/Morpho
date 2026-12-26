@@ -379,6 +379,7 @@ const ENGLISH: Record<string, string> = {
   '压缩包内未找到 ffmpeg.exe 或 ffprobe.exe': 'The download does not contain ffmpeg.exe and ffprobe.exe',
   '解压结果中未找到 {}': 'The download does not contain {}',
   '这一步要用 {}，这台电脑上还没有。到“设置”里的“转换用的组件”装上就能用': 'This needs {}, which is not on this computer yet. Install it in Settings under Components',
+  '{} 打不开，可能已经损坏。到“设置”里的“转换用的组件”重新装一次就能用': '{} does not start and may be damaged. Install it again in Settings under Components',
   '已下载 7z.exe，但运行校验失败': '7-Zip was downloaded but does not run',
   下载长时间没有响应: 'the download does not answer',
   'SHA-256 校验不匹配': 'the download does not match its checksum',

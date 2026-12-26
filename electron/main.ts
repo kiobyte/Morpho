@@ -1,7 +1,7 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, screen, session, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, net, Notification, screen, session, shell, Tray } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { existsSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -713,6 +713,9 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
   serverClose = handle.close;
   watchManager = handle.watchManager;
   internalApiUrl = handle.url;
+  // Another program has the port. The page stays at its address all the same, where its history and settings are kept
+  const movedFrom = !isDev && handle.port !== ENGINE_PORT ? `http://127.0.0.1:${ENGINE_PORT}` : undefined;
+  if (movedFrom) answerInPlaceOf(movedFrom, handle.url);
 
   // Automatically inject the per-session local engine token for Electron renderer requests (fetch/SSE/img/audio/iframe)
   const localOrigins = [
@@ -728,7 +731,21 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
     }
   );
 
-  return { url: handle.url, port: handle.port };
+  return { url: movedFrom ?? handle.url, port: handle.port };
+}
+
+/** What the page asks for at `address` is fetched from the engine. Nothing goes to the program that listens there. */
+function answerInPlaceOf(address: string, engineUrl: string): void {
+  session.defaultSession.protocol.handle('http', (request) => {
+    const to = request.url.startsWith(`${address}/`) ? engineUrl + request.url.slice(address.length) : request.url;
+    const headers = new Headers(request.headers);
+    if (to !== request.url) {
+      headers.set('X-Mutabo-Token', internalAuthToken);
+      if (headers.get('origin') === address) headers.set('origin', engineUrl);
+    }
+    const { method, body, signal } = request;
+    return net.fetch(to, { method, headers, signal, bypassCustomProtocolHandlers: true, ...(body ? { body, duplex: 'half' } : {}) } as RequestInit);
+  });
 }
 
 function keepOnAppPages({ webContents }: BrowserWindow): void {
@@ -1249,6 +1266,20 @@ function zoomTo(level: number): void {
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
+  // Mutabo is running already and comes to the front. Or its folder cannot be written to, which would go unnoticed
+  const folder = app.getPath('userData');
+  try {
+    const probe = path.join(folder, `${process.pid}.tmp`);
+    writeFileSync(probe, '');
+    rmSync(probe);
+  } catch (err) {
+    language = app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
+    dialog.showErrorBox(
+      say('Mutabo 没能启动', 'Mutabo could not start'),
+      `${say('它放设置的文件夹写不进去，看看是不是磁盘满了，或者没有权限：', 'It cannot write to the folder with its settings. The disk may be full, or you may lack the permission: ')}\n${folder}\n\n${(err as Error).message}`
+    );
+    app.exit(1);
+  }
   app.quit();
 } else {
   app.on('second-instance', () => {
