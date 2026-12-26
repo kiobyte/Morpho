@@ -15,6 +15,7 @@ import type {
   PdfImageEncoding,
   PdfImagePageSize,
   PdfSplitMode,
+  SoughtTool,
 } from '../shared/types.js';
 import {
   CONVERSION_MAP,
@@ -37,6 +38,8 @@ import {
   ConversionCancelledError,
   detectFfmpeg,
   detectHardwareEncoders,
+  ffmpegDetection,
+  hwEncoderDetection,
   resetFfmpegCache,
 } from './engines/mediaEngine.js';
 import { MissingToolError } from './engines/missingTool.js';
@@ -51,9 +54,11 @@ import {
   getSevenZipInstallState,
   installManagedSevenZip,
   resetSevenZipCache,
+  sevenZipDetection,
 } from './engines/sevenZipLocator.js';
-import { detectOcrCapabilities } from './engines/ocrEngine.js';
-import { detectLibreOffice } from './engines/officeLocator.js';
+import type { Detection } from './engines/detection.js';
+import { ocrDetection } from './engines/ocrEngine.js';
+import { libreOfficeDetection } from './engines/officeLocator.js';
 import { findHeadlessBrowser } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
 import { batchZip } from './engines/batchZip.js';
@@ -191,6 +196,15 @@ function describeRequestError(err: RequestError): { status: number; error: strin
   return { status, error: status === 404 ? '内容不存在' : status < 500 ? '请求无效' : '本地引擎内部错误' };
 }
 
+/** What Mutabo uses if this computer has it. */
+const SOUGHT: Record<SoughtTool, Pick<Detection<unknown>, 'known' | 'open' | 'get'>> = {
+  ffmpeg: ffmpegDetection,
+  gpu: hwEncoderDetection,
+  '7zip': sevenZipDetection,
+  ocr: ocrDetection,
+  libreoffice: libreOfficeDetection,
+};
+
 export async function startMutaboServer(options: {
   projectRoot: string;
   port?: number;
@@ -208,6 +222,8 @@ export async function startMutaboServer(options: {
     resetFfmpegCache();
     resetSevenZipCache();
   }
+  // Now, while there is no window yet: starting programs would hold up its first picture
+  for (const tool of Object.values(SOUGHT)) void tool.get();
   const app = express();
   let activePort = port;
 
@@ -338,40 +354,67 @@ export async function startMutaboServer(options: {
   }
 
   // 1. Capabilities (FFmpeg + GPU, 7-Zip, Native/Offline OCR, LibreOffice Bridge, Headless PDF)
-  app.get('/api/capabilities', async (_req, res) => {
-    const [ff, sz, ocr, lo] = await Promise.all([
-      detectFfmpeg(),
-      detectSevenZip(),
-      detectOcrCapabilities(),
-      detectLibreOffice(),
-    ]);
-    const hwEncoders = ff.available ? await detectHardwareEncoders() : [];
-    const chromePdf = Boolean(findHeadlessBrowser());
-    const totalPaths = Object.values(CONVERSION_MAP).reduce((acc, list) => acc + list.length, 0);
+  /** What is known by now about the programs on this computer. */
+  function foundSoFar() {
+    const ff = ffmpegDetection.known;
+    const sz = sevenZipDetection.known;
+    const ocr = ocrDetection.known;
+    const lo = libreOfficeDetection.known;
+    return {
+      ffmpegAvailable: ff?.available ?? false,
+      ffmpegVersion: ff?.version,
+      ffmpegSource: ff?.source,
+      ffmpegPath: ff?.ffmpegPath,
+      sevenZipAvailable: sz?.available ?? false,
+      sevenZipVersion: sz?.version,
+      sevenZipSource: sz?.source,
+      sevenZipPath: sz?.available ? sz.command : undefined,
+      ocrAvailable: ocr?.available ?? false,
+      ocrEngine: ocr?.engine,
+      ocrLanguages: ocr?.languages,
+      libreOfficeAvailable: lo?.available ?? false,
+      libreOfficeVersion: lo?.version,
+      libreOfficePath: lo?.command,
+      hwEncoders: hwEncoderDetection.known ?? [],
+      chromePdfAvailable: Boolean(findHeadlessBrowser()),
+      notices: [presetStore.notice, pipelineEngine.notice, watchManager.notice].filter((n) => n !== undefined),
+    };
+  }
 
+  let windows = 0;
+  /**
+   * Waits until every program has been looked for. The window does not want to: with an empty `waiting` it gets at once
+   * what is known, and with the names of programs in it, what changed as soon as one of them is known.
+   */
+  app.get('/api/capabilities', async (req, res) => {
+    const { waiting } = req.query;
+    const all = Object.values(SOUGHT);
+    if (waiting === undefined) {
+      do {
+        await Promise.all(all.map((tool) => tool.get()));
+      } while (all.some((tool) => tool.known === undefined)); // one was installed meanwhile
+    } else if (waiting === '') {
+      // Later windows look again for what was missing
+      if (windows++ > 0) for (const tool of all) void tool.get();
+    } else {
+      const names = String(waiting).split(',');
+      const named = Object.entries(SOUGHT).flatMap(([name, tool]) => (names.includes(name) ? [tool] : []));
+      if (named.length > 0 && named.every((tool) => tool.open)) await Promise.race(named.map((tool) => tool.get()));
+    }
+
+    const looking = (Object.keys(SOUGHT) as SoughtTool[]).filter((name) => SOUGHT[name].open);
+    const found = { ...foundSoFar(), looking: waiting === undefined ? undefined : looking };
+    if (waiting) {
+      res.json(found);
+      return;
+    }
     const payload: EngineCapabilities = {
-      ffmpegAvailable: ff.available,
-      ffmpegVersion: ff.version,
-      ffmpegSource: ff.source,
-      ffmpegPath: ff.ffmpegPath,
-      sevenZipAvailable: sz.available,
-      sevenZipVersion: sz.version,
-      sevenZipSource: sz.source,
-      sevenZipPath: sz.available ? sz.command : undefined,
-      ocrAvailable: ocr.available,
-      ocrEngine: ocr.engine,
-      ocrLanguages: ocr.languages,
-      libreOfficeAvailable: lo.available,
-      libreOfficeVersion: lo.version,
-      libreOfficePath: lo.command,
-      hwEncoders,
-      chromePdfAvailable: chromePdf,
+      ...found,
       totalFormats: FORMAT_REGISTRY.length,
-      totalPaths,
+      totalPaths: Object.values(CONVERSION_MAP).reduce((acc, list) => acc + list.length, 0),
       formats: FORMAT_REGISTRY,
       conversionMap: CONVERSION_MAP,
       samples: SAMPLE_PRESETS,
-      notices: [presetStore.notice, pipelineEngine.notice, watchManager.notice].filter((n) => n !== undefined),
     };
     res.json(payload);
   });

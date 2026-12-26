@@ -13,6 +13,7 @@ import type {
 import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import type { SkippedFile } from '../../shared/skippedFiles';
 import { plural, said, tr } from '../i18n/lang';
+import { askCapabilities } from '../utils/capabilities';
 import { readFiles, type Picked } from '../utils/readFiles';
 import { runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
@@ -199,13 +200,25 @@ export function useConverter() {
     }
   }, []);
 
+  /** Shows the page at once, and fills in the programs on this computer as they are found. */
+  const loadCapabilities = useCallback(async () => {
+    try {
+      await askCapabilities((news) => {
+        setCapabilities((prev) => ({ ...prev, ...news }) as EngineCapabilities);
+        setLoadingCaps(false);
+      });
+    } catch {
+      setLoadingCaps(false);
+    }
+  }, []);
+
   useEffect(() => {
-    void refreshCapabilities();
+    void loadCapabilities();
 
     window.mutaboDesktop?.getInfo().then((info) => {
       if (info.defaultOutputDir) setDefaultOutputDir(info.defaultOutputDir);
     });
-  }, [refreshCapabilities]);
+  }, [loadCapabilities]);
 
   const hydrateUploaded = useCallback(
     (
@@ -797,7 +810,10 @@ export function useConverter() {
   useEffect(() => {
     const has = { ffmpeg: capabilities?.ffmpegAvailable, '7zip': capabilities?.sevenZipAvailable };
     const ready = waitingRef.current.filter((it) => has[it.needs!]);
-    if (ready.length > 0) void convertQueue(ready);
+    if (ready.length === 0) return;
+    // Capabilities can change again before all of them had their turn
+    setItems((prev) => prev.map((it) => (ready.some((r) => r.id === it.id) ? { ...it, status: 'queued', progress: 0, stageMessage: tr('排队中', 'Waiting') } : it)));
+    void convertQueue(ready);
   }, [capabilities, convertQueue]);
 
   const reconvertAll = useCallback(async () => {
@@ -1059,6 +1075,7 @@ export function useConverter() {
     clearQueue,
     clearHistory,
     removeHistory,
+    loadCapabilities,
     refreshCapabilities,
     recordResults,
     cancelItem,
