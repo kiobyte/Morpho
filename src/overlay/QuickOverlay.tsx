@@ -10,6 +10,7 @@ import { BrandMark } from '../ui/BrandMark';
 import { SETTLE } from '../ui/motion';
 import { useSize } from '../ui/useSize';
 import { shortTag } from '../utils/formatUtils';
+import { runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
 import { folderName, parentFolder } from '../views/Saving';
 import { ScaleRing } from './ScaleRing';
@@ -161,17 +162,12 @@ export function QuickOverlay() {
       const { file, action } = jobs[i];
       const jobId = `q-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
       running.add(jobId);
-      const stream = new EventSource(`/api/progress/${jobId}`);
-      stream.onmessage = (e) => {
-        const { progress } = JSON.parse(e.data) as { progress?: number };
+      const body = { uploadId: file.uploadId, targetFormat: action.format, options: action.options, namingTemplate: action.namingTemplate, batchSeq: i + 1, jobId, outputMode: 'source' };
+      const onProgress = ({ progress }: { progress?: number }) => {
         if (progress !== undefined) report(i, progress / 100);
       };
       try {
-        const res = await fetch('/api/convert', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ uploadId: file.uploadId, targetFormat: action.format, options: action.options, namingTemplate: action.namingTemplate, batchSeq: i + 1, jobId, outputMode: 'source' }),
-        });
+        const res = await runJob('/api/convert', jobId, body, onProgress);
         const data = (await res.json()) as { result?: ConversionResult; error?: string };
         if (!data.result) throw new Error(data.error);
         outcome[i] = data.result;
@@ -179,7 +175,6 @@ export function QuickOverlay() {
         // The other files can still be fine
         if (!stopped) state.failed.push({ file, reason: err instanceof Error && err.message ? said(err.message) : tr('没有转成', 'Could not be converted') });
       }
-      stream.close();
       running.delete(jobId);
       state.done++;
       report(i, 1);
