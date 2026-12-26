@@ -636,6 +636,21 @@ describe('Watch rules', { concurrency: true }, () => {
     assert.equal(await exists(path.join(first, 'Mutabo Output')), false);
   });
 
+  it('converts a new file however often its folder is checked', async () => {
+    const { watcher } = await openManager('often');
+    const dir = await folder('often');
+    const rule = await watcher.create({ name: 'often', watchDir: dir, targetFormat: 'json' });
+    await fs.writeFile(path.join(dir, 'new.csv'), 'a\n1\n');
+    let checking = true;
+    const checks = (async () => {
+      for (; checking; await sleep(50)) await watcher.pollRule(rule.id);
+    })();
+    const converted = await until(async () => (await count(path.join(dir, 'Mutabo Output'))) === 1, 15_000);
+    checking = false;
+    await checks;
+    assert.ok(converted);
+  });
+
   it('goes through a large folder in turns and misses nothing', async () => {
     const { watcher, presets, store } = await openManager('large');
     const dir = await folder('large');
