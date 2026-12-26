@@ -64,6 +64,8 @@ import {
 } from './engines/watchFolderEngine.js';
 import { PipelineEngine, PipelineValidationError } from './engines/pipelineEngine.js';
 import { copyWithoutOverwrite } from './engines/safeFiles.js';
+import { mapAtOnce } from './engines/mapAtOnce.js';
+import { describeSkipped, type SkippedFile } from '../shared/skippedFiles.js';
 import type { PipelineStep, PipelineStepEvent, WatchActivityEvent } from '../shared/types.js';
 
 export interface MutaboServerHandle {
@@ -91,26 +93,17 @@ function decodeUploadedFilename(raw: string): string {
   }
 }
 
-interface SkippedFile {
-  name: string;
-  reason: string;
-}
-
 async function sniffOrSkip(filePath: string, name: string, skipped: SkippedFile[], mimeType?: string) {
   try {
     return await sniffFileFormat(filePath, name, mimeType);
   } catch (err) {
     if (err instanceof UnsupportedFileError) skipped.push({ name, reason: err.message });
-    else skipped.push({ name, reason: `无法读取（${describeWriteError(err)}）` });
+    else skipped.push(unreadable(name, err));
     return null;
   }
 }
 
-function describeSkipped(skipped: SkippedFile[]): string | undefined {
-  if (skipped.length === 0) return undefined;
-  const more = skipped.length > 1 ? `（另有 ${skipped.length - 1} 个文件也无法使用）` : '';
-  return `${skipped[0].name}：${skipped[0].reason}${more}`;
-}
+const unreadable = (name: string, err: unknown): SkippedFile => ({ name, reason: `无法读取（${describeWriteError(err)}）` });
 
 /** Why a folder could not be written to, in the user's words. */
 function describeWriteError(err: unknown): string {
@@ -174,6 +167,9 @@ const APP_CONTENT_POLICY = [
   "form-action 'none'",
   "frame-ancestors 'none'",
 ].join('; ');
+
+/** Looking into a video or a sound takes a process of its own. More of them at once are hardly faster and hold up everything else. */
+const FILES_READ_AT_ONCE = 8;
 
 const TEMP_FILE_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
@@ -317,6 +313,28 @@ export async function startMutaboServer(options: {
     };
   }
 
+  /** Takes in files where they are. What can be used and what cannot are both in the order of `paths`. */
+  async function registerPaths(paths: string[]) {
+    const read = await mapAtOnce(paths, FILES_READ_AT_ONCE, async (filePath) => {
+      const skipped: SkippedFile[] = [];
+      const st = filePath ? await fs.stat(filePath).catch(() => null) : null;
+      if (!st?.isFile()) return { skipped };
+      const name = path.basename(filePath);
+      const sniffed = await sniffOrSkip(filePath, name, skipped);
+      if (!sniffed) return { skipped };
+      const mime = FORMAT_BY_ID[sniffed.formatId]?.mimeTypes[0] || 'application/octet-stream';
+      try {
+        const record = await manager.registerUpload(filePath, name, sniffed.formatId, mime, sniffed.detection);
+        nativeSourcePaths.set(record.id, filePath);
+        return { record, skipped };
+      } catch (err) {
+        // Gone since it was looked at: the other files are still there
+        return { skipped: [unreadable(name, err)] };
+      }
+    });
+    return { records: read.flatMap((r) => r.record ?? []), skipped: read.flatMap((r) => r.skipped) };
+  }
+
   // 1. Capabilities (FFmpeg + GPU, 7-Zip, Native/Offline OCR, LibreOffice Bridge, Headless PDF)
   app.get('/api/capabilities', async (_req, res) => {
     const [ff, sz, ocr, lo] = await Promise.all([
@@ -410,26 +428,12 @@ export async function startMutaboServer(options: {
         res.status(400).json({ error: '未选择任何本地文件路径' });
         return;
       }
-      const results = [];
-      const skipped: SkippedFile[] = [];
-      for (const rawPath of paths) {
-        if (!rawPath || !existsSync(rawPath)) continue;
-        const st = await fs.stat(rawPath);
-        if (!st.isFile()) continue;
-        const cleanName = path.basename(rawPath);
-        const sniffed = await sniffOrSkip(rawPath, cleanName, skipped);
-        if (!sniffed) continue;
-        const sourceFormat = sniffed.formatId;
-        const mime = FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream';
-        const record = await manager.registerUpload(rawPath, cleanName, sourceFormat, mime, sniffed.detection);
-        nativeSourcePaths.set(record.id, rawPath);
-        results.push(serializeUpload(record, rawPath));
-      }
-      if (results.length === 0) {
-        res.status(400).json({ error: describeSkipped(skipped) ?? '所选路径中不包含可读取的文件' });
+      const { records, skipped } = await registerPaths(paths);
+      if (records.length === 0) {
+        res.status(400).json({ error: describeSkipped(skipped) ?? '所选路径中不包含可读取的文件', skipped });
         return;
       }
-      res.json({ files: results, skipped });
+      res.json({ files: records.map((record) => serializeUpload(record, record.filePath)), skipped });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '本地路径装载失败' });
     }
@@ -444,36 +448,18 @@ export async function startMutaboServer(options: {
         return;
       }
 
-      const skipped: SkippedFile[] = [];
-      const inspect = async (rawPath: string) => {
-        const st = rawPath ? await fs.stat(rawPath).catch(() => null) : null;
-        if (!st?.isFile()) return null;
-        const cleanName = path.basename(rawPath);
-        const sniffed = await sniffOrSkip(rawPath, cleanName, skipped);
-        if (!sniffed) return null;
-        const sourceFormat = sniffed.formatId;
-        const fmtDef = FORMAT_BY_ID[sourceFormat];
-        const mime = fmtDef?.mimeTypes[0] || 'application/octet-stream';
-        const record = await manager.registerUpload(rawPath, cleanName, sourceFormat, mime, sniffed.detection);
-        nativeSourcePaths.set(record.id, rawPath);
-        return {
-          uploadId: record.id,
-          nativePath: rawPath,
-          originalName: cleanName,
-          sourceFormat,
-          sourceLabel: fmtDef?.label || sourceFormat.toUpperCase(),
-          category: getCategoryForFormat(sourceFormat),
-          size: record.size,
-          detection: record.detection,
-          folderPath: path.dirname(rawPath),
-        };
-      };
-      // Someone is waiting for the wheel, so not one after the other
-      const inspected: Array<NonNullable<Awaited<ReturnType<typeof inspect>>>> = [];
-      for (let i = 0; i < paths.length; i += 16) {
-        const some = await Promise.all(paths.slice(i, i + 16).map(inspect));
-        inspected.push(...some.filter((file) => file !== null));
-      }
+      const { records, skipped } = await registerPaths(paths);
+      const inspected = records.map(({ id, filePath, originalName, sourceFormat, size, detection }) => ({
+        uploadId: id,
+        nativePath: filePath,
+        originalName,
+        sourceFormat,
+        sourceLabel: FORMAT_BY_ID[sourceFormat]?.label || sourceFormat.toUpperCase(),
+        category: getCategoryForFormat(sourceFormat),
+        size,
+        detection,
+        folderPath: path.dirname(filePath),
+      }));
 
       if (inspected.length === 0) {
         res.status(400).json({ error: describeSkipped(skipped) ?? '所选路径中不包含可读取的文件' });

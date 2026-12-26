@@ -125,7 +125,7 @@ export function Pipeline({ pipeline, conv, reaching, dropRef, onInspect }: Pipel
                 {tr('停止', 'Stop')}
               </button>
             ) : (
-              <button type="button" className="btn btn-main h-[52px] rounded-full px-8 text-[16px]" disabled={inputs.length === 0 || active === 0} onClick={() => void pipeline.run()}>
+              <button type="button" className="btn btn-main h-[52px] rounded-full px-8 text-[16px]" disabled={inputs.length === 0 || active === 0 || pipeline.reading} onClick={() => void pipeline.run()}>
                 {inputs.length === 0 ? tr('先放文件', 'Add files first') : tr(`跑一遍 ${inputs.length} 个文件`, `Run ${plural(inputs.length, 'file')}`)}
               </button>
             )}

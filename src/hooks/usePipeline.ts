@@ -24,12 +24,15 @@ export function usePipeline(conv: Converter) {
   const [dirty, setDirty] = useState(false);
 
   const [inputs, setInputs] = useState<PipelineInput[]>([]);
-  const [reading, setReading] = useState(false);
+  const [readings, setReadings] = useState(0); // several selections can be read at once
+  const reading = readings > 0;
+  const setReading = (on: boolean) => setReadings((n) => n + (on ? 1 : -1));
   const [runId, setRunId] = useState<string | null>(null);
   const [events, setEvents] = useState<Record<string, PipelineStepEvent>>({});
   const [result, setResult] = useState<PipelineRunResult | null>(null);
   const [error, setError] = useState('');
 
+  const emptiedRef = useRef(0);
   const convRef = useRef(conv);
   convRef.current = conv;
 
@@ -116,7 +119,7 @@ export function usePipeline(conv: Converter) {
   const addFiles = async (picked: Picked) => {
     setReading(true);
     try {
-      const { files, skipped } = await readFiles(picked, addInputs);
+      const { files, skipped } = await readFiles(picked, addInputs, emptiedRef);
       convRef.current.reportSkipped(files.length, skipped);
     } catch (err) {
       fail(err, tr('没能读取文件', 'Could not read the files'));
@@ -138,6 +141,7 @@ export function usePipeline(conv: Converter) {
     }
   };
   const removeInput = (id?: string) => {
+    if (!id) emptiedRef.current++;
     setInputs((prev) => (id ? prev.filter((f) => f.id !== id) : []));
     forgetRun();
   };
