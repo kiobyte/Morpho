@@ -29,6 +29,18 @@ export function copyWithoutOverwrite(srcPath: string, destDir: string, fileName:
   return createWithoutOverwrite(destDir, fileName, (candidate) => fs.copyFile(srcPath, candidate, fsConstants.COPYFILE_EXCL));
 }
 
+/** Puts a copy of `srcPath` in the place of `destPath`, which stays as it is until the copy is complete. */
+export async function replaceWithCopy(srcPath: string, destPath: string): Promise<void> {
+  const copy = path.join(path.dirname(destPath), `.${nanoid(10)}.part`);
+  try {
+    await fs.copyFile(srcPath, copy, fsConstants.COPYFILE_EXCL);
+    await fs.rename(copy, destPath);
+  } catch (err) {
+    await fs.unlink(copy).catch(() => {});
+    throw err;
+  }
+}
+
 /** Moves a file within its disk. It stays where it is when that fails. */
 export async function moveWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
   // Renaming replaces whatever has the name, so an empty file takes the free name first

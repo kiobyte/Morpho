@@ -6,6 +6,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 
 import { PresetStore } from '../dist-server/server/engines/presetStore.js';
+import { replaceWithCopy } from '../dist-server/server/engines/safeFiles.js';
 import { WatchFolderManager } from '../dist-server/server/engines/watchFolderEngine.js';
 import { createConverter } from './helpers/convert.mjs';
 
@@ -198,6 +199,93 @@ describe('Watch rules', { concurrency: true }, () => {
     assert.equal((await tree()).length, 13);
   });
 
+  it('tries again by itself when what stood in the way is gone, and says so once', async () => {
+    const { watcher } = await openManager('obstacle');
+    const dir = await folder('obstacle', 'in');
+    const out = path.join(converter.work, 'obstacle', 'out');
+    await fs.writeFile(out, 'a file where the folder for the results should be');
+    await watcher.create({ name: 'obstacle', watchDir: dir, outputDir: out, targetFormat: 'webp' });
+    await fs.writeFile(path.join(dir, 'a.png'), png);
+    await fs.writeFile(path.join(dir, 'damaged.png'), png.subarray(0, 60));
+    const errors = async () => (await watcher.list()).activity.filter((e) => e.status === 'error');
+    assert.ok(await until(async () => (await errors()).length === 2));
+    await sleep(9000);
+    assert.deepEqual((await errors()).map((e) => e.fileName).sort(), ['a.png', 'damaged.png'], 'told more than once');
+    const [rule] = (await watcher.list()).rules;
+    assert.equal(rule.waiting?.count, 1, 'only the file that has a chance is tried again');
+    assert.match(rule.waiting.reason, /自动再试/);
+
+    await fs.unlink(out);
+    assert.ok(await until(async () => (await list(out)).join() === 'a.webp', 40_000));
+    await sleep(500);
+    assert.equal((await watcher.list()).rules[0].waiting, undefined);
+  });
+
+  it('gives another file with the name of an earlier one a result of its own', async () => {
+    const { watcher, presets, store } = await openManager('same-name');
+    const dir = await folder('same-name');
+    const out = path.join(dir, 'Mutabo Output');
+    const away = await folder('same-name-away');
+    const scan = path.join(dir, 'scan.png');
+    await watcher.create({ name: 'scans', watchDir: dir, includeSubdirs: true, targetFormat: 'webp' });
+    await fs.writeFile(scan, png);
+    assert.ok(await until(async () => (await count(out)) === 1));
+    const first = await fs.readFile(path.join(out, 'scan.webp'));
+
+    // Saving over a file replaces its result, also when a program does it by way of another file
+    await sleep(3000);
+    await fs.writeFile(path.join(dir, 'scan.png.tmp'), await sharp(png).negate().png().toBuffer());
+    await fs.rename(path.join(dir, 'scan.png.tmp'), scan);
+    assert.ok(await until(async () => !first.equals(await fs.readFile(path.join(out, 'scan.webp')))));
+    assert.deepEqual(await list(out), ['scan.webp']);
+    const second = await fs.readFile(path.join(out, 'scan.webp'));
+
+    await sleep(3000);
+    await fs.rename(scan, path.join(away, 'scan.png'));
+    await sleep(6000);
+    await fs.writeFile(scan, png);
+    assert.ok(await until(async () => (await count(out)) === 2));
+    assert.ok(second.equals(await fs.readFile(path.join(out, 'scan.webp'))), 'the result of the first scan is lost');
+
+    // Moved away and back is not new, and neither is what lies in the bin of a drive
+    await sleep(3000);
+    await fs.rename(scan, path.join(away, 'later.png'));
+    await sleep(6000);
+    await fs.rename(path.join(away, 'later.png'), scan);
+    await fs.mkdir(path.join(dir, '$RECYCLE.BIN'));
+    await fs.writeFile(path.join(dir, '$RECYCLE.BIN', '$R1.png'), png);
+    await sleep(6000);
+    assert.equal(await count(out), 2);
+
+    // Ended without a chance to save: what was converted last is still known
+    await fs.writeFile(path.join(dir, 'last.png'), png);
+    assert.ok(await until(async () => (await list(out)).includes('last.webp')));
+    await sleep(700);
+    const copy = await folder('store', 'same-name-killed');
+    await fs.cp(store, copy, { recursive: true });
+    const memory = JSON.parse(await fs.readFile(path.join(copy, 'watch-files.json'), 'utf8'));
+    memory[0].files = memory[0].files.filter(([name]) => name !== 'last.png');
+    await fs.writeFile(path.join(copy, 'watch-files.json'), JSON.stringify(memory));
+    watcher.dispose();
+    const reopened = new WatchFolderManager(copy, converter.manager, presets);
+    open.push(reopened);
+    await reopened.init();
+    await sleep(6000);
+    assert.equal(await count(out), 3);
+  });
+
+  it('keeps an earlier result until the new one is complete', async () => {
+    const dir = await folder('replace');
+    const result = path.join(dir, 'a.webp');
+    await fs.writeFile(result, 'earlier');
+    await assert.rejects(replaceWithCopy(path.join(dir, 'missing'), result));
+    assert.equal(await fs.readFile(result, 'utf8'), 'earlier');
+    await fs.writeFile(path.join(dir, 'new'), 'new');
+    await replaceWithCopy(path.join(dir, 'new'), result);
+    assert.equal(await fs.readFile(result, 'utf8'), 'new');
+    assert.deepEqual((await list(dir)).sort(), ['a.webp', 'new']);
+  });
+
   it('knows a result of its own that the user has renamed', async () => {
     const { watcher } = await openManager('own-renamed');
     const dir = await folder('own-renamed');
@@ -211,6 +299,9 @@ describe('Watch rules', { concurrency: true }, () => {
     await fs.rename(path.join(dir, 'a.png'), path.join(dir, 'c.png'));
     await sleep(5000);
     assert.deepEqual((await list(dir)).sort(), ['b.webp', 'c.png']);
+    await fs.utimes(path.join(dir, 'b.webp'), new Date(), new Date());
+    await sleep(5000);
+    assert.deepEqual((await list(dir)).sort(), ['b.webp', 'c.png'], 'only its time has changed');
   });
 
   it('waits for a folder that is missing at startup and picks it up when it appears', async () => {

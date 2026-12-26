@@ -17,7 +17,9 @@ import { CONVERSION_MAP, FORMAT_BY_ID, FORMAT_REGISTRY, getCategoryForFormat } f
 import { sniffFileFormat } from '../registry/fileSniffer.js';
 import type { ConversionManager } from './router.js';
 import type { PresetStore } from './presetStore.js';
-import { copyWithoutOverwrite, JsonListFile, moveWithoutOverwrite } from './safeFiles.js';
+import { ConversionCancelledError } from './mediaEngine.js';
+import { MissingToolError } from './missingTool.js';
+import { copyWithoutOverwrite, JsonListFile, moveWithoutOverwrite, replaceWithCopy } from './safeFiles.js';
 
 const CATEGORY_NAMES: Record<FormatCategory, string> = {
   image: '图片',
@@ -107,11 +109,41 @@ const SCAN_WAIT_LIMIT_MS = 15_000;
 
 /** Temporary names used by browsers, download managers, sync clients and Office while a file is incomplete. */
 const PARTIAL_FILE_PATTERN =
-  /(^\.|^~\$|\.(tmp|temp|part|partial|crdownload|download|downloading|opdownload|aria2|xltd|td|filepart|ytdl|!ut|!qb|bc!)$)/i;
+  /(^\.|^~\$|\.(tmp|temp|part|partial|crdownload|crswap|download|downloading|opdownload|fdmdownload|aria2|xltd|td|filepart|ytdl|!ut|!qb|bc!|jc!)$)/i;
+/** Folders of Windows on every drive; the first one holds what has been deleted. */
+const SYSTEM_FOLDERS = /^(\$recycle\.bin|system volume information)$/i;
 
 function isPartialFileName(name: string): boolean {
   return PARTIAL_FILE_PATTERN.test(name);
 }
+
+/**
+ * What stands in the way of a conversion and may be gone later, in the user's words. Null when it is the file itself that
+ * cannot be converted: trying again would not help.
+ */
+function obstacleIn(err: unknown): string | null {
+  const { code, message } = err as NodeJS.ErrnoException;
+  if (err instanceof MissingToolError || err instanceof MissingPresetError) return message;
+  if (code === 'ENOSPC' || code === 'EDQUOT' || /ENOSPC|no space left on device/i.test(message)) return '磁盘满了。腾出空间以后会自动再试';
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS' || code === 'EBUSY') return '没有权限，或者文件正被别的程序打开。处理好以后会自动再试';
+  if (/^(ENOENT|ENOTDIR|EEXIST|EIO|ENXIO|ENODEV|ESTALE|ETIMEDOUT|EHOSTDOWN|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EMFILE|ENFILE|UNKNOWN)$/.test(code ?? '')) {
+    return '读不到文件，或者打不开放结果的文件夹。恢复以后会自动再试';
+  }
+  return null;
+}
+
+/** The waits between tries get longer: a full disk may stay full for days. */
+const RETRY_WAITS_MS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000];
+
+interface Retry {
+  tries: number;
+  /** performance.now() */
+  notBefore: number;
+  fingerprint: string;
+  reason: string;
+}
+
+class MissingPresetError extends Error {}
 
 /** On Windows a writer that is still copying usually keeps the file locked even when its size no longer changes. */
 async function isLockedByWriter(absPath: string): Promise<boolean> {
@@ -140,6 +172,8 @@ interface FoundFile extends FileFingerprint {
   identity?: string;
 }
 
+const foundFrom = (st: Stats): FoundFile => ({ size: st.size, mtimeMs: st.mtimeMs, identity: identityOf(st) });
+
 const sameFingerprint = (a: FileFingerprint, b: FileFingerprint): boolean => a.size === b.size && a.mtimeMs === b.mtimeMs;
 
 /** What Mutabo last wrote for a source file, so that a newer version of the source replaces it. */
@@ -152,6 +186,8 @@ interface PreviousOutput extends FileFingerprint {
 /** A file written by a watch rule, and every rule that contributed to it. Survives restarts. */
 interface ProducedFile extends FileFingerprint {
   ruleIds: string[];
+  /** What it was made from. This list is written at once, the memory of a rule only now and then. */
+  source?: { path: string; fingerprint: string; identity?: string; outputName: string; savedPath: string; seq: number };
 }
 
 interface HandledFile {
@@ -174,15 +210,18 @@ interface RuleMemory {
   files: Map<string, HandledFile>;
   /** Where each file was last seen, also those that are gone: one of them may turn up under another name. */
   byIdentity: Map<string, { absPath: string; file: HandledFile }>;
+  /** Files that are gone: they are not new if they come back as they were. */
+  gone: Map<string, HandledFile>;
 }
 
-interface StoredRuleMemory extends Omit<RuleMemory, 'files' | 'restored' | 'byIdentity'> {
+interface StoredRuleMemory extends Omit<RuleMemory, 'files' | 'restored' | 'byIdentity' | 'gone'> {
   ruleId: string;
   files: Array<[relativePath: string, fingerprint: string, output?: PreviousOutput | null, own?: boolean, identity?: string]>;
 }
 
 function remember(memory: RuleMemory, absPath: string, file: HandledFile): void {
   memory.files.set(absPath, file);
+  memory.gone.delete(absPath);
   if (file.identity) memory.byIdentity.set(file.identity, { absPath, file });
 }
 
@@ -249,6 +288,7 @@ export class WatchFolderManager {
   /** Rules whose memory has been compared with the folder -> files with nothing to do, the one checked longest ago first. */
   private unchangedFiles = new Map<string, Set<string>>();
   private unavailableRules = new Set<string>(); // enabled rules whose folder is currently missing
+  private retries = new Map<string, Retry>(); // `${ruleId}::${absPath}` -> files that something stood in the way of
   private polls = new Map<string, Promise<void>>(); // ruleId -> the poll under way
   private readonly folderCalls = new Semaphore(MAX_FOLDER_CALLS);
   private driveCalls = new Map<string, Semaphore>(); // drive or share -> rules asking whether their folder is there
@@ -311,7 +351,8 @@ export class WatchFolderManager {
     }
     for (const entry of (await this.memoryStore.load()) as Array<StoredRuleMemory | null>) {
       if (!entry || typeof entry.watchDir !== 'string' || !Array.isArray(entry.files)) continue;
-      const { ruleId, files, ...rest } = entry;
+      const { ruleId, files: stored, ...rest } = entry;
+      const files = stored.filter((f) => Array.isArray(f) && typeof f[0] === 'string');
       const prefix = withSeparator(entry.watchDir);
       this.memories.set(ruleId, {
         ...rest,
@@ -320,6 +361,7 @@ export class WatchFolderManager {
           files.map(([rel, fingerprint, output, own, identity]) => [prefix + rel, { fingerprint, output: output ?? undefined, own, identity }])
         ),
         byIdentity: new Map(),
+        gone: new Map(),
       });
     }
     // Up to 2.2.0 the folder for the results had another name. The rule keeps it: under a new one, the results in the old
@@ -340,7 +382,7 @@ export class WatchFolderManager {
     return this.rules.flatMap((rule) => {
       const memory = this.memories.get(rule.id);
       if (!memory) return [];
-      const { files, restored: _restored, byIdentity: _byIdentity, ...rest } = memory;
+      const { files, restored: _restored, byIdentity: _byIdentity, gone: _gone, ...rest } = memory;
       const stored: StoredRuleMemory['files'] = [];
       for (const [absPath, file] of files) {
         const fingerprint = this.inFlightFiles.has(`${rule.id}::${absPath}`) ? '' : file.fingerprint;
@@ -352,10 +394,11 @@ export class WatchFolderManager {
     });
   }
 
-  private saveMemoriesSoon(): void {
-    if (this.disposed || this.memorySaveTimer) return;
+  private saveMemoriesSoon(first = false): void {
+    if (this.disposed || (this.memorySaveTimer && !first)) return;
+    if (this.memorySaveTimer) clearTimeout(this.memorySaveTimer);
     let fileCount = 0;
-    for (const memory of this.memories.values()) fileCount += memory.files.size;
+    if (!first) for (const memory of this.memories.values()) fileCount += memory.files.size;
     this.memorySaveTimer = setTimeout(() => {
       this.memorySaveTimer = null;
       void this.memoryStore.save(this.storedMemories()).catch(() => {});
@@ -387,6 +430,7 @@ export class WatchFolderManager {
       current: true,
       files: new Map(),
       byIdentity: new Map(),
+      gone: new Map(),
     };
   }
 
@@ -411,16 +455,18 @@ export class WatchFolderManager {
   }
 
   /** Whether the rule made this very file itself, directly or through other rules. */
-  private isOwnResult(ruleId: string, absPath: string, file: FileFingerprint): boolean {
+  private isOwnResult(ruleId: string, absPath: string, file: FoundFile): boolean {
     const handled = this.handledFile(ruleId, absPath);
     if (handled?.own && handled.fingerprint === fingerprintOf(file)) return true;
+    // Sync programs and photo viewers touch files without changing them
+    if (handled?.own && handled.identity && handled.identity === file.identity && handled.fingerprint.startsWith(`${file.size}:`)) return true;
     return this.producersOf(absPath, file).includes(ruleId);
   }
 
-  private rememberProducedFile(absPath: string, fingerprint: FileFingerprint, ruleIds: string[]): void {
+  private rememberProducedFile(absPath: string, fingerprint: FileFingerprint, ruleIds: string[], source?: ProducedFile['source']): void {
     const key = pathKey(absPath);
     this.producedFiles.delete(key); // re-insert so that the oldest entries come first
-    this.producedFiles.set(key, { size: fingerprint.size, mtimeMs: fingerprint.mtimeMs, ruleIds });
+    this.producedFiles.set(key, { size: fingerprint.size, mtimeMs: fingerprint.mtimeMs, ruleIds, source });
     for (const oldest of this.producedFiles.keys()) {
       if (this.producedFiles.size <= MAX_REMEMBERED_OUTPUTS) break;
       this.producedFiles.delete(oldest);
@@ -479,7 +525,14 @@ export class WatchFolderManager {
           : this.unchangedFiles.has(rule.id)
             ? 'watching'
             : 'starting';
-    return { ...rule, options: { ...rule.options }, ...(action ?? {}), state };
+    const waiting = state === 'watching' ? this.retriesOf(rule.id) : [];
+    return {
+      ...rule,
+      options: { ...rule.options },
+      ...(action ?? {}),
+      state,
+      ...(waiting.length > 0 ? { waiting: { count: waiting.length, reason: waiting.at(-1)![1].reason } } : {}),
+    };
   }
 
   /** Would a file written by `from` be picked up and converted by `to`? */
@@ -575,8 +628,18 @@ export class WatchFolderManager {
     }
   }
 
+  private retriesOf(ruleId: string): Array<[key: string, retry: Retry]> {
+    return [...this.retries].filter(([key]) => key.startsWith(`${ruleId}::`));
+  }
+
+  /** The cause may be gone: whatever failed is tried again right away. */
+  private retryNow(ruleId: string): void {
+    for (const [, retry] of this.retriesOf(ruleId)) Object.assign(retry, { tries: 0, notBefore: 0 });
+  }
+
   private async startRuleWatcher(rule: WatchRule): Promise<void> {
     this.stopRuleWatcher(rule.id);
+    this.retryNow(rule.id);
     if (!this.isActive(rule)) return;
 
     // Lightweight poll safety net: network shares, atomic renames, subfolders, and folders that come and go
@@ -609,17 +672,20 @@ export class WatchFolderManager {
       const folderEvent = { ruleId, ruleName: rule.name, sourcePath: rule.watchDir, fileName: path.basename(rule.watchDir) || rule.watchDir };
       const available = await this.isAvailable(rule);
       if (!this.isActive(rule)) return;
-      if (!available) {
+      const { files, complete, readable } = available
+        ? await this.collectFiles(rule, () => this.isActive(rule))
+        : { files: [], complete: false, readable: false };
+      if (!this.isActive(rule)) return;
+      if (!readable) {
         this.closeNativeWatcher(ruleId);
         this.unchangedFiles.get(ruleId)?.clear(); // another disk may come back under the same letter
         if (!this.unavailableRules.has(ruleId)) {
           this.unavailableRules.add(ruleId);
-          this.emitActivity({ ...folderEvent, status: 'error', error: '监控目录不可用（被移走或磁盘未连接），恢复后会自动继续' });
+          const error = (await isDirectory(rule.watchDir)) ? '没有权限打开监控的文件夹。恢复后会自动继续' : '监控目录不可用（被移走或磁盘未连接），恢复后会自动继续';
+          this.emitActivity({ ...folderEvent, status: 'error', error });
         }
         return;
       }
-      const { files, complete } = await this.collectFiles(rule, () => this.isActive(rule));
-      if (!this.isActive(rule)) return;
 
       // Only NEW arrivals are converted: whatever is there the first time the folder is seen counts as existing.
       // Files that came while Mutabo was closed are new as well
@@ -629,10 +695,12 @@ export class WatchFolderManager {
       else if (firstLook) await this.rememberExisting(rule, files);
       if (!this.isActive(rule)) return;
       if (this.unavailableRules.delete(ruleId)) {
+        this.retryNow(ruleId);
         this.emitActivity({ ...folderEvent, status: 'detected', error: '监控目录已恢复，继续监控' });
       }
       this.openNativeWatcher(rule);
       if (firstLook && !remembered) return; // every file has just been looked at
+      if (complete) this.forgetMissing(rule, files);
 
       if (!remembered?.restored) {
         await this.findNewFiles(rule, files, (absPath) => this.scheduleCandidate(ruleId, absPath));
@@ -684,9 +752,10 @@ export class WatchFolderManager {
   }
 
   /** All files the rule can see; `complete` is false when some folder could not be read. */
-  private async collectFiles(rule: WatchRule, wanted = () => !this.disposed): Promise<{ files: string[]; complete: boolean }> {
+  private async collectFiles(rule: WatchRule, wanted = () => !this.disposed): Promise<{ files: string[]; complete: boolean; readable: boolean }> {
     const files: string[] = [];
     let complete = true;
+    let readable = true;
     const outRoot = this.getEffectiveOutputDir(rule);
     const outParent = pathKey(path.dirname(outRoot));
     const outName = foldCase(path.basename(outRoot));
@@ -698,6 +767,7 @@ export class WatchFolderManager {
         if (!wanted()) return;
         const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => {
           complete = false;
+          if (dir === path.resolve(rule.watchDir)) readable = false;
           return [];
         });
         const prefix = withSeparator(dir);
@@ -706,12 +776,31 @@ export class WatchFolderManager {
           if (isPartialFileName(ent.name)) continue;
           if (holdsOutput && foldCase(ent.name) === outName) continue;
           if (ent.isFile()) files.push(prefix + ent.name);
-          else if (ent.isDirectory() && rule.includeSubdirs) below.push(prefix + ent.name);
+          else if (ent.isDirectory() && rule.includeSubdirs && !SYSTEM_FOLDERS.test(ent.name)) below.push(prefix + ent.name);
         }
       });
       level = below;
     }
-    return { files, complete };
+    return { files, complete, readable };
+  }
+
+  /**
+   * A file that is gone gives its name free: the next one to have it is another file, and must not replace the result of the
+   * first. What is known about the first is kept, in case it comes back or turns up elsewhere.
+   */
+  private forgetMissing(rule: WatchRule, files: string[]): void {
+    const memory = this.memories.get(rule.id);
+    if (!memory) return;
+    let there = 0;
+    for (const absPath of files) if (memory.files.has(absPath)) there++;
+    if (there === memory.files.size) return;
+    const present = new Set(files);
+    for (const [absPath, file] of memory.files) {
+      if (present.has(absPath) || this.inFlightFiles.has(`${rule.id}::${absPath}`)) continue;
+      memory.files.delete(absPath);
+      memory.gone.set(absPath, file);
+    }
+    for (const [key] of this.retriesOf(rule.id)) if (!present.has(key.slice(rule.id.length + 2))) this.retries.delete(key);
   }
 
   /** What the rule remembers, if it has been watching this very folder without a pause. */
@@ -733,6 +822,7 @@ export class WatchFolderManager {
       const known = previous.files.get(absPath);
       if (known) memory.files.set(absPath, known);
     }
+    if (previous.restored) this.recallLastResults(rule, memory, new Set(files));
     if (!complete) {
       // Part of the folder is unreadable right now; its files must not look new once it is back
       for (const [absPath, file] of previous.files) if (!memory.files.has(absPath)) memory.files.set(absPath, file);
@@ -740,12 +830,23 @@ export class WatchFolderManager {
     this.useMemory(rule, memory);
   }
 
+  /** Mutabo may have been ended after a result was saved and before the memory of its rule was. */
+  private recallLastResults(rule: WatchRule, memory: RuleMemory, present: Set<string>): void {
+    const last = new Map<string, HandledFile>();
+    for (const { source, ruleIds, size, mtimeMs } of this.producedFiles.values()) {
+      if (!source || ruleIds.at(-1) !== rule.id || !present.has(source.path)) continue;
+      const { path: absPath, fingerprint, identity, ...output } = source;
+      last.set(absPath, { fingerprint, identity, output: { ...output, size, mtimeMs } });
+    }
+    for (const [absPath, file] of last) if (memory.files.get(absPath)?.fingerprint !== file.fingerprint) remember(memory, absPath, file);
+  }
+
   private async rememberExisting(rule: WatchRule, files: string[]): Promise<void> {
     const memory = this.newMemory(rule);
     await this.forEachInFolder(files, async (absPath) => {
       if (!this.isActive(rule)) return;
       const st = await fs.stat(absPath).catch(() => null);
-      if (st) remember(memory, absPath, { fingerprint: fingerprintOf(st), own: this.isOwnResult(rule.id, absPath, st), identity: identityOf(st) });
+      if (st) remember(memory, absPath, { fingerprint: fingerprintOf(st), own: this.isOwnResult(rule.id, absPath, foundFrom(st)), identity: identityOf(st) });
     });
     if (!this.isActive(rule)) return;
     for (const [absPath, file] of memory.files) file.output = this.handledFile(rule.id, absPath)?.output;
@@ -757,7 +858,7 @@ export class WatchFolderManager {
     const unchanged = new Set<string>();
     for (const [absPath, file] of memory.files) if (file.fingerprint) unchanged.add(absPath);
     this.unchangedFiles.set(rule.id, unchanged);
-    this.saveMemoriesSoon();
+    this.saveMemoriesSoon(true); // whatever comes from now on is new, also if Mutabo is ended in a moment
   }
 
   /** Looks at every file that was not there or not dealt with in the last poll, and at some of the others in turn. */
@@ -785,15 +886,18 @@ export class WatchFolderManager {
       if (!this.isActive(rule)) return;
       unchanged.delete(absPath);
       if (!st?.isFile() || st.size === 0 || inFlight()) return;
-      const identity = identityOf(st);
+      const found = foundFrom(st);
+      const { identity } = found;
       const handled = this.handledFile(rule.id, absPath);
       const known = handled?.fingerprint === fingerprintOf(st);
+      const retry = this.retries.get(`${rule.id}::${absPath}`);
+      if (retry && retry.fingerprint === fingerprintOf(st) && performance.now() < retry.notBefore) return;
       if (known && handled.identity !== identity) {
         remember(this.memories.get(rule.id)!, absPath, Object.assign(handled, { identity })); // remembered by an older version, or put back from a backup
         this.saveMemoriesSoon();
       }
-      const own = !known && this.isOwnResult(rule.id, absPath, st);
-      if (own) this.markHandled(rule, absPath, { size: st.size, mtimeMs: st.mtimeMs, identity }, true);
+      const own = !known && this.isOwnResult(rule.id, absPath, found);
+      if (own) this.markHandled(rule, absPath, found, true);
       if (known || own) unchanged.add(absPath);
       else onFound(absPath);
     };
@@ -828,7 +932,7 @@ export class WatchFolderManager {
    */
   private async waitForStableFile(ruleId: string, absPath: string, forceScan: boolean): Promise<FoundFile | null> {
     let last: FileFingerprint | null = null;
-    const startedAt = Date.now();
+    const startedAt = performance.now(); // the clock on the wall can be set back
     let unchangedSince = startedAt;
     for (;;) {
       const rule = this.rules.find((r) => r.id === ruleId);
@@ -836,14 +940,14 @@ export class WatchFolderManager {
 
       const st = await fs.stat(absPath).catch(() => null);
       if (!st?.isFile()) return null;
-      const now = Date.now();
-      const current: FoundFile = { size: st.size, mtimeMs: st.mtimeMs, identity: identityOf(st) };
+      const now = performance.now();
+      const current = foundFrom(st);
       if (!last || !sameFingerprint(last, current)) {
         last = current;
         unchangedSince = now;
       }
       // "Scan existing" covers files that have been lying around: trust their age instead of waiting for each one
-      const isOldFile = forceScan && now - Math.max(st.mtimeMs, st.ctimeMs) >= QUIET_PERIOD_MS;
+      const isOldFile = forceScan && Date.now() - Math.max(st.mtimeMs, st.ctimeMs) >= QUIET_PERIOD_MS;
       if (isOldFile || now - unchangedSince >= QUIET_PERIOD_MS) {
         if (current.size === 0) return null;
         const busy = existsSync(`${absPath}.aria2`) || (await isLockedByWriter(absPath));
@@ -876,7 +980,7 @@ export class WatchFolderManager {
     if (previous && previous.outputName === outputName && path.dirname(previous.savedPath) === path.resolve(destDir)) {
       const st = await fs.stat(previous.savedPath).catch(() => null);
       if (st && sameFingerprint(previous, st)) {
-        await fs.copyFile(artifactPath, previous.savedPath);
+        await replaceWithCopy(artifactPath, previous.savedPath);
         savedPath = previous.savedPath;
       }
     }
@@ -884,7 +988,8 @@ export class WatchFolderManager {
     const { size, mtimeMs } = await fs.stat(savedPath);
     if (handled) handled.output = { savedPath, outputName, seq, size, mtimeMs };
     this.saveMemoriesSoon();
-    this.rememberProducedFile(savedPath, { size, mtimeMs }, ruleIds);
+    const { fingerprint, identity } = handled ?? {};
+    this.rememberProducedFile(savedPath, { size, mtimeMs }, ruleIds, fingerprint ? { path: absPath, fingerprint, identity, outputName, savedPath, seq } : undefined);
     return savedPath;
   }
 
@@ -894,10 +999,22 @@ export class WatchFolderManager {
    */
   private async takeOverFromOldName(rule: WatchRule, absPath: string, found: FoundFile): Promise<{ moved: boolean } | null> {
     const memory = this.memories.get(rule.id);
-    if (!memory || !found.identity) return null;
-    if (memory.files.get(absPath)?.output) return null; // the name had a file and a result of its own: that one is replaced
-    const before = memory.byIdentity.get(found.identity);
-    if (!before || before.absPath === absPath) return null;
+    if (!memory) return null;
+    const gone = memory.gone.get(absPath);
+    if (gone && (gone.fingerprint === fingerprintOf(found) || (gone.identity && gone.identity === found.identity))) {
+      remember(memory, absPath, gone);
+      return null;
+    }
+    const before = found.identity && memory.byIdentity.get(found.identity);
+    if (!found.identity || !before) return null;
+    if (before.absPath === absPath) {
+      // Another file had the name in between, as when two memory cards take turns
+      const { output, fingerprint } = before.file;
+      const result = output && fingerprint === fingerprintOf(found) && (await fs.stat(output.savedPath).catch(() => null));
+      if (result && sameFingerprint(output, result)) remember(memory, absPath, before.file);
+      return null;
+    }
+    if (memory.files.get(absPath)?.output) return null; // a name with a result of its own: that is replaced
     const from = before.absPath;
     while (this.inFlightFiles.has(`${rule.id}::${from}`)) await sleep(QUIET_CHECK_INTERVAL_MS); // renamed while it was converted
 
@@ -911,7 +1028,8 @@ export class WatchFolderManager {
     if (own ? fingerprint !== fingerprintOf(found) : !output) return null;
 
     memory.files.delete(from);
-    remember(memory, absPath, { ...known.file, output });
+    memory.gone.delete(from);
+    remember(memory, absPath, { ...known.file });
     this.unchangedFiles.get(rule.id)?.delete(from);
     this.saveMemoriesSoon();
     return { moved: !own && (await this.moveResult(rule, from, absPath, output!)) };
@@ -942,9 +1060,10 @@ export class WatchFolderManager {
 
       const ruleIds = this.producersOf(output.savedPath, output);
       this.producedFiles.delete(pathKey(output.savedPath));
-      this.rememberProducedFile(savedPath, output, ruleIds.length > 0 ? ruleIds : [rule.id]);
       const handled = this.handledFile(rule.id, to);
       if (handled) handled.output = { ...output, savedPath, outputName };
+      const source = handled && { path: to, fingerprint: handled.fingerprint, identity: handled.identity, outputName, savedPath, seq: output.seq };
+      this.rememberProducedFile(savedPath, output, ruleIds.length > 0 ? ruleIds : [rule.id], source);
       this.saveMemoriesSoon();
       moved = true;
       // A renamed folder leaves its old one behind, which goes when it is empty
@@ -966,8 +1085,9 @@ export class WatchFolderManager {
     this.inFlightFiles.add(key);
 
     const fileName = path.basename(absPath);
+    let stable: FoundFile | null = null;
     try {
-      const stable = await this.waitForStableFile(ruleId, absPath, forceScan);
+      stable = await this.waitForStableFile(ruleId, absPath, forceScan);
       if (!stable) {
         if (!forceScan) return null;
         return this.emitActivity({
@@ -1002,15 +1122,31 @@ export class WatchFolderManager {
       }
       this.markHandled(rule, absPath, stable);
       const producers = this.producersOf(absPath, stable);
-      return await this.conversionSlots.run(() => this.convertForRule(rule!, absPath, fileName, stable, producers));
+      const file = stable;
+      const event = await this.conversionSlots.run(() => this.convertForRule(rule!, absPath, fileName, file, producers));
+      this.retries.delete(key);
+      return event;
     } catch (err) {
+      const reason = err instanceof ConversionCancelledError || !stable ? null : obstacleIn(err);
+      const lost = !(await fs.stat(absPath).catch(() => null)); // removed, or its disk was: then nothing is wrong with the file
+      const before = this.retries.get(key);
+      this.retries.delete(key);
+      if (stable && (reason || lost)) {
+        const handled = this.handledFile(ruleId, absPath);
+        if (handled) handled.fingerprint = ''; // new again, also when Mutabo is started the next time
+        if (lost && !forceScan) return null;
+        const tries = (before?.tries ?? 0) + 1;
+        const wait = RETRY_WAITS_MS[Math.min(tries, RETRY_WAITS_MS.length) - 1];
+        if (reason) this.retries.set(key, { tries, notBefore: performance.now() + wait, fingerprint: fingerprintOf(stable), reason });
+        if (before && before.reason === reason && !forceScan) return null; // said already
+      }
       return this.emitActivity({
         ruleId: rule.id,
         ruleName: rule.name,
         sourcePath: absPath,
         fileName,
         status: 'error',
-        error: err instanceof Error ? err.message : '监控转换失败',
+        error: reason ?? (err instanceof Error ? err.message : '监控转换失败'),
       });
     } finally {
       this.inFlightFiles.delete(key);
@@ -1028,7 +1164,7 @@ export class WatchFolderManager {
   ): Promise<WatchActivityEvent | null> {
     if (this.disposed) return null;
     const action = await this.resolveAction(rule);
-    if (!action) throw new Error('绑定的预设已被删除，请重新建立这条规则');
+    if (!action) throw new MissingPresetError('用到的预设已经删掉了，重新选一个要变成的格式');
     const { targetFormat } = action;
 
     // Sniff true file format via 3-stage magic bytes + AST sniffer
@@ -1075,13 +1211,15 @@ export class WatchFolderManager {
       });
     }
 
-    this.emitActivity({
-      ruleId: rule.id,
-      ruleName: rule.name,
-      sourcePath: absPath,
-      fileName,
-      status: 'converting',
-    });
+    if (!this.retries.has(`${rule.id}::${absPath}`)) {
+      this.emitActivity({
+        ruleId: rule.id,
+        ruleName: rule.name,
+        sourcePath: absPath,
+        fileName,
+        status: 'converting',
+      });
+    }
 
     const mime = FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream';
     const upload = await this.conversionManager.registerUpload(
@@ -1120,6 +1258,9 @@ export class WatchFolderManager {
           error: '转换期间源文件仍在写入，本次结果已丢弃，写完后会重新处理',
         });
       }
+
+      // Otherwise the folder would be made anew where it was before it was moved, with nothing but results in it
+      if (!(await isDirectory(rule.watchDir))) throw Object.assign(new Error('监控目录不可用（被移走或磁盘未连接）'), { code: 'ENOENT' });
 
       // Files from subfolders keep their place, so equal names in different folders do not mix
       const destDir = path.join(this.getEffectiveOutputDir(rule), path.relative(path.resolve(rule.watchDir), path.dirname(absPath)));
@@ -1362,10 +1503,8 @@ export class WatchFolderManager {
     await this.ensureLoaded();
     const rule = this.rules.find((r) => r.id === id);
     if (!rule) throw new WatchRuleValidationError('找不到指定的监控规则', 404);
-    if (!(await isDirectory(rule.watchDir))) {
-      throw new WatchRuleValidationError('监控目录不可用（被移走或磁盘未连接）', 409);
-    }
-    const { files } = await this.collectFiles(rule);
+    const { files, readable } = await this.collectFiles(rule);
+    if (!readable) throw new WatchRuleValidationError('监控目录不可用（被移走或磁盘未连接）', 409);
     const events = await Promise.all(files.map((f) => this.processFileForRule(rule.id, f, true)));
     return events.filter((ev) => ev !== null);
   }
