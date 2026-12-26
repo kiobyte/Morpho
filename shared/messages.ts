@@ -189,6 +189,7 @@ const ENGLISH: Record<string, string> = {
   '该压缩包已设置密码加密，暂不支持无密码直接解包': 'This archive has a password and cannot be opened without it',
   '7-Zip 执行失败 (exit {})': '7-Zip did not finish (exit {})',
   '文件已损坏或不完整，读不出内容。可能是没有下载完': 'The file is damaged or incomplete. Perhaps the download did not finish',
+  '这台电脑上的 FFmpeg 做不出这种格式。到“设置”里的“转换用的组件”重新装一次就能用': 'The FFmpeg on this computer cannot make this format. Install it again in Settings under Components',
   '这个文件转换不了：它的内容不符合这种格式，或者用了少见的编码': 'This file cannot be converted: what is in it does not fit its format, or is stored in an unusual way',
   '这是竖着拍的视频，直接放进 {} 会躺倒，已重新编码，不是无损换封装': 'This was filmed upright and would lie on its side in {}, so it was encoded anew instead of only repacked',
   '「{}」已损坏或不完整，打不开': '{} is damaged or incomplete',

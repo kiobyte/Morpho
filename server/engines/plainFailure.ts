@@ -6,6 +6,7 @@ const MEANINGS: Array<[RegExp, string]> = [
   [/encrypted zip/i, '该压缩包已设置密码加密，暂不支持无密码直接解包'],
   [/corrupted zip|end of central directory|unexpected end of (file|data)|incorrect (header|data) check|invalid (block|stored|distance|code|bit)|TAR_BAD_ARCHIVE/i, '压缩包已损坏或不完整，无法完整解压'],
   [/moov atom not found|Invalid data found when processing input|EBML header parsing failed|End of file$/i, '文件已损坏或不完整，读不出内容。可能是没有下载完'],
+  [/Unknown encoder|Encoder not found/i, '这台电脑上的 FFmpeg 做不出这种格式。到“设置”里的“转换用的组件”重新装一次就能用'],
   [/^FFmpeg 退出码/, '这个文件转换不了：它的内容不符合这种格式，或者用了少见的编码'],
   [/premature end|libpng|VipsJpeg|vipspng|webp2vips|vips2|heif: |pngload|jpegload|webpload|gifload|tiffload|TIFFRead|Input (buffer|file) (contains|has|is missing)/i, '图片已损坏或不完整，打不开'],
 ];
