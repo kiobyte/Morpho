@@ -9,9 +9,9 @@
 图片、视频、音频、文档、表格、压缩包，74 种格式，1054 条转换路线。<br>
 文件不上传，没有账号，没有广告。
 
-[![最新版本](https://img.shields.io/github/v/release/kiobyte/Morpho?label=%E7%89%88%E6%9C%AC&color=2f5bff)](../../releases/latest)
+[![最新版本](https://img.shields.io/github/v/release/kiobyte/Morpho?label=%E7%89%88%E6%9C%AC&color=2f5bff)](https://github.com/kiobyte/Morpho/releases/latest)
 [![平台](https://img.shields.io/badge/Windows-10%20%7C%2011-2f5bff)](#下载)
-[![测试](../../actions/workflows/ci-windows.yml/badge.svg?branch=main)](../../actions/workflows/ci-windows.yml)
+[![测试](https://github.com/kiobyte/Morpho/actions/workflows/ci-windows.yml/badge.svg?branch=main)](https://github.com/kiobyte/Morpho/actions/workflows/ci-windows.yml)
 [![许可证](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-2f5bff)](LICENSE)
 
 **简体中文** | [English](README.en.md)
@@ -43,7 +43,7 @@
 
 ## 下载
 
-到[发布页](../../releases/latest)下载，支持 Windows 10 和 11（64 位）：
+到[发布页](https://github.com/kiobyte/Morpho/releases/latest)下载，支持 Windows 10 和 11（64 位）：
 
 | 文件 | 适合 |
 | --- | --- |
@@ -156,7 +156,7 @@ pnpm run dev
 
 欢迎一起改进：
 
-- 遇到问题或有想法，到 [Issues](../../issues) 告诉我们，附上文件格式和出错提示会更快解决。
+- 遇到问题或有想法，到 [Issues](https://github.com/kiobyte/Morpho/issues) 告诉我们，附上文件格式和出错提示会更快解决。
 - 想改代码，先看 [CONTRIBUTING.md](CONTRIBUTING.md)，里面有项目结构、测试方法和要守住的几点。
 - 觉得好用，点一个 Star，让更多人看到。
 

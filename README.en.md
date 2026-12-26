@@ -9,9 +9,9 @@
 Pictures, video, audio, documents, spreadsheets and archives: 74 formats, 1054 ways to convert.<br>
 Nothing is uploaded. No account, no ads.
 
-[![Latest release](https://img.shields.io/github/v/release/kiobyte/Morpho?label=release&color=2f5bff)](../../releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/kiobyte/Morpho?label=release&color=2f5bff)](https://github.com/kiobyte/Morpho/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-2f5bff)](#download)
-[![Tests](../../actions/workflows/ci-windows.yml/badge.svg?branch=main)](../../actions/workflows/ci-windows.yml)
+[![Tests](https://github.com/kiobyte/Morpho/actions/workflows/ci-windows.yml/badge.svg?branch=main)](https://github.com/kiobyte/Morpho/actions/workflows/ci-windows.yml)
 [![License](https://img.shields.io/badge/license-MIT-2f5bff)](LICENSE)
 
 [简体中文](README.md) | **English**
@@ -43,7 +43,7 @@ Nothing is uploaded. No account, no ads.
 
 ## Download
 
-Get it from the [releases page](../../releases/latest). Windows 10 and 11, 64-bit:
+Get it from the [releases page](https://github.com/kiobyte/Morpho/releases/latest). Windows 10 and 11, 64-bit:
 
 | File | For |
 | --- | --- |
@@ -158,7 +158,7 @@ Made with Electron, React 19, TypeScript, Vite, Express and WebGL2.
 
 Help is welcome:
 
-- Found a problem or have an idea? Open an [issue](../../issues). The file format and the error message help a lot.
+- Found a problem or have an idea? Open an [issue](https://github.com/kiobyte/Morpho/issues). The file format and the error message help a lot.
 - Want to change the code? Start with [CONTRIBUTING.md](CONTRIBUTING.md) (in Chinese): structure, tests and the few rules to keep.
 - If you like Mutabo, a star helps others find it.
 
