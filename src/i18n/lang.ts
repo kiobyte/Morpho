@@ -24,9 +24,10 @@ let told: Lang | undefined;
 /** The language of everything drawn from now on; the caller redraws. */
 export function applyLang(lang: Lang): void {
   current = lang;
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-  if (told !== lang) window.mutaboDesktop?.setLanguage?.(lang);
+  if (told === lang) return; // setting it again would make the browser style the whole page anew
   told = lang;
+  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  window.mutaboDesktop?.setLanguage?.(lang);
 }
 
 export function saveLang(lang: Lang): void {

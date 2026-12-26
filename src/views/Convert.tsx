@@ -121,7 +121,7 @@ export function Convert(props: ConvertProps) {
     if (phase === 'working') setAgain(null);
   }, [phase]);
 
-  const [width] = useWindowSize();
+  const [width, height] = useWindowSize();
   const several = items.length > 1;
   const edge = Math.min(64, Math.max(24, width * 0.044));
   const near: Near = {
@@ -152,7 +152,7 @@ export function Convert(props: ConvertProps) {
       />
       {several && (
         <div className="pointer-events-none absolute bottom-5 left-5 top-2 flex items-start [&>*]:pointer-events-auto" style={{ maxHeight: phase === 'choose' ? undefined : 'calc(100% - 240px)' }}>
-          <FileList conv={conv} selected={item} reaching={reaching} onAdd={onAdd} onMade={onMade} />
+          <FileList conv={conv} selected={item} height={height} reaching={reaching} onAdd={onAdd} onMade={onMade} />
         </div>
       )}
       <Swap id={phase === 'choose' ? `choose ${item.id}` : phase} block className="pointer-events-none !absolute inset-0" inner="absolute inset-0 [&>*]:pointer-events-auto">

@@ -9,6 +9,7 @@ import {
   PDFObject,
   PDFObjectCopier,
   PDFPage,
+  PDFPageLeaf,
   PDFRef,
   PDFStream,
   PDFString,
@@ -48,6 +49,79 @@ function fieldName(field: PDFDict): string {
   return name instanceof PDFString || name instanceof PDFHexString ? name.decodeText() : '';
 }
 
+const MAX_FIELD_DEPTH = 32;
+
+/** A field or widget in the form of a source document. */
+class FieldNode {
+  /** The field listed in the form itself that this one belongs to. */
+  readonly top: FieldNode;
+
+  constructor(
+    readonly ref: PDFObject,
+    readonly dict: PDFDict,
+    readonly kids: PDFArray | undefined,
+    readonly parent: FieldNode | null,
+    readonly position: number
+  ) {
+    this.top = parent?.top ?? this;
+  }
+}
+
+interface FieldTree {
+  nodes: Map<PDFObject, FieldNode>;
+  /** Top fields that loop, share parts with others or are nested too deep. Always copied whole and sorted out there. */
+  damaged: Set<FieldNode>;
+}
+
+const fieldTrees = new WeakMap<PDFDocument, FieldTree>();
+
+/** Reads where every widget hangs in the form. Splitting asks for this once per page, so it is kept with the document. */
+function fieldTreeOf(source: PDFDocument): FieldTree {
+  const known = fieldTrees.get(source);
+  if (known) return known;
+  const tree: FieldTree = { nodes: new Map(), damaged: new Set() };
+  const visit = (ref: PDFObject, position: number, parent: FieldNode | null, depth: number): void => {
+    const dict = source.context.lookup(ref);
+    if (!(dict instanceof PDFDict)) return;
+    const kids = dict.lookup(N('Kids'));
+    const node = new FieldNode(ref, dict, kids instanceof PDFArray ? kids : undefined, parent, position);
+    const seen = tree.nodes.get(ref);
+    if (seen) tree.damaged.add(seen.top);
+    if (seen || depth > MAX_FIELD_DEPTH || dict instanceof PDFPageLeaf) {
+      tree.damaged.add(node.top);
+      return;
+    }
+    tree.nodes.set(ref, node);
+    node.kids?.asArray().forEach((kid, i) => visit(kid, i, node, depth + 1));
+  };
+  const form = source.catalog.lookup(N('AcroForm'));
+  const fields = form instanceof PDFDict ? form.lookup(N('Fields')) : undefined;
+  if (fields instanceof PDFArray) fields.asArray().forEach((field, i) => visit(field, i, null, 0));
+  fieldTrees.set(source, tree);
+  return tree;
+}
+
+/** The fields that lead to a widget on one of these pages, each with those of its kids that do. Top fields: under null. */
+function fieldsShownOn(pages: PDFPage[], { nodes, damaged }: FieldTree): Map<FieldNode | null, Set<FieldNode>> {
+  const shown = new Map<FieldNode | null, Set<FieldNode>>([[null, new Set(damaged)]]);
+  for (const page of pages) {
+    const annots = page.node.lookup(N('Annots'));
+    if (!(annots instanceof PDFArray)) continue;
+    for (const ref of annots.asArray()) {
+      let node: FieldNode | null = nodes.get(ref) ?? null;
+      if (!node || node.kids || damaged.has(node.top)) continue;
+      while (node) {
+        const siblings = shown.get(node.parent);
+        if (!siblings) shown.set(node.parent, new Set([node]));
+        else if (siblings.has(node)) break;
+        else siblings.add(node);
+        node = node.parent;
+      }
+    }
+  }
+  return shown;
+}
+
 /**
  * Builds one PDF out of pages of others. Unlike pdf-lib's own copyPages this keeps form fields working and lets links
  * between copied pages point at the copies.
@@ -61,7 +135,8 @@ export class PdfPageCollector {
     return new PdfPageCollector(await PDFDocument.create());
   }
 
-  addPages(source: PDFDocument, pageIndices: number[]): void {
+  /** `afterPage` is awaited after every page, so that a long document does not hold up everything else. */
+  async addPages(source: PDFDocument, pageIndices: number[], afterPage: () => Promise<void>): Promise<void> {
     const copier = PDFObjectCopier.for(source.context, this.doc.context);
     // The copier follows every reference. Telling it in advance where pages end up keeps links and form widgets on the
     // new pages, and keeps pages that are left out (with all their content) from being dragged in through them.
@@ -71,12 +146,29 @@ export class PdfPageCollector {
     const targets = pageIndices.map((index) => ({ page: sourcePages[index], ref: this.doc.context.nextRef() }));
     for (const { page, ref } of targets) if (mapped.get(page.ref) === PDFNull) mapped.set(page.ref, ref);
 
+    // A widget leads to its field, and the field to its widgets on all other pages. So the copier is told where fields end
+    // up as well, and they are filled in after the pages, with only the kids that show.
+    const shown = fieldsShownOn(targets.map(({ page }) => page), fieldTreeOf(source));
+    const { context } = this.doc;
+    for (const field of shown.keys()) if (field) mapped.set(field.dict, field.dict.clone(context));
+
     for (const { page, ref } of targets) {
       const leaf = copier.copy(page.node);
       this.doc.context.assign(ref, leaf);
       this.doc.addPage(PDFPage.of(leaf, ref, this.doc));
+      await afterPage();
     }
-    this.addForm(source, copier);
+    const copyInOrder = (fields: Set<FieldNode>): PDFObject[] =>
+      [...fields].sort((a, b) => a.position - b.position).map(({ ref }) => copier.copy(ref));
+    for (const [field, kids] of shown) {
+      if (!field) continue;
+      const copy = mapped.get(field.dict) as PDFDict;
+      for (const [key, value] of field.dict.entries()) {
+        const trimmed = key === N('Kids') && kids.size < field.kids!.size();
+        copy.set(key, trimmed ? context.obj(copyInOrder(kids)) : copier.copy(value));
+      }
+    }
+    this.addForm(source, copyInOrder(shown.get(null)!), copier);
   }
 
   async save(): Promise<Uint8Array> {
@@ -84,7 +176,7 @@ export class PdfPageCollector {
     return this.doc.save({ useObjectStreams: true, updateFieldAppearances: false });
   }
 
-  private addForm(source: PDFDocument, copier: PDFObjectCopier): void {
+  private addForm(source: PDFDocument, copiedFields: PDFObject[], copier: PDFObjectCopier): void {
     const sourceForm = source.catalog.lookup(N('AcroForm'));
     if (!(sourceForm instanceof PDFDict)) return;
 
@@ -98,7 +190,7 @@ export class PdfPageCollector {
     /** Keeps the parts of the field tree that are still visible on a page. */
     const prune = (ref: PDFObject, depth: number): boolean => {
       const field = context.lookup(ref);
-      if (!(field instanceof PDFDict) || depth > 32) return false;
+      if (!(field instanceof PDFDict) || depth > MAX_FIELD_DEPTH) return false;
       const kids = field.lookup(N('Kids'));
       if (!(kids instanceof PDFArray)) return widgets.has(ref);
       const kept = kids.asArray().filter((kid) => prune(kid, depth + 1));
@@ -107,10 +199,7 @@ export class PdfPageCollector {
       return true;
     };
 
-    const sourceFields = sourceForm.lookup(N('Fields'));
-    const fields = (sourceFields instanceof PDFArray ? sourceFields.asArray() : [])
-      .map((ref) => copier.copy(ref))
-      .filter((ref) => prune(ref, 0));
+    const fields = copiedFields.filter((ref) => prune(ref, 0));
     if (fields.length === 0) return;
 
     let form = this.doc.catalog.lookup(N('AcroForm'));

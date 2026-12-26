@@ -1,6 +1,8 @@
 import { EventEmitter } from 'node:events';
+import { createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { nanoid } from 'nanoid';
 import type {
   ConversionOptions,
@@ -26,7 +28,8 @@ import { ocrImageToDocument } from './ocrEngine.js';
 import { convertDocument } from './docEngine.js';
 import { ConversionCancelledError, convertMedia } from './mediaEngine.js';
 import { convertData } from './dataEngine.js';
-import { buildBatchZip, convertArchive, writeTar } from './archiveEngine.js';
+import { convertArchive, writeTar } from './archiveEngine.js';
+import { batchZip } from './batchZip.js';
 import { JsonListFile } from './safeFiles.js';
 
 const VALID_STEP_TYPES = new Set<PipelineStepType>([
@@ -546,16 +549,15 @@ export class PipelineEngine {
             }
 
             if (archFmt === 'zip') {
-              const zipBuf = await buildBatchZip(namedEntries);
               const outPath = path.join(stepDir, `pack-${nanoid(6)}.zip`);
-              await fs.writeFile(outPath, zipBuf);
+              await pipeline(batchZip(namedEntries, signal), createWriteStream(outPath));
               nextArtifacts.push({
                 filePath: outPath,
                 originalName: `${archBase}.zip`,
                 format: 'zip',
-                size: zipBuf.length,
+                size: (await fs.stat(outPath)).size,
                 metadata: { entries: namedEntries.length, format: 'ZIP' },
-                engineUsed: 'JSZip Pipeline Bundler',
+                engineUsed: 'Node zlib (ZIP)',
                 ...packed,
               });
             } else if (archFmt === 'targz') {
@@ -583,9 +585,9 @@ export class PipelineEngine {
                 ...packed,
               });
             } else {
-              // 7z archive via buildBatchZip -> convertArchive('zip', '7z')
+              // 7z archive via batchZip -> convertArchive('zip', '7z')
               const tmpZipPath = path.join(stepDir, `tmp-pack-${nanoid(6)}.zip`);
-              await fs.writeFile(tmpZipPath, await buildBatchZip(namedEntries));
+              await pipeline(batchZip(namedEntries, signal), createWriteStream(tmpZipPath));
               const outPath = path.join(stepDir, `pack-${nanoid(6)}.7z`);
               const res = await convertArchive(
                 tmpZipPath,

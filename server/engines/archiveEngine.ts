@@ -662,23 +662,3 @@ export async function convertArchive(
     await fs.rm(extractDir, { recursive: true, force: true }).catch(() => {});
   }
 }
-
-export async function buildBatchZip(
-  files: Array<{ filePath: string; name: string }>
-): Promise<Buffer> {
-  const zip = new JSZip();
-  const usedNames = new Set<string>();
-  for (const f of files) {
-    let name = f.name;
-    let counter = 1;
-    while (usedNames.has(name)) {
-      const ext = path.extname(f.name);
-      const stem = path.basename(f.name, ext);
-      name = `${stem}-${counter++}${ext}`;
-    }
-    usedNames.add(name);
-    const data = await fs.readFile(f.filePath);
-    zip.file(name, data, { date: zipDate(), compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  }
-  return zip.generateAsync({ type: 'nodebuffer' });
-}

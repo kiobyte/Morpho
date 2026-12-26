@@ -11,9 +11,11 @@ import type {
   UserPreset,
 } from '../../shared/types';
 import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
+import type { SkippedFile } from '../../shared/skippedFiles';
 import { plural, said, tr } from '../i18n/lang';
 import { askCapabilities } from '../utils/capabilities';
-import { readFiles, type Picked, type SkippedFile } from '../utils/readFiles';
+import { readFiles, type Picked } from '../utils/readFiles';
+import { runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
 
 const HISTORY_LIMIT = 200;
@@ -142,7 +144,11 @@ export function useConverter() {
   const [items, setItems] = useState<UploadedFileItem[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryRecord[]>(() => loadPersistedHistory());
-  const [uploading, setUploading] = useState(false);
+  // Counted, because a second selection can be read while a long one still is
+  const [readings, setReadings] = useState(0);
+  const uploading = readings > 0;
+  const setUploading = useCallback((on: boolean) => setReadings((n) => n + (on ? 1 : -1)), []);
+  const [convertOnceRead, setConvertOnceRead] = useState(false);
   const [pdfToolboxBusy, setPdfToolboxBusy] = useState<'merge' | 'images-to-pdf' | null>(null);
   const [preferredTargetOverride, setPreferredTargetOverride] = useState<string | null>(null);
   const [outputMode, setOutputMode] = useState<OutputMode>(initialPrefs.outputMode);
@@ -154,6 +160,7 @@ export function useConverter() {
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const activeJobIdsRef = useRef<Map<string, string>>(new Map());
   const cancelledItemIdsRef = useRef<Set<string>>(new Set());
+  const emptiedRef = useRef(0);
 
   const showToast = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
     setToast({ message: tone === 'error' ? said(message) : message, tone });
@@ -253,10 +260,11 @@ export function useConverter() {
     [showToast]
   );
 
-  /** New files go to the end of the list and the first of them is shown. */
-  const addItems = useCallback((added: UploadedFileItem[]) => {
+  /** New files go to the end of the list and the first of them is shown, unless they are `more` of a selection. */
+  const addItems = useCallback((added: UploadedFileItem[], more = false) => {
     if (added.length === 0) return;
     setItems((prev) => [...prev, ...added]);
+    if (more) return;
     setSelectedId(added[0].id);
     soundEngine.playSnap();
   }, []);
@@ -265,12 +273,15 @@ export function useConverter() {
     async (picked: Picked, explicitTarget?: string) => {
       setUploading(true);
       try {
-        let first: string | undefined;
-        const { files, skipped } = await readFiles(picked, (batch) => {
-          addItems(batch.map((f) => hydrateUploaded(f, explicitTarget)));
-          first ??= batch[0]?.id;
-        });
-        if (first) setSelectedId(first);
+        let more = false;
+        const { files, skipped } = await readFiles(
+          picked,
+          (batch) => {
+            addItems(batch.map((f) => hydrateUploaded(f, explicitTarget)), more);
+            more = true;
+          },
+          emptiedRef
+        );
         reportSkipped(files.length, skipped);
       } catch (err) {
         showToast(err instanceof Error ? err.message : tr('没能读取文件', 'Could not read the files'), 'error');
@@ -280,6 +291,12 @@ export function useConverter() {
     },
     [addItems, hydrateUploaded, reportSkipped, showToast]
   );
+
+  /** What is done to several files at once waits until a long selection is in the list as a whole. */
+  const stillReading = useCallback(() => {
+    if (uploading) showToast(tr('还有文件在读取，全部进了列表再试', 'Some files are still being read. Try again when they are all in the list'));
+    return uploading;
+  }, [showToast, uploading]);
 
   const pickOutputFolder = useCallback(async () => {
     if (!window.mutaboDesktop) return;
@@ -407,6 +424,7 @@ export function useConverter() {
 
   /** Gives every file of the same kind and with the same target the options of this one. */
   const copyOptionsToSimilar = useCallback((itemId: string) => {
+    if (stillReading()) return;
     soundEngine.playSnap();
     setItems((prev) => {
       const active = prev.find((i) => i.id === itemId);
@@ -417,7 +435,7 @@ export function useConverter() {
           : it
       );
     });
-  }, []);
+  }, [stillReading]);
 
   const applyUserPreset = useCallback(
     (
@@ -425,6 +443,7 @@ export function useConverter() {
       scope: 'item' | 'category',
       itemId?: string
     ) => {
+      if (scope === 'category' && stillReading()) return;
       soundEngine.playSnap();
       let appliedCount = 0;
       setItems((prev) =>
@@ -461,7 +480,7 @@ export function useConverter() {
       }
       return appliedCount;
     },
-    [capabilities, showToast]
+    [capabilities, showToast, stillReading]
   );
 
   /** Stops the item's running or waiting conversion; without this the engine would carry on unseen. */
@@ -493,6 +512,8 @@ export function useConverter() {
   }, []);
 
   const clearQueue = useCallback(() => {
+    emptiedRef.current++;
+    setConvertOnceRead(false);
     soundEngine.playClick(380);
     items.forEach((it) => stopJob(it.id));
     setItems([]);
@@ -581,27 +602,19 @@ export function useConverter() {
         )
       );
 
-      const sse = new EventSource(`/api/progress/${encodeURIComponent(jobId)}`);
-      sse.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          setItems((prev) =>
-            prev.map((it) =>
-              it.id === item.id
-                ? {
-                    ...it,
-                    progress: typeof data.progress === 'number' ? data.progress : it.progress,
-                    stageMessage: data.stageMessage || it.stageMessage,
-                  }
-                : it
-            )
-          );
-          if (data.status === 'done' || data.status === 'error') sse.close();
-        } catch {
-          // ignore
-        }
+      const onProgress = (data: { progress?: number; stageMessage?: string }) => {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id
+              ? {
+                  ...it,
+                  progress: typeof data.progress === 'number' ? data.progress : it.progress,
+                  stageMessage: data.stageMessage || it.stageMessage,
+                }
+              : it
+          )
+        );
       };
-      sse.onerror = () => sse.close();
 
       try {
         const isPdfToolbox = item.sourceFormat === 'pdf' && item.targetFormat === 'pdf';
@@ -648,14 +661,8 @@ export function useConverter() {
               customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
             };
 
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify(payload),
-        });
+        const res = await runJob(endpoint, jobId, payload, onProgress, controller.signal);
         const data = await res.json();
-        sse.close();
         abortControllersRef.current.delete(item.id);
         activeJobIdsRef.current.delete(item.id);
         if (res.status === 499 || data.cancelled) {
@@ -710,7 +717,6 @@ export function useConverter() {
         );
         return 'done';
       } catch (err) {
-        sse.close();
         abortControllersRef.current.delete(item.id);
         activeJobIdsRef.current.delete(item.id);
         const wasCancelled =
@@ -762,6 +768,12 @@ export function useConverter() {
   const convertAllPending = useCallback(async () => {
     const targets = items.filter((it) => it.status === 'idle' || it.status === 'error' || it.paramsDirty);
     if (targets.length === 0) return;
+    if (uploading) {
+      // All files means also those that are still being read
+      setConvertOnceRead(true);
+      showToast(tr('剩下的文件读完就开始转换', 'Starts as soon as the other files have been read'));
+      return;
+    }
 
     soundEngine.playClick(540);
     setItems((prev) =>
@@ -784,7 +796,13 @@ export function useConverter() {
     } else if (done > 0) {
       soundEngine.playComplete();
     }
-  }, [items, convertQueue, showToast]);
+  }, [items, convertQueue, showToast, uploading]);
+
+  useEffect(() => {
+    if (!convertOnceRead || uploading) return;
+    setConvertOnceRead(false);
+    void convertAllPending();
+  }, [convertOnceRead, convertAllPending, uploading]);
 
   // A program that was missing is there now: go on with the files that failed for want of it.
   const waitingRef = useRef<UploadedFileItem[]>([]);
@@ -880,7 +898,8 @@ export function useConverter() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jobIds: ids }),
         });
-        if (!res.ok) throw new Error(tr('打包失败', 'Could not make the ZIP'));
+        if (!res.ok) throw new Error();
+        // Rejects when the connection ends before the archive does, as it does when a file cannot be read half-way
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -889,8 +908,8 @@ export function useConverter() {
         a.click();
         URL.revokeObjectURL(url);
         soundEngine.playSnap();
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : tr('打包失败', 'Could not make the ZIP'), 'error');
+      } catch {
+        showToast(tr('打包失败', 'Could not make the ZIP'), 'error');
       }
     },
     [items, showToast]
@@ -898,6 +917,7 @@ export function useConverter() {
 
   const mergePdfItems = useCallback(
     async (itemIds: string[], outputName?: string): Promise<HistoryRecord | null> => {
+      if (stillReading()) return null;
       const targetItems = itemIds
         .map((id) => items.find((i) => i.id === id))
         .filter((i): i is UploadedFileItem => Boolean(i && i.sourceFormat === 'pdf'));
@@ -947,7 +967,7 @@ export function useConverter() {
         setPdfToolboxBusy(null);
       }
     },
-    [customOutputDir, items, outputMode, showToast]
+    [customOutputDir, items, outputMode, showToast, stillReading]
   );
 
   const combineImagesToPdf = useCallback(
@@ -960,6 +980,7 @@ export function useConverter() {
         outputName?: string;
       }
     ): Promise<HistoryRecord | null> => {
+      if (stillReading()) return null;
       const targetItems = itemIds
         .map((id) => items.find((i) => i.id === id))
         .filter((i): i is UploadedFileItem => Boolean(i && i.category === 'image'));
@@ -1009,7 +1030,7 @@ export function useConverter() {
         setPdfToolboxBusy(null);
       }
     },
-    [customOutputDir, items, outputMode, showToast]
+    [customOutputDir, items, outputMode, showToast, stillReading]
   );
 
   const selectedItem = useMemo(
