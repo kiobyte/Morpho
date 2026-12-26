@@ -3,8 +3,8 @@ import { constants as fsConstants, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 
-/** Copies a result into `destDir`, creating it if needed. Never replaces a file: a taken name becomes "name (1).ext". */
-export async function copyWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
+/** Creates a file in `destDir`, which is made if needed. Never replaces one: a taken name becomes "name (1).ext". */
+async function createWithoutOverwrite(destDir: string, fileName: string, create: (candidate: string) => Promise<void>): Promise<string> {
   const root = path.resolve(destDir);
   await fs.mkdir(root, { recursive: true });
   const safeName = path.basename(fileName.replace(/\0/g, '').trim()) || 'mutabo-output';
@@ -16,12 +16,30 @@ export async function copyWithoutOverwrite(srcPath: string, destDir: string, fil
     if (path.dirname(candidate) !== root) throw new Error('非法的目标写入路径');
     try {
       // Exclusive creation: two conversions finishing together must not pick the same free name
-      await fs.copyFile(srcPath, candidate, fsConstants.COPYFILE_EXCL);
+      await create(candidate);
       return candidate;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
   }
+}
+
+/** Copies a result into `destDir`. */
+export function copyWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
+  return createWithoutOverwrite(destDir, fileName, (candidate) => fs.copyFile(srcPath, candidate, fsConstants.COPYFILE_EXCL));
+}
+
+/** Moves a file within its disk. It stays where it is when that fails. */
+export async function moveWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
+  // Renaming replaces whatever has the name, so an empty file takes the free name first
+  const dest = await createWithoutOverwrite(destDir, fileName, async (candidate) => (await fs.open(candidate, 'wx')).close());
+  try {
+    await fs.rename(srcPath, dest);
+  } catch (err) {
+    await fs.unlink(dest).catch(() => {});
+    throw err;
+  }
+  return dest;
 }
 
 /**

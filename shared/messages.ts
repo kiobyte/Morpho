@@ -146,6 +146,8 @@ const ENGLISH: Record<string, string> = {
   '扩展名 .{} 未匹配过滤条件': '.{} files are not wanted here',
   '{} 不支持转为 {}': '{} cannot be converted to {}',
   找不到转换产物: 'The result can no longer be found',
+  '只是改了名或移动了，不用重新转换，结果也跟着改好了': 'Only renamed or moved, so there is nothing to convert. Its result was renamed or moved as well',
+  '只是改了名或移动了，不用重新转换': 'Only renamed or moved, so there is nothing to convert',
   '转换期间源文件仍在写入，本次结果已丢弃，写完后会重新处理': 'The file was still being written. It is converted again once it is complete',
   '监控规则已达上限 ({})': 'There is no room for more than {} rules',
   请填写监控规则名称: 'Give the rule a name',

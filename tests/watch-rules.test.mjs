@@ -133,6 +133,86 @@ describe('Watch rules', { concurrency: true }, () => {
     assert.ok(await until(async () => (await count(dir)) === 3), 'a file that the user put in its place is a new one');
   });
 
+  it('does not convert a file again that was only renamed or moved, and lets its result follow', async () => {
+    const { watcher, presets, store } = await openManager('moved');
+    const dir = await folder('moved');
+    const out = path.join(dir, 'Mutabo Output');
+    const at = (...parts) => path.join(dir, ...parts);
+    const color = (background) => sharp({ create: { width: 40, height: 40, channels: 3, background } }).png().toBuffer();
+    const red = async (file) => (await sharp(await fs.readFile(file)).raw().toBuffer())[0] > 128;
+    const tree = async () => (await fs.readdir(out, { recursive: true, withFileTypes: true }).catch(() => [])).filter((e) => e.isFile()).map((e) => path.relative(out, path.join(e.parentPath, e.name)).split(path.sep).join('/')).sort();
+    const settled = async (expected, why) => {
+      await until(async () => (await tree()).join() === expected.join(), 12_000);
+      await sleep(3000);
+      assert.deepEqual(await tree(), expected, why);
+    };
+    const conversions = [];
+    const watchConversions = (manager) => manager.events.on('activity', (e) => e.status === 'done' && conversions.push(e.fileName));
+    watchConversions(watcher);
+    const rule = await watcher.create({ name: 'moved', watchDir: dir, includeSubdirs: true, targetFormat: 'webp' });
+    await sleep(1500);
+    await fs.mkdir(at('trip', 'day1'), { recursive: true });
+    for (const name of ['a', 'b', 'edited', 'late', 'mine', 'both', 'taken', 'trip/day1/x', 'trip/day1/y']) await fs.writeFile(at(`${name}.png`), name === 'both' ? await color('#f00') : png);
+    await settled(['a.webp', 'b.webp', 'both.webp', 'edited.webp', 'late.webp', 'mine.webp', 'taken.webp', 'trip/day1/x.webp', 'trip/day1/y.webp']);
+    assert.equal(conversions.splice(0).length, 9);
+
+    await fs.writeFile(path.join(out, 'mine.webp'), 'changed by the user');
+    await fs.writeFile(path.join(out, 'free.webp'), 'of the user');
+    await Promise.all([
+      fs.rename(at('a.png'), at('假期.png')),
+      fs.rename(at('b.png'), at('trip', 'b.png')),
+      fs.rename(at('mine.png'), at('yours.png')),
+      fs.rename(at('taken.png'), at('free.png')),
+      fs.rename(at('trip', 'day1'), at('trip', 'day2')),
+      fs.writeFile(at('edited.png'), await color('#f00')).then(() => fs.rename(at('edited.png'), at('edited2.png'))),
+      fs.copyFile(at('both.png'), at('copy.png')),
+    ]);
+    const after = ['both.webp', 'copy.webp', 'edited2.webp', 'free (1).webp', 'free.webp', 'late.webp', 'mine.webp', 'trip/b.webp', 'trip/day2/x.webp', 'trip/day2/y.webp', '假期.webp'];
+    await settled(after, 'every result follows its source, a changed one stays, and nothing is replaced');
+    assert.deepEqual(conversions.splice(0).sort(), ['copy.png', 'edited2.png'], 'only what is new or changed is converted');
+    assert.ok(await red(path.join(out, 'edited2.webp')));
+    assert.equal(await fs.readFile(path.join(out, 'free.webp'), 'utf8'), 'of the user');
+    assert.equal(await exists(path.join(out, 'trip', 'day1')), false, 'no empty folder is left');
+    assert.equal((await watcher.list()).rules[0].processedCount, 10);
+
+    // A name that is used again belongs to the new file, also when the whole row moves up by one
+    await fs.rename(at('both.png'), at('late.png'));
+    await fs.writeFile(at('a.png'), await color('#f00'));
+    await settled(['a.webp', ...after].sort());
+    assert.deepEqual(conversions.splice(0).sort(), ['a.png', 'late.png']);
+    assert.ok((await red(path.join(out, 'a.webp'))) && (await red(path.join(out, 'late.webp'))));
+
+    await sleep(1500);
+    watcher.dispose();
+    await fs.rename(at('假期.png'), at('closed.png'));
+    const reopened = new WatchFolderManager(store, converter.manager, presets);
+    open.push(reopened);
+    watchConversions(reopened);
+    await reopened.init();
+    await settled(['a.webp', 'closed.webp', ...after.slice(0, -1)].sort(), 'renamed while Mutabo was closed');
+    assert.deepEqual(conversions, []);
+
+    await fs.writeFile(at('closed.png'), await color('#f00'));
+    assert.ok(await until(() => red(path.join(out, 'closed.webp')).catch(() => false)), 'the result is still replaced when the file changes');
+    await reopened.scanRuleNow(rule.id);
+    assert.equal((await tree()).length, 13);
+  });
+
+  it('knows a result of its own that the user has renamed', async () => {
+    const { watcher } = await openManager('own-renamed');
+    const dir = await folder('own-renamed');
+    await watcher.create({ name: 'own', watchDir: dir, outputDir: dir, targetFormat: 'webp' });
+    await fs.writeFile(path.join(dir, 'a.png'), png);
+    assert.ok(await until(async () => (await count(dir)) === 2));
+    await sleep(3000);
+    await fs.rename(path.join(dir, 'a.webp'), path.join(dir, 'b.webp'));
+    await sleep(5000);
+    assert.deepEqual((await list(dir)).sort(), ['a.png', 'b.webp']);
+    await fs.rename(path.join(dir, 'a.png'), path.join(dir, 'c.png'));
+    await sleep(5000);
+    assert.deepEqual((await list(dir)).sort(), ['b.webp', 'c.png']);
+  });
+
   it('waits for a folder that is missing at startup and picks it up when it appears', async () => {
     const { watcher, presets, store } = await openManager('usb');
     const drive = await folder('usb');
