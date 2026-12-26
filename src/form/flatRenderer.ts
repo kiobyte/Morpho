@@ -21,7 +21,7 @@ const css = (c: Rgb) => `rgb(${c.map((v) => Math.round(255 * clamp(v) ** (1 / 2.
 
 /** Draws the scales one by one, for computers on which WebGL does not run. Every scale has one colour here instead of a sheen. */
 export class FlatRenderer implements ScaleRendering {
-  readonly flat = true;
+  readonly costly = true;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly pictures: Array<ImageBitmap | null> = [null, null, null, null];
   private readonly order = Array.from({ length: SCALES }, (_, i) => i);

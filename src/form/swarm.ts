@@ -261,7 +261,8 @@ export class Swarm {
     for (const r of this.ripples) r.age += dt;
     this.ripples = this.ripples.filter((r) => r.age < 1.3);
     const steps = Math.max(1, Math.ceil(dt / 0.0085));
-    let energy = left !== 0 || this.ripples.length > 0 || this.working || (this.near && this.reaching) ? 1 : 0;
+    // Close by nothing but the wave shows that something is being converted
+    let energy = left !== 0 || this.ripples.length > 0 || (this.near ? this.reaching : this.working) ? 1 : 0;
     for (let s = 0; s < steps; s++) energy = Math.max(energy, this.advance(dt / steps, time));
     this.wind.x *= Math.exp(-dt * 9);
     this.wind.y *= Math.exp(-dt * 9);
