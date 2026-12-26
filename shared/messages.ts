@@ -49,6 +49,7 @@ const ENGLISH: Record<string, string> = {
   '未选择任何已转换文件': 'No converted files were chosen',
   '没有可打包的有效文件': 'There are no files to put in the ZIP',
   '批量打包失败': 'Could not make the ZIP',
+  '文件在打包时发生了变化，请重试': 'A file changed while it was being packed. Try again',
   '接口不存在': 'No such address',
   '找不到对应的转换产物': 'The result can no longer be found',
   '源文件已失效，请重新添加': 'The original file is no longer there. Add it again',

@@ -6,8 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import sharp from 'sharp';
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
+import { PDFArray, PDFDict, PDFDocument, PDFName, PDFString, StandardFonts, rgb } from 'pdf-lib';
 import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
+import { mergePdfs, splitPdf } from '../dist-server/server/engines/pdfToolboxEngine.js';
 
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { parsePdfPageRange } from '../dist-server/shared/pdfRange.js';
@@ -537,4 +538,156 @@ describe('PDF Toolbox: Merge, Images-to-PDF, Split & Compress', () => {
     ]);
     assert.ok(concurrent.every((r) => r.status === 200));
   });
+});
+
+const N = (name) => PDFName.of(name);
+
+/**
+ * A form with one field of every kind per page: a field that is its own widget, one deep in a tree that covers the whole
+ * document, and one that shows on every page. `change` can add to it, or damage it.
+ */
+async function createFormPdf(pageCount, change) {
+  const doc = await PDFDocument.create();
+  const { context } = doc;
+  const pages = Array.from({ length: pageCount }, () => doc.addPage([300, 300]));
+  const annots = pages.map(() => []);
+  const widget = (page, entries) => {
+    const ref = context.register(
+      context.obj({ Type: 'Annot', Subtype: 'Widget', Rect: [10, 10, 90, 30], P: pages[page].ref, ...entries })
+    );
+    annots[page].push(ref);
+    return ref;
+  };
+  const group = (entries, makeKids) => {
+    const ref = context.nextRef();
+    context.assign(ref, context.obj({ ...entries, Kids: makeKids(ref) }));
+    return ref;
+  };
+  const text = (value) => PDFString.of(value);
+
+  const fields = pages.map((_, i) => widget(i, { FT: 'Tx', T: text(`own${i}`), V: text(`value ${i}`), Q: 2 }));
+  fields.push(
+    group({ T: text('root'), FT: 'Tx', DA: text('/Helv 9 Tf 0 g') }, (root) =>
+      pages.map((_, i) =>
+        group({ T: text(`page${i}`), Parent: root }, (parent) => [widget(i, { T: text('deep'), V: text(`deep ${i}`), Parent: parent })])
+      )
+    ),
+    group({ T: text('everywhere'), FT: 'Tx', V: text('Ada') }, (parent) => pages.map((_, i) => widget(i, { Parent: parent }))),
+    context.register(context.obj({ T: text('signature'), FT: 'Sig' }))
+  );
+  change?.({ context, fields, annots, widget, group, text });
+  pages.forEach((page, i) => page.node.set(N('Annots'), context.obj(annots[i])));
+  const font = context.register(context.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica' }));
+  const form = { Fields: fields, DA: text('/Helv 0 Tf 0 g'), Q: 1, DR: { Font: { Helv: font } }, NeedAppearances: true };
+  doc.catalog.set(N('AcroForm'), context.register(context.obj(form)));
+  return Buffer.from(await doc.save({ updateFieldAppearances: false }));
+}
+
+/** Every widget the form of a PDF leads to: full name, value, text style, alignment, and the pages it is on. */
+async function readForm(bytes) {
+  const doc = await PDFDocument.load(bytes, { updateMetadata: false });
+  const pages = doc.getPages().map((page) => page.node.Annots()?.asArray() ?? []);
+  const form = doc.catalog.lookup(N('AcroForm'), PDFDict);
+  const found = [];
+  const visit = (ref, name, inherited, depth) => {
+    const field = doc.context.lookup(ref, PDFDict);
+    if (depth > 5) return;
+    const read = (key) => field.lookup(N(key)) ?? inherited[key];
+    const here = Object.fromEntries(['V', 'DA', 'Q'].map((key) => [key, read(key)]));
+    const full = [name, field.lookup(N('T'))?.decodeText()].filter(Boolean).join('.');
+    const kids = field.lookup(N('Kids'));
+    if (kids instanceof PDFArray) kids.asArray().forEach((kid) => visit(kid, full, here, depth + 1));
+    else found.push([full, here.V.decodeText(), here.DA.decodeText(), here.Q.asNumber(), pages.flatMap((p, i) => (p.includes(ref) ? [i] : []))]);
+  };
+  form.lookup(N('Fields'), PDFArray).asArray().forEach((ref) => visit(ref, '', {}, 0));
+  return { doc, form, found };
+}
+
+describe('Splitting fillable PDFs', () => {
+  const PAGES = 40;
+  let dir = '';
+  const split = async (bytes, options, onProgress, signal) => {
+    const [source, output] = [path.join(dir, 'form.pdf'), path.join(dir, 'out')];
+    await fs.writeFile(source, bytes);
+    await splitPdf(source, 'form.pdf', output, options, onProgress, signal);
+    const result = await fs.readFile(output);
+    if (options.splitMode === 'extract') return [result];
+    const zip = await JSZip.loadAsync(result);
+    return Promise.all(Object.keys(zip.files).sort().map((name) => zip.file(name).async('nodebuffer')));
+  };
+  /** The fields createFormPdf puts on source page `i`, as they should be on page `at` of a new PDF. */
+  const own = (i, at = 0) => [`own${i}`, `value ${i}`, '/Helv 0 Tf 0 g', 2, [at]];
+  const deep = (i, at = 0) => [`root.page${i}.deep`, `deep ${i}`, '/Helv 9 Tf 0 g', 1, [at]];
+  const everywhere = (at = 0) => ['everywhere', 'Ada', '/Helv 0 Tf 0 g', 1, [at]];
+
+  before(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-test-split-form-'));
+  });
+  after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  it('gives every page its own fields without copying those of all the others', async () => {
+    const singles = await split(await createFormPdf(PAGES), { splitMode: 'burst' });
+    assert.equal(singles.length, PAGES);
+    for (const [i, single] of singles.entries()) {
+      const { doc, form, found } = await readForm(single);
+      assert.deepEqual(found, [own(i), deep(i), everywhere()]);
+      assert.equal(String(form.lookup(N('NeedAppearances'))), 'true');
+      assert.ok(form.lookup(N('DR'), PDFDict).lookup(N('Font'), PDFDict).lookup(N('Helv'), PDFDict));
+      // Numbers are also used up by objects that were copied and then thrown away again
+      assert.ok(doc.context.largestObjectNumber < 30, `page ${i + 1} took ${doc.context.largestObjectNumber} objects`);
+    }
+  });
+
+  it('keeps the widgets of all chosen pages when extracting pages or ranges', async () => {
+    const bytes = await createFormPdf(6);
+    const [extracted] = await split(bytes, { splitMode: 'extract', pageRange: '5, 2' });
+    const expected = [own(1, 1), own(4), deep(1, 1), deep(4), everywhere(1), everywhere()];
+    assert.deepEqual((await readForm(extracted)).found, expected);
+
+    const parts = await split(bytes, { splitMode: 'ranges', pageRange: '1-2, 2, 1-6' });
+    assert.deepEqual((await readForm(parts[0])).found, [own(0), own(1, 1), deep(0), deep(1, 1), everywhere(), everywhere(1)]);
+    assert.deepEqual((await readForm(parts[1])).found, [own(1), deep(1), everywhere()]);
+    assert.equal((await readForm(parts[2])).found.length, 18);
+
+    const [source, output] = [path.join(dir, 'form.pdf'), path.join(dir, 'merged.pdf')];
+    const input = { filePath: source, originalName: 'form.pdf' };
+    await mergePdfs([input, input], output);
+    const names = (await readForm(await fs.readFile(output))).found.map(([name]) => name);
+    assert.equal(names.length, 36);
+    assert.ok(['own0', 'own0_2', 'root.page3.deep', 'root_2.page3.deep', 'everywhere_2'].every((name) => names.includes(name)));
+  });
+
+  it('splits forms with a damaged field tree', async () => {
+    const bytes = await createFormPdf(3, ({ context, fields, annots, widget, group, text }) => {
+      const V = text('x');
+      fields.push(context.nextRef(), group({ T: text('gaps') }, (Parent) => [context.nextRef(), widget(1, { V, Parent })]));
+      annots[1].push(context.nextRef());
+      fields.push(group({ T: text('loop') }, (Parent) => [widget(2, { V, Parent }), Parent]));
+      const shared = widget(0, { T: text('shared'), V });
+      fields.push(shared, group({ T: text('second') }, (Parent) => [shared, widget(2, { T: text('other'), V, Parent })]));
+    });
+    const singles = await split(bytes, { splitMode: 'burst' });
+    const names = await Promise.all(singles.map(async (single) => (await readForm(single)).found.map(([name]) => name)));
+    assert.deepEqual(names, [
+      ['own0', 'root.page0.deep', 'everywhere', 'shared', 'second.shared'],
+      ['own1', 'root.page1.deep', 'everywhere', 'gaps'],
+      ['own2', 'root.page2.deep', 'everywhere', 'loop', 'second.other'],
+    ]);
+  });
+
+  for (const splitMode of ['burst', 'ranges', 'extract']) {
+    it(`can be cancelled while it runs (${splitMode})`, async () => {
+      const pageRange = splitMode === 'ranges' ? Array.from({ length: PAGES }, (_, i) => i + 1).join(',') : undefined;
+      const controller = new AbortController();
+      let steps = 0;
+      // The request to cancel can only arrive when the split lets go of the event loop
+      const onProgress = (percent) => {
+        if (percent > 12 && steps++ === 0) setImmediate(() => controller.abort());
+      };
+      await assert.rejects(split(await createFormPdf(PAGES), { splitMode, pageRange }, onProgress, controller.signal), {
+        name: 'ConversionCancelledError',
+      });
+      assert.ok(steps < 5, `went on for ${steps} steps`);
+    });
+  }
 });

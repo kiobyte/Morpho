@@ -14,6 +14,7 @@ import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import type { SkippedFile } from '../../shared/skippedFiles';
 import { plural, said, tr } from '../i18n/lang';
 import { readFiles, type Picked } from '../utils/readFiles';
+import { runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
 
 const HISTORY_LIMIT = 200;
@@ -588,27 +589,19 @@ export function useConverter() {
         )
       );
 
-      const sse = new EventSource(`/api/progress/${encodeURIComponent(jobId)}`);
-      sse.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          setItems((prev) =>
-            prev.map((it) =>
-              it.id === item.id
-                ? {
-                    ...it,
-                    progress: typeof data.progress === 'number' ? data.progress : it.progress,
-                    stageMessage: data.stageMessage || it.stageMessage,
-                  }
-                : it
-            )
-          );
-          if (data.status === 'done' || data.status === 'error') sse.close();
-        } catch {
-          // ignore
-        }
+      const onProgress = (data: { progress?: number; stageMessage?: string }) => {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id
+              ? {
+                  ...it,
+                  progress: typeof data.progress === 'number' ? data.progress : it.progress,
+                  stageMessage: data.stageMessage || it.stageMessage,
+                }
+              : it
+          )
+        );
       };
-      sse.onerror = () => sse.close();
 
       try {
         const isPdfToolbox = item.sourceFormat === 'pdf' && item.targetFormat === 'pdf';
@@ -655,14 +648,8 @@ export function useConverter() {
               customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
             };
 
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify(payload),
-        });
+        const res = await runJob(endpoint, jobId, payload, onProgress, controller.signal);
         const data = await res.json();
-        sse.close();
         abortControllersRef.current.delete(item.id);
         activeJobIdsRef.current.delete(item.id);
         if (res.status === 499 || data.cancelled) {
@@ -717,7 +704,6 @@ export function useConverter() {
         );
         return 'done';
       } catch (err) {
-        sse.close();
         abortControllersRef.current.delete(item.id);
         activeJobIdsRef.current.delete(item.id);
         const wasCancelled =
@@ -896,7 +882,8 @@ export function useConverter() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jobIds: ids }),
         });
-        if (!res.ok) throw new Error(tr('打包失败', 'Could not make the ZIP'));
+        if (!res.ok) throw new Error();
+        // Rejects when the connection ends before the archive does, as it does when a file cannot be read half-way
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -905,8 +892,8 @@ export function useConverter() {
         a.click();
         URL.revokeObjectURL(url);
         soundEngine.playSnap();
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : tr('打包失败', 'Could not make the ZIP'), 'error');
+      } catch {
+        showToast(tr('打包失败', 'Could not make the ZIP'), 'error');
       }
     },
     [items, showToast]

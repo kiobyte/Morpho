@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PipelineDefinition, PipelineRunResult, PipelineStep, PipelineStepEvent, PipelineStepType } from '../../shared/types';
 import { BUILTIN_PIPELINE_TEMPLATES, MAX_PIPELINE_STEPS, PIPELINE_STEP_META_BY_TYPE } from '../../shared/pipeline';
 import { tr } from '../i18n/lang';
+import { runJob } from '../utils/live';
 import { readFiles, type Picked, type ReadFile } from '../utils/readFiles';
 import { soundEngine } from '../utils/soundEngine';
 import type { Converter } from './useConverter';
@@ -152,26 +153,19 @@ export function usePipeline(conv: Converter) {
     forgetRun();
     setRunId(id);
     soundEngine.playClick(620);
-    const stream = new EventSource(`/api/pipelines/progress/${id}`);
-    stream.onmessage = (e) => {
-      const event = JSON.parse(e.data) as PipelineStepEvent;
-      setEvents((prev) => ({ ...prev, [event.stepId]: event }));
-    };
+    const onStep = (event: PipelineStepEvent) => setEvents((prev) => ({ ...prev, [event.stepId]: event }));
     try {
       const { outputMode, customOutputDir, recordResults } = convRef.current;
-      const res = await fetch('/api/pipelines/run', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          uploadIds: inputs.map((f) => f.id),
-          steps,
-          pipelineName: shownName.trim() || undefined,
-          namingTemplate: naming.trim() || undefined,
-          runId: id,
-          outputMode,
-          customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
-        }),
-      });
+      const body = {
+        uploadIds: inputs.map((f) => f.id),
+        steps,
+        pipelineName: shownName.trim() || undefined,
+        namingTemplate: naming.trim() || undefined,
+        runId: id,
+        outputMode,
+        customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
+      };
+      const res = await runJob('/api/pipelines/run', id, body, onStep);
       const data = (await res.json()) as { run?: PipelineRunResult; error?: string; cancelled?: boolean };
       if (data.cancelled) {
         setEvents({});
@@ -186,7 +180,6 @@ export function usePipeline(conv: Converter) {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      stream.close();
       setRunId(null);
     }
   };

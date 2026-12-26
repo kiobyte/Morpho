@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import http from 'node:http';
 import { nanoid } from 'nanoid';
 import type {
@@ -55,7 +56,7 @@ import { detectOcrCapabilities } from './engines/ocrEngine.js';
 import { detectLibreOffice } from './engines/officeLocator.js';
 import { findHeadlessBrowser } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
-import { buildBatchZip } from './engines/archiveEngine.js';
+import { batchZip } from './engines/batchZip.js';
 import { PresetStore, PresetValidationError, type CreatePresetInput } from './engines/presetStore.js';
 import {
   WatchFolderManager,
@@ -66,6 +67,7 @@ import { PipelineEngine, PipelineValidationError } from './engines/pipelineEngin
 import { copyWithoutOverwrite } from './engines/safeFiles.js';
 import { mapAtOnce } from './engines/mapAtOnce.js';
 import { describeSkipped, type SkippedFile } from '../shared/skippedFiles.js';
+import { LiveEvents, openEventStream } from './liveEvents.js';
 import type { PipelineStep, PipelineStepEvent, WatchActivityEvent } from '../shared/types.js';
 
 export interface MutaboServerHandle {
@@ -655,13 +657,16 @@ export async function startMutaboServer(options: {
     }
   });
 
-  // 7. SSE Progress Stream
+  // 7. Everything that goes on in one stream, and the answers of jobs that did not wait for them
+  const live = new LiveEvents();
+  watchManager.events.on('activity', (activity: WatchActivityEvent) => live.send({ type: 'watch', activity }));
+  app.get('/api/events', live.stream);
+  app.get('/api/answers/:jobId', live.answer);
+
+  // 7b. SSE Progress Stream of a single job
   app.get('/api/progress/:jobId', (req, res) => {
     const { jobId } = req.params;
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+    const send = openEventStream(res);
 
     const existing = manager.outputs.get(jobId);
     if (existing) {
@@ -672,13 +677,13 @@ export async function startMutaboServer(options: {
         status: 'done',
         result: existing.result,
       };
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      send(ev);
       res.end();
       return;
     }
 
     const listener = (ev: ProgressEvent) => {
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      send(ev);
       if (ev.status === 'done' || ev.status === 'error') {
         manager.events.off(jobId, listener);
         res.end();
@@ -751,7 +756,7 @@ export async function startMutaboServer(options: {
   }
 
   // 8. Convert + Automatic Native Desktop Disk Save!
-  app.post('/api/convert', async (req, res) => {
+  app.post('/api/convert', live.job(manager.events), async (req, res) => {
     try {
       const {
         uploadId,
@@ -903,7 +908,7 @@ export async function startMutaboServer(options: {
   });
 
   // 8e. PDF Toolbox — Split / extract pages by range expression (PDF or ZIP)
-  app.post('/api/pdf/split', async (req, res) => {
+  app.post('/api/pdf/split', live.job(manager.events), async (req, res) => {
     try {
       const {
         uploadId,
@@ -952,7 +957,7 @@ export async function startMutaboServer(options: {
   });
 
   // 8f. PDF Toolbox — Compress PDF via PDFium resampling + MozJPEG / structural deflate
-  app.post('/api/pdf/compress', async (req, res) => {
+  app.post('/api/pdf/compress', live.job(manager.events), async (req, res) => {
     try {
       const {
         uploadId,
@@ -1148,11 +1153,21 @@ export async function startMutaboServer(options: {
         res.status(404).json({ error: '没有可打包的有效文件' });
         return;
       }
-      const zipBuf = await buildBatchZip(items);
+      const gone = new AbortController();
+      res.on('close', () => gone.abort());
+      const zip = batchZip(items, gone.signal);
+      // Taken before anything is sent, so that a failure at the start can still be told
+      const start = await zip.next();
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', `attachment; filename="mutabo-batch-${items.length}-files.zip"`);
-      res.send(zipBuf);
+      res.write(start.value);
+      await pipeline(zip, res);
     } catch (err) {
+      if (res.headersSent) {
+        // Only a broken connection tells that the rest is missing; a proper end would make half an archive look complete
+        res.destroy();
+        return;
+      }
       res.status(500).json({ error: err instanceof Error ? err.message : '批量打包失败' });
     }
   });
@@ -1201,7 +1216,7 @@ export async function startMutaboServer(options: {
     }
   });
 
-  app.post('/api/watch/rules/:id/scan', async (req, res) => {
+  app.post('/api/watch/rules/:id/scan', live.job<{ id: string }>(), async (req, res) => {
     try {
       const events = await watchManager.scanRuleNow(req.params.id);
       res.json({ events });
@@ -1212,25 +1227,10 @@ export async function startMutaboServer(options: {
   });
 
   app.get('/api/watch/events', (req, res) => {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+    const send = openEventStream(res);
 
-    const listener = (ev: WatchActivityEvent) => {
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
-    };
-    watchManager.events.on('activity', listener);
-
-    const heartbeat = setInterval(() => {
-      res.write(': ping\n\n');
-    }, 20_000);
-    heartbeat.unref?.();
-
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      watchManager.events.off('activity', listener);
-    });
+    watchManager.events.on('activity', send);
+    req.on('close', () => watchManager.events.off('activity', send));
   });
 
   // 14. Visual Multi-Step Pipeline REST + SSE API
@@ -1296,13 +1296,10 @@ export async function startMutaboServer(options: {
 
   app.get('/api/pipelines/progress/:runId', (req, res) => {
     const { runId } = req.params;
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+    const send = openEventStream(res);
 
     const listener = (ev: PipelineStepEvent) => {
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      send(ev);
       if (ev.status === 'error' || (ev.status !== 'running' && ev.stepIndex >= ev.totalSteps - 1)) {
         pipelineEngine.events.off(runId, listener);
         res.end();
@@ -1312,7 +1309,7 @@ export async function startMutaboServer(options: {
     req.on('close', () => pipelineEngine.events.off(runId, listener));
   });
 
-  app.post('/api/pipelines/run', async (req, res) => {
+  app.post('/api/pipelines/run', live.job(pipelineEngine.events), async (req, res) => {
     try {
       const {
         uploadIds,
