@@ -9,6 +9,61 @@ export type TableRow = Record<string, unknown>;
 export interface DataTable {
   name: string;
   rows: TableRow[];
+  /** In the order of the file. An object puts keys such as "2024" first, whatever the order they came in. */
+  columns?: string[];
+  /** Columns without a heading; their names are ours. */
+  unnamed?: Set<string>;
+  /** The lines above the heading: "Sales 2024", "in thousands". */
+  titles?: string[][];
+}
+
+const TITLE_LINES = 10;
+const isBlank = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
+
+/** Where the heading is: titles above it fill one cell each. */
+function headingLine(lines: string[][]): number {
+  const first = lines.slice(0, TITLE_LINES).findIndex((line) => line.filter((text) => !isBlank(text)).length > 1);
+  if (first < 1) return 0;
+  // A heading has words. "id", then "1,2" is a table with a heading that is too short
+  return Number.isNaN(Number(lines[first].find((text) => !isBlank(text)))) ? first : 0;
+}
+
+function nameColumns(heading: string[]): { columns: string[]; unnamed: Set<string> } {
+  const used = new Set(heading);
+  const seen = new Set<string>();
+  const unnamed = new Set<string>();
+  const columns = heading.map((text, i) => {
+    const wanted = isBlank(text) ? `column_${i + 1}` : text;
+    let name = wanted;
+    if (seen.has(text) || (wanted !== text && used.has(wanted))) for (let n = 1; used.has(name); n++) name = `${wanted}_${n}`;
+    seen.add(text);
+    used.add(name);
+    if (wanted !== text) unnamed.add(name);
+    return name;
+  });
+  return { columns, unnamed };
+}
+
+/** Leaves out the columns that have neither a heading nor anything below it. */
+function withoutEmptyColumns(table: DataTable & Required<Pick<DataTable, 'columns' | 'unnamed'>>): DataTable {
+  const empty = [...table.unnamed].filter((name) => table.rows.every((row) => isBlank(row[name])));
+  if (empty.length === 0) return table;
+  for (const row of table.rows) for (const name of empty) delete row[name];
+  return { ...table, columns: table.columns.filter((name) => !empty.includes(name)), unnamed: new Set([...table.unnamed].filter((name) => !empty.includes(name))) };
+}
+
+/** A table out of the lines of a CSV file. */
+export function tableOf(lines: string[][]): DataTable {
+  const at = headingLine(lines);
+  const width = lines.reduce((most, line) => Math.max(most, line.length), 0);
+  const { columns, unnamed } = nameColumns(Array.from({ length: width }, (_, i) => lines[at]?.[i] ?? ''));
+  const rows = lines.slice(at + 1).map((line) => {
+    if (columns.includes('__proto__')) return Object.fromEntries(line.map((text, i) => [columns[i], text]));
+    const row: TableRow = {}; // twice as fast, which counts with 100,000 of them
+    for (let i = 0; i < line.length; i++) row[columns[i]] = line[i];
+    return row;
+  });
+  return withoutEmptyColumns({ name: '', rows, columns, unnamed, titles: lines.slice(0, at) });
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -86,8 +141,20 @@ export function readWorkbookTables(wb: XLSX.WorkBook, asShown = false): { tables
         if (text) Object.assign(cell, { t: 's', v: text, w: text });
       }
     }
-    const rows = XLSX.utils.sheet_to_json<TableRow>(sheet, { defval: '' });
-    if (rows.length > 0) tables.push({ name, rows });
+    const { s, e } = XLSX.utils.decode_range(sheet['!ref']);
+    const lines: string[][] = [];
+    for (let r = s.r; r <= Math.min(e.r, s.r + TITLE_LINES - 1); r++) {
+      const line: string[] = [];
+      for (let c = s.c; c <= e.c; c++) {
+        const cell = sheet[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined;
+        line.push(cell ? XLSX.utils.format_cell(cell) : '');
+      }
+      lines.push(line);
+    }
+    const at = headingLine(lines);
+    const { columns, unnamed } = nameColumns(lines[at]);
+    const rows = XLSX.utils.sheet_to_json<TableRow>(sheet, { defval: '', header: columns, range: { s: { r: s.r + at + 1, c: s.c }, e } });
+    if (rows.length > 0) tables.push(withoutEmptyColumns({ name, rows, columns, unnamed, titles: lines.slice(0, at) }));
   });
   return { tables, hidden };
 }

@@ -9,11 +9,12 @@ import * as XLSX from 'xlsx';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
 import { zipDate } from './archiveEngine.js';
 import { renderHtmlToPdf } from './docEngine.js';
+import { syntaxFailure } from './plainFailure.js';
 import { mergePdfs } from './pdfToolboxEngine.js';
 import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { EXACT_YAML, parseJson, toJson } from './exactNumbers.js';
-import { countUncalculated, openWorkbook, readWorkbookTables, sheetName, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
+import { countUncalculated, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { readTextFile, withBom } from './textDecoding.js';
 import { generateTypeScript } from './typeInference.js';
 import { buildXml, parseXml, reformatXml } from './xmlText.js';
@@ -160,6 +161,33 @@ function listToRows(list: unknown[]): TableRow[] {
   });
 }
 
+const isAttribute = (key: string) => key.startsWith('@_');
+
+/** The records in an XML file, however deep: <orders><order/><order/></orders> has a row for every order. */
+function xmlTables(data: unknown): { tables: DataTable[]; leftOut: string[] } {
+  let node = data;
+  while (isRecord(node)) {
+    const entries = Object.entries(node).filter(([key]) => !isAttribute(key) && key !== '#text');
+    const lists = entries.filter((e): e is [string, unknown[]] => Array.isArray(e[1]) && (entries.length === 1 || e[1].some(isRecord)));
+    if (lists.length > 0) {
+      return {
+        tables: lists.map(([name, list]) => ({ name: lists.length > 1 ? name : '', rows: withPlainAttributes(listToRows(list)) })),
+        leftOut: entries.filter(([key]) => !lists.some(([name]) => name === key)).map(([key]) => key),
+      };
+    }
+    if (entries.length !== 1 || !isRecord(entries[0][1])) return { tables: [{ name: '', rows: withPlainAttributes(listToRows([node])) }], leftOut: [] };
+    node = entries[0][1];
+  }
+  return toTables(node);
+}
+
+/** The heading of a column is "id", not "@_id", unless there is an element of that name as well. */
+function withPlainAttributes(rows: TableRow[]): TableRow[] {
+  const names = new Set(columnNames(rows));
+  const plain = (key: string) => (isAttribute(key) && !names.has(key.slice(2)) ? key.slice(2) : key);
+  return rows.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [plain(key), value])));
+}
+
 /** What the data looks like as a table, or as several: {"orders": [...], "customers": [...]}. */
 function toTables(data: unknown): { tables: DataTable[]; leftOut: string[] } {
   if (Array.isArray(data)) return { tables: [{ name: '', rows: listToRows(data) }], leftOut: [] };
@@ -175,11 +203,12 @@ function toTables(data: unknown): { tables: DataTable[]; leftOut: string[] } {
   return { tables: [{ name: '', rows: entries.map(([key, value]) => ({ key, value: toCell(value) })) }], leftOut: [] };
 }
 
-function generateSql(rows: TableRow[], tableName: string): string {
+function generateSql(source: DataTable, tableName: string): string {
+  const { rows } = source;
   const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
   if (rows.length === 0) return `-- No rows found for table ${tableName}\n`;
   // The whole column decides: one text among numbers makes it TEXT, or the INSERT would fail
-  const columns = columnNames(rows).map((name) => {
+  const columns = columnsOf(source).map((name) => {
     const values = rows.map((r) => r[name]).filter((v) => v !== null && v !== undefined);
     const all = (...types: string[]) => values.length > 0 && values.every((v) => types.includes(typeof v));
     return { name, type: all('number', 'bigint') ? 'NUMERIC' : all('boolean') ? 'BOOLEAN' : 'TEXT' };
@@ -235,10 +264,12 @@ async function printTables(
   const room = { portrait: width - 2 * PRINT_MARGIN, landscape: height - 2 * PRINT_MARGIN };
 
   const prints: Array<{ landscape: boolean; cells: number; body: string[] }> = [];
-  for (const { name, rows } of tables) {
-    const cols = columnNames(rows);
+  for (const table of tables) {
+    const { name, rows } = table;
+    const cols = columnsOf(table);
+    const headings = headingsOf(table);
     const texts = rows.map((r) => cols.map((c) => String(r[c] ?? '')));
-    const { landscape, scale, widths } = fitTable([cols, ...texts], cols.length, room, 13, 24, options.pdfTheme === 'mono');
+    const { landscape, scale, widths } = fitTable([headings, ...texts], cols.length, room, 13, 24, options.pdfTheme === 'mono');
     const columns = `<colgroup>${widths.map((w) => `<col style="width: ${w.toFixed(3)}%">`).join('')}</colgroup>`;
     const rowsPerPrint = Math.max(1, Math.floor(CELLS_PER_PRINT / Math.max(1, cols.length)));
     for (let from = 0; from === 0 || from < texts.length; from += rowsPerPrint) {
@@ -255,8 +286,8 @@ async function printTables(
       }
       // The browser repeats the head of the outer table on every page
       print.body.push(
-        `${name && from === 0 ? `<h2>${escapeHtml(name)}</h2>` : ''}<table style="--fit: ${scale.toFixed(3)}">${columns}` +
-          `<thead><tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>` +
+        `${name && from === 0 ? `<h2>${escapeHtml(name)}</h2>` : ''}${from === 0 ? titlesAsHtml(table) : ''}<table style="--fit: ${scale.toFixed(3)}">${columns}` +
+          `<thead><tr>${headings.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>` +
           `<tbody><tr><td class="rows" colspan="${Math.max(1, cols.length)}">${blocks.join('\n')}</td></tr></tbody></table>`
       );
     }
@@ -277,6 +308,7 @@ async function printTables(
   body { margin: 0; font-family: ${look.font}; color: ${look.fg}; }
   h1 { font-size: 20px; margin: 0 0 16px; padding-bottom: 8px; border-bottom: 2px solid ${look.accent}; }
   h2 { font-size: 16px; margin: 28px 0 12px; break-after: avoid; }
+  .title { font-size: 14px; font-weight: 600; margin: 0 0 10px; break-after: avoid; }
   table { border-collapse: collapse; table-layout: fixed; width: 100%; font-size: calc(13px * var(--fit)); }
   th, td { padding: calc(8px * var(--fit)) calc(12px * var(--fit)); text-align: left; overflow-wrap: anywhere; }
   th { background: ${look.codeBg}; border-bottom: 2px solid ${look.fg}; font-weight: 600; vertical-align: bottom; }
@@ -307,11 +339,12 @@ ${body.join('\n')}
 function generateHtmlTables(tables: DataTable[], title: string, theme: ConversionOptions['pdfTheme']): string {
   const look = tableLook(theme);
   const body = tables
-    .map(({ name, rows }) => {
-      const cols = columnNames(rows);
-      const head = cols.map((c) => `<th>${escapeHtml(c)}</th>`).join('');
+    .map((table) => {
+      const { name, rows } = table;
+      const cols = columnsOf(table);
+      const head = headingsOf(table).map((c) => `<th>${escapeHtml(c)}</th>`).join('');
       const lines = rows.map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(String(r[c] ?? ''))}</td>`).join('')}</tr>`);
-      return `${name ? `<h2>${escapeHtml(name)}</h2>\n  ` : ''}<table><thead><tr>${head}</tr></thead><tbody>${lines.join('\n')}</tbody></table>`;
+      return `${name ? `<h2>${escapeHtml(name)}</h2>\n  ` : ''}${titlesAsHtml(table)}<table><thead><tr>${head}</tr></thead><tbody>${lines.join('\n')}</tbody></table>`;
     })
     .join('\n  ');
 
@@ -324,6 +357,7 @@ function generateHtmlTables(tables: DataTable[], title: string, theme: Conversio
   body { font-family: ${look.font}; margin: 36px; color: ${look.fg}; background: #fff; }
   h1 { font-size: 20px; margin: 0 0 16px; letter-spacing: -0.02em; }
   h2 { font-size: 16px; margin: 28px 0 12px; }
+  .title { font-size: 14px; font-weight: 600; margin: 0 0 10px; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
   th { text-align: left; background: ${look.codeBg}; border-bottom: 2px solid ${look.fg}; padding: 10px 12px; font-weight: 600; }
   td { border-bottom: 1px solid #e2e6ec; padding: 8px 12px; vertical-align: top; }
@@ -337,16 +371,20 @@ function generateHtmlTables(tables: DataTable[], title: string, theme: Conversio
 </html>`;
 }
 
-function generateMarkdownTable(rows: TableRow[]): string {
+const titleTexts = ({ titles = [] }: DataTable) => titles.map((line) => line.filter((text) => text.trim()).join(' ')).filter(Boolean);
+const titlesAsHtml = (table: DataTable) => titleTexts(table).map((text) => `<p class="title">${escapeHtml(text)}</p>\n  `).join('');
+
+function generateMarkdownTable(table: DataTable): string {
+  const { rows } = table;
   if (rows.length === 0) return '_Empty dataset_\n';
   const cell = (value: unknown) => String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
-  const cols = columnNames(rows);
+  const cols = columnsOf(table);
   const line = (values: unknown[]) => `| ${values.map(cell).join(' | ')} |`;
-  return [line(cols), line(cols.map(() => '---')), ...rows.map((r) => line(cols.map((c) => r[c])))].join('\n') + '\n';
+  return [...titleTexts(table).map((text) => `${text}\n`), line(headingsOf(table)), line(cols.map(() => '---')), ...rows.map((r) => line(cols.map((c) => r[c])))].join('\n') + '\n';
 }
 
 function generateMarkdownTables(tables: DataTable[]): string {
-  return tables.map(({ name, rows }) => `${name ? `## ${name}\n\n` : ''}${generateMarkdownTable(rows)}`).join('\n');
+  return tables.map((table) => `${table.name ? `## ${table.name}\n\n` : ''}${generateMarkdownTable(table)}`).join('\n');
 }
 
 /** A number only when it prints back exactly as written: 00123, 1.10, +86… and 18-digit IDs stay text. */
@@ -356,12 +394,13 @@ function toLosslessNumber(text: string): number | null {
 }
 
 /** Reads a table without interpreting any cell. */
-function parseDelimited(raw: string, sourceFormat: string): TableRow[] {
-  return Papa.parse<TableRow>(raw.replace(/^[\r\n]+|[\r\n]+$/g, ''), {
-    header: true,
-    skipEmptyLines: true,
-    delimiter: sourceFormat === 'tsv' ? '\t' : undefined,
-  }).data;
+function parseDelimited(raw: string, sourceFormat: string): DataTable {
+  return tableOf(
+    Papa.parse<string[]>(raw.replace(/^[\r\n]+|[\r\n]+$/g, ''), {
+      skipEmptyLines: true,
+      delimiter: sourceFormat === 'tsv' ? '\t' : undefined,
+    }).data
+  );
 }
 
 /** Spreadsheet programs run a CSV cell as a formula when it starts like one; signed numbers are harmless. */
@@ -371,7 +410,7 @@ function startsLikeFormula(value: unknown): value is string {
 
 /** `formulas` counts the cells that start like a formula. */
 function toDelimited(
-  rows: TableRow[],
+  table: DataTable,
   format: 'csv' | 'tsv',
   options: ConversionOptions
 ): { text: string; formulas: number } {
@@ -381,10 +420,9 @@ function toDelimited(
     formulas++;
     return options.csvBlockFormulas ? `'${value}` : value;
   };
-  // Without explicit columns only those of the first row would be written
-  const names = columnNames(rows);
+  const names = columnsOf(table);
   const text = Papa.unparse(
-    { fields: names.map((name) => String(cell(name))), data: rows.map((row) => names.map((name) => cell(row[name]))) },
+    [...(table.titles ?? []), headingsOf(table), ...table.rows.map((row) => names.map((name) => row[name]))].map((line) => line.map(cell)),
     { delimiter: format === 'tsv' ? '\t' : options.csvDelimiter || ',' }
   );
   return { text, formulas };
@@ -402,6 +440,9 @@ function formulaNotice(formulas: number, options: ConversionOptions): string[] {
 function columnNames(rows: TableRow[]): string[] {
   return Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
 }
+
+const columnsOf = (table: DataTable): string[] => table.columns ?? columnNames(table.rows);
+const headingsOf = (table: DataTable): string[] => columnsOf(table).map((name) => (table.unnamed?.has(name) ? '' : name));
 
 /** Types whole columns, so that one column never mixes numbers with text; empty cells become null. */
 function inferColumnTypes(rows: TableRow[]): TableRow[] {
@@ -430,8 +471,9 @@ const MAX_EXCEL_DIGITS = 15;
  * Makes numeric columns of a text table real Excel numbers while still showing exactly what the source said:
  * 19.90 becomes 19.9 with the format 0.00. Columns with codes such as 00123 or long IDs stay text.
  */
-function applyExcelNumbers(ws: XLSX.WorkSheet, rows: TableRow[]): void {
-  columnNames(rows).forEach((col, c) => {
+function applyExcelNumbers(ws: XLSX.WorkSheet, table: DataTable): void {
+  const { rows, titles = [] } = table;
+  columnsOf(table).forEach((col, c) => {
     const texts = rows.map((r) => r[col]).filter((v) => v !== '' && v !== undefined && v !== null);
     const isNumeric =
       texts.length > 0 &&
@@ -445,7 +487,7 @@ function applyExcelNumbers(ws: XLSX.WorkSheet, rows: TableRow[]): void {
     if (!isNumeric) return;
     rows.forEach((row, r) => {
       const text = row[col];
-      const cell = ws[XLSX.utils.encode_cell({ r: r + 1, c })] as XLSX.CellObject | undefined;
+      const cell = ws[XLSX.utils.encode_cell({ r: titles.length + 1 + r, c })] as XLSX.CellObject | undefined;
       if (!cell || typeof text !== 'string' || text === '') return;
       const decimals = text.split('.')[1]?.length ?? 0;
       cell.t = 'n';
@@ -456,9 +498,11 @@ function applyExcelNumbers(ws: XLSX.WorkSheet, rows: TableRow[]): void {
   });
 }
 
-/** Excel would round them, so they become text like all long IDs. */
-function withoutBigInts(row: TableRow): TableRow {
-  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === 'bigint' ? String(value) : value]));
+function toSheet(table: DataTable): XLSX.WorkSheet {
+  const names = columnsOf(table);
+  // Excel would round bigints, so they become text like all long IDs
+  const lines = table.rows.map((row) => names.map((name) => (typeof row[name] === 'bigint' ? String(row[name]) : row[name])));
+  return XLSX.utils.aoa_to_sheet([...(table.titles ?? []).map((line) => line.map((text) => text || null)), headingsOf(table), ...lines]);
 }
 
 /** Applies the lossless number rule to the text nodes of a parsed XML tree; attributes stay text. */
@@ -472,15 +516,30 @@ function typeXmlValues(node: unknown, key = ''): unknown {
   return toLosslessNumber(node) ?? node;
 }
 
+/** Says where the mistake is; what these parsers say is in English and for programmers. */
+function withLine<T>(format: string, raw: string, parse: () => T): T {
+  try {
+    return parse();
+  } catch (err) {
+    const { line, mark } = err as { line?: number; mark?: { line?: number } };
+    const at = line ?? (mark?.line === undefined ? undefined : mark.line + 1);
+    throw at === undefined ? err : syntaxFailure(format, raw, at);
+  }
+}
+
 /** Several YAML documents in one file, as used by Kubernetes; they are written back the same way. */
 class YamlDocuments extends Array<unknown> {}
 
-/** @param inferTypes turn numeric and true/false columns of CSV/TSV into typed values where nothing is lost */
+/**
+ * @param sheets gets the table of a CSV or TSV file, with what an object cannot tell about it
+ * @param inferTypes turn numeric and true/false columns of CSV/TSV into typed values where nothing is lost
+ */
 async function parseStructuredData(
   inputPath: string,
   sourceFormat: string,
   inferTypes: boolean,
-  onRounded: () => void
+  onRounded: () => void,
+  sheets: DataTable[]
 ): Promise<unknown> {
   const raw = await readTextFile(inputPath);
 
@@ -488,24 +547,24 @@ async function parseStructuredData(
     case 'json':
       return parseJson(raw, onRounded);
     case 'yaml': {
-      const documents = (yaml.loadAll(raw, undefined, { schema: EXACT_YAML }) as unknown[]).filter((d) => d !== null && d !== undefined);
+      const read = () => yaml.loadAll(raw, undefined, { schema: EXACT_YAML }) as unknown[];
+      const documents = withLine('YAML', raw, read).filter((d) => d !== null && d !== undefined);
       return documents.length > 1 ? YamlDocuments.from(documents) : documents[0] ?? null;
     }
     case 'toml':
-      return TOML.parse(raw, { integersAsBigInt: 'asNeeded' });
+      return withLine('TOML', raw, () => TOML.parse(raw, { integersAsBigInt: 'asNeeded' }));
     case 'xml':
       return typeXmlValues(parseXml(raw));
     case 'csv':
     case 'tsv': {
       const table = parseDelimited(raw, sourceFormat);
-      return inferTypes ? inferColumnTypes(table) : table;
+      sheets.push(table);
+      return inferTypes ? inferColumnTypes(table.rows) : table.rows;
     }
     case 'ndjson':
       return raw
         .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((l) => parseJson(l, onRounded));
+        .flatMap((l, i) => (l.trim() ? [parseJson(l.trim(), onRounded, i + 1)] : []));
     case 'ini':
       return parseIni(raw);
     case 'env':
@@ -514,6 +573,8 @@ async function parseStructuredData(
       return parseJson(raw, onRounded);
   }
 }
+
+const TABLE_TARGETS = ['xlsx', 'csv', 'tsv', 'html', 'md', 'pdf'];
 
 export async function convertData(
   inputPath: string,
@@ -532,12 +593,14 @@ export async function convertData(
 
   let data: unknown;
   let workbook: XLSX.WorkBook | undefined;
+  let sheets: DataTable[] = [];
   if (sourceFormat === 'xlsx') {
     const bytes = await fs.readFile(inputPath);
     workbook = openWorkbook(bytes);
     if (targetFormat !== 'xlsx') {
       const uncalculated = await countUncalculated(bytes).catch(() => 0);
-      const { tables: sheets, hidden } = readWorkbookTables(workbook, ['html', 'md', 'pdf'].includes(targetFormat));
+      const { tables: visible, hidden } = readWorkbookTables(workbook, ['html', 'md', 'pdf'].includes(targetFormat));
+      sheets = visible;
       data = sheets.length === 1 ? sheets[0].rows : sheets.length === 0 ? [] : Object.fromEntries(sheets.map((t) => [t.name, t.rows]));
       if (hidden.length > 0) warnings.push(`工作簿里有隐藏的工作表，未导出：${hidden.join('、')}`);
       if (uncalculated > 0) warnings.push(`有 ${uncalculated} 个公式没有保存结果，那些格子是空的。用 Excel 打开再保存一次就有了`);
@@ -546,7 +609,7 @@ export async function convertData(
     // Table targets show the cells as they were written; only formats with real types get typed values
     const inferTypes = !['csv', 'tsv', 'xlsx', 'html', 'md', 'pdf'].includes(targetFormat);
     let rounded = 0;
-    data = await parseStructuredData(inputPath, sourceFormat, inferTypes, () => rounded++);
+    data = await parseStructuredData(inputPath, sourceFormat, inferTypes, () => rounded++, sheets);
     if (rounded > 0) warnings.push(`有 ${rounded} 个数字超过 17 位有效数字，已四舍五入`);
   }
   const documents = data instanceof YamlDocuments ? data.length : 0;
@@ -558,9 +621,19 @@ export async function convertData(
     data = sortObjectDeep(data);
   }
 
-  const { tables, leftOut } = toTables(data);
+  const { tables, leftOut } = sourceFormat === 'xml' ? xmlTables(data) : toTables(data);
+  const place = (table: DataTable) => (sheets.length > 1 ? sheets.findIndex((sheet) => sheet.name === table.name) : 0);
+  if (sheets.length > 0) tables.sort((a, b) => place(a) - place(b));
+  for (const table of tables) {
+    const { columns, unnamed, titles } = sheets[place(table)] ?? {};
+    Object.assign(table, { columns: options.sortKeys ? columns && [...columns].sort() : columns, unnamed, titles });
+  }
+  const titles = tables.flatMap(titleTexts);
+  if (titles.length > 0 && !TABLE_TARGETS.includes(targetFormat)) {
+    warnings.push(`表头上面的 ${titles.length} 行说明文字没有放进结果：${titles.slice(0, 3).join('、')}`);
+  }
   const recordCount = tables.reduce((sum, t) => sum + t.rows.length, 0);
-  if (leftOut.length > 0 && ['xlsx', 'csv', 'tsv', 'html', 'md', 'pdf', 'sql'].includes(targetFormat)) {
+  if (leftOut.length > 0 && (targetFormat === 'sql' || TABLE_TARGETS.includes(targetFormat))) {
     warnings.push(`表格只包含列表里的记录，这些内容未导出：${leftOut.join('、')}`);
   }
 
@@ -571,10 +644,10 @@ export async function convertData(
     if (!wb) {
       wb = XLSX.utils.book_new();
       const used = new Set<string>();
-      for (const { name, rows } of tables) {
-        const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows.map(withoutBigInts) : [{ data: toJson(data) }]);
-        if (sourceFormat === 'csv' || sourceFormat === 'tsv') applyExcelNumbers(ws, rows);
-        XLSX.utils.book_append_sheet(wb, ws, sheetName(name || 'MutaboData', used));
+      for (const table of tables) {
+        const ws = toSheet(columnsOf(table).length > 0 ? table : { name: '', rows: [{ data: toJson(data) }] });
+        if (sourceFormat === 'csv' || sourceFormat === 'tsv') applyExcelNumbers(ws, table);
+        XLSX.utils.book_append_sheet(wb, ws, sheetName(table.name || 'MutaboData', used));
       }
     }
     await fs.writeFile(outputPath, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
@@ -596,11 +669,11 @@ export async function convertData(
     const used = new Set<string>();
     const archiveEntries: ArchiveEntryInfo[] = [];
     let formulaCount = 0;
-    for (const { name, rows } of tables) {
-      const { text, formulas } = toDelimited(rows, targetFormat, options);
+    for (const table of tables) {
+      const { text, formulas } = toDelimited(table, targetFormat, options);
       formulaCount += formulas;
       const content = Buffer.from(withBom(text), 'utf-8');
-      const entry = `${uniqueName(name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_'), used)}.${targetFormat}`;
+      const entry = `${uniqueName(table.name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_'), used)}.${targetFormat}`;
       zip.file(entry, content, { date: zipDate(), compression: 'DEFLATE' });
       archiveEntries.push({ name: entry, size: content.length, isDir: false });
     }
@@ -674,7 +747,7 @@ export async function convertData(
     }
     case 'csv':
     case 'tsv': {
-      const { text, formulas } = toDelimited(tables[0].rows, targetFormat, options);
+      const { text, formulas } = toDelimited(tables[0], targetFormat, options);
       outputText = text;
       warnings.push(...formulaNotice(formulas, options));
       engineUsed = 'PapaParse';
@@ -710,7 +783,7 @@ export async function convertData(
       const used = new Set<string>();
       const tableName = (name: string) => uniqueName(name.replace(/[^\p{L}\p{N}_]/gu, '_') || 'mutabo_data', used);
       const single = options.sqlTableName || 'mutabo_records';
-      outputText = `-- Generated by Mutabo SQL Builder\n${tables.map((t) => generateSql(t.rows, tableName(t.name || single))).join('\n')}`;
+      outputText = `-- Generated by Mutabo SQL Builder\n${tables.map((t) => generateSql(t, tableName(t.name || single))).join('\n')}`;
       engineUsed = 'Mutabo SQL Builder';
       break;
     }

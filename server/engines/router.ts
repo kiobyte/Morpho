@@ -22,6 +22,7 @@ import { runImageJob } from './imageJob.js';
 import { ConversionCancelledError, convertMedia, probeMediaMetadata } from './mediaEngine.js';
 import { convertData } from './dataEngine.js';
 import { convertDocument } from './docEngine.js';
+import { plainFailure } from './plainFailure.js';
 import {
   convertArchive,
   inspectArchiveWithSevenZip,
@@ -540,7 +541,8 @@ export class ConversionManager {
       } satisfies ProgressEvent);
 
       return result;
-    } catch (err) {
+    } catch (thrown) {
+      const err = plainFailure(thrown);
       await fs.rm(outputPath, { recursive: true, force: true }).catch(() => {});
       const msg = err instanceof Error ? err.message : String(err);
       this.events.emit(jobId, {

@@ -736,8 +736,11 @@ export async function convertImage(
         Boolean(cropRatio || hasWatermark || options.rotate || options.flip || options.flop) ||
         Boolean(options.grayscale || options.sharpen || options.width || options.height) ||
         Boolean(options.resizePercent && options.resizePercent !== 100);
+      const keepsJpeg = sourceFormat === 'jpg' && !isEdited;
+      // The JPEG goes into the PDF as it is, so nothing else would notice that half of it is missing
+      if (keepsJpeg) await sharp(norm.path).resize(64, 64, { fit: 'inside' }).toBuffer();
       let size =
-        sourceFormat === 'jpg' && !isEdited ? await addOriginalJpegPage(pdfDoc, await fs.readFile(norm.path), options) : null;
+        keepsJpeg ? await addOriginalJpegPage(pdfDoc, await fs.readFile(norm.path), options) : null;
       if (!size) {
         // Photos stay JPEG; as PNG they would grow about tenfold without looking any better
         const isPhoto = ['jpg', 'webp', 'avif', 'heif'].includes(sourceFormat);
@@ -862,9 +865,13 @@ export async function convertImage(
 
     if (['bmp', 'tga', 'ppm', 'qoi', 'jp2'].includes(targetFormat)) {
       const tmpPng = path.join(tempDir, `tmp-${Date.now()}-${nanoid(6)}.png`);
-      await pipeline.png().toFile(tmpPng);
+      // PPM has no transparency, and hardly any program looks at that of BMP: they would show the black behind it
+      if (targetFormat === 'bmp' || targetFormat === 'ppm') pipeline = pipeline.flatten({ background: options.background || '#ffffff' });
+      const drawn = await pipeline.png().toFile(tmpPng);
       try {
-        const extraArgs = targetFormat === 'jp2' ? ['-c:v', 'libopenjpeg'] : [];
+        // Every resolution level of JPEG 2000 halves the picture, and none can be less than a pixel
+        const levels = Math.min(6, Math.floor(Math.log2(Math.max(1, Math.min(drawn.width, drawn.height)))) + 1);
+        const extraArgs = targetFormat === 'jp2' ? ['-c:v', 'libopenjpeg', '-numresolution', String(levels)] : [];
         await runFfmpeg(['-y', '-i', tmpPng, ...extraArgs, outputPath], undefined, undefined, signal);
       } finally {
         await fs.unlink(tmpPng).catch(() => {});

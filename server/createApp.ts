@@ -62,6 +62,7 @@ import { libreOfficeDetection } from './engines/officeLocator.js';
 import { configureDocumentPrinter, findHeadlessBrowser, type DocumentPrinter } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
 import { batchZip } from './engines/batchZip.js';
+import { reasonOf, systemReason } from './engines/plainFailure.js';
 import { PresetStore, PresetValidationError, type CreatePresetInput } from './engines/presetStore.js';
 import {
   WatchFolderManager,
@@ -193,7 +194,7 @@ function describeRequestError(err: RequestError): { status: number; error: strin
   if (err.type === 'entity.too.large') return { status: 413, error: '提交的内容过大' };
   if (err.type === 'entity.parse.failed') return { status: 400, error: '请求内容不是有效的 JSON' };
   const status = err.status !== undefined && err.status >= 400 && err.status < 500 ? err.status : 500;
-  return { status, error: status === 404 ? '内容不存在' : status < 500 ? '请求无效' : '本地引擎内部错误' };
+  return { status, error: status === 404 ? '内容不存在' : status < 500 ? '请求无效' : (systemReason(err) ?? '本地引擎内部错误') };
 }
 
 /** What Mutabo uses if this computer has it. */
@@ -444,7 +445,7 @@ export async function startMutaboServer(options: {
         hwEncoders,
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'FFmpeg 自动安装失败' });
+      res.status(500).json({ error: reasonOf(err, 'FFmpeg 自动安装失败') });
     }
   });
 
@@ -466,7 +467,7 @@ export async function startMutaboServer(options: {
         sevenZipSource: sz.source,
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '7-Zip 自动安装失败' });
+      res.status(500).json({ error: reasonOf(err, '7-Zip 自动安装失败') });
     }
   });
 
@@ -485,7 +486,7 @@ export async function startMutaboServer(options: {
       }
       res.json({ files: records.map((record) => serializeUpload(record, record.filePath)), skipped });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '本地路径装载失败' });
+      res.status(500).json({ error: reasonOf(err, '本地路径装载失败') });
     }
   });
 
@@ -536,7 +537,7 @@ export async function startMutaboServer(options: {
         apart: apart.map(describe),
       });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '快速识别失败' });
+      res.status(500).json({ error: reasonOf(err, '快速识别失败') });
     }
   });
 
@@ -546,7 +547,7 @@ export async function startMutaboServer(options: {
       const presets = await presetStore.list();
       res.json({ presets });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '读取自定义预设失败' });
+      res.status(500).json({ error: reasonOf(err, '读取自定义预设失败') });
     }
   });
 
@@ -556,7 +557,7 @@ export async function startMutaboServer(options: {
       res.status(201).json({ preset });
     } catch (err) {
       const status = err instanceof PresetValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '创建预设失败' });
+      res.status(status).json({ error: reasonOf(err, '创建预设失败') });
     }
   });
 
@@ -566,7 +567,7 @@ export async function startMutaboServer(options: {
       res.json({ preset });
     } catch (err) {
       const status = err instanceof PresetValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '更新预设失败' });
+      res.status(status).json({ error: reasonOf(err, '更新预设失败') });
     }
   });
 
@@ -580,7 +581,7 @@ export async function startMutaboServer(options: {
       res.json({ deleted: true, id: req.params.id });
     } catch (err) {
       const status = err instanceof PresetValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '删除预设失败' });
+      res.status(status).json({ error: reasonOf(err, '删除预设失败') });
     }
   });
 
@@ -594,7 +595,7 @@ export async function startMutaboServer(options: {
       const result = await presetStore.importMany(body.presets);
       res.json(result);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '导入预设失败' });
+      res.status(500).json({ error: reasonOf(err, '导入预设失败') });
     }
   });
 
@@ -626,7 +627,7 @@ export async function startMutaboServer(options: {
       }
       res.json({ files: results, skipped });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '上传处理失败' });
+      res.status(500).json({ error: reasonOf(err, '上传处理失败') });
     }
   });
 
@@ -665,7 +666,7 @@ export async function startMutaboServer(options: {
       });
       res.json({ file: serializeUpload(record) });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '文本装载失败' });
+      res.status(500).json({ error: reasonOf(err, '文本装载失败') });
     }
   });
 
@@ -691,7 +692,7 @@ export async function startMutaboServer(options: {
       serialized.targetFormat = preset.suggestedTarget;
       res.json({ file: serialized });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '样本生成失败' });
+      res.status(500).json({ error: reasonOf(err, '样本生成失败') });
     }
   });
 
@@ -701,7 +702,7 @@ export async function startMutaboServer(options: {
       const record = await manager.registerOutputAsNewUpload(req.params.jobId);
       res.json({ file: serializeUpload(record) });
     } catch (err) {
-      res.status(404).json({ error: err instanceof Error ? err.message : '没能继续转换' });
+      res.status(404).json({ error: reasonOf(err, '没能继续转换') });
     }
   });
 
@@ -800,7 +801,7 @@ export async function startMutaboServer(options: {
       res.status(422).json({ error: '图片已损坏或不完整，打不开' });
       return;
     }
-    res.status(isExpected ? err.statusCode : 500).json({ error: err instanceof Error ? err.message : fallbackMessage });
+    res.status(isExpected ? err.statusCode : 500).json({ error: reasonOf(err, fallbackMessage) });
   }
 
   // 8. Convert + Automatic Native Desktop Disk Save!
@@ -1148,7 +1149,7 @@ export async function startMutaboServer(options: {
     try {
       res.json({ pages: await pdfPageSizes(out.outputPath) });
     } catch (err) {
-      res.status(422).json({ error: err instanceof Error ? err.message : '无法读取这份 PDF' });
+      res.status(422).json({ error: reasonOf(err, '无法读取这份 PDF') });
     }
   });
 
@@ -1216,7 +1217,7 @@ export async function startMutaboServer(options: {
         res.destroy();
         return;
       }
-      res.status(500).json({ error: err instanceof Error ? err.message : '批量打包失败' });
+      res.status(500).json({ error: reasonOf(err, '批量打包失败') });
     }
   });
 
@@ -1226,7 +1227,7 @@ export async function startMutaboServer(options: {
       const data = await watchManager.list();
       res.json(data);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '读取监控规则失败' });
+      res.status(500).json({ error: reasonOf(err, '读取监控规则失败') });
     }
   });
 
@@ -1236,7 +1237,7 @@ export async function startMutaboServer(options: {
       res.status(201).json({ rule });
     } catch (err) {
       const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '创建监控规则失败' });
+      res.status(status).json({ error: reasonOf(err, '创建监控规则失败') });
     }
   });
 
@@ -1246,7 +1247,7 @@ export async function startMutaboServer(options: {
       res.json({ rule });
     } catch (err) {
       const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '更新监控规则失败' });
+      res.status(status).json({ error: reasonOf(err, '更新监控规则失败') });
     }
   });
 
@@ -1260,7 +1261,7 @@ export async function startMutaboServer(options: {
       res.json({ deleted: true, id: req.params.id });
     } catch (err) {
       const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '删除监控规则失败' });
+      res.status(status).json({ error: reasonOf(err, '删除监控规则失败') });
     }
   });
 
@@ -1270,7 +1271,7 @@ export async function startMutaboServer(options: {
       res.json({ events });
     } catch (err) {
       const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '手动扫描监控目录失败' });
+      res.status(status).json({ error: reasonOf(err, '手动扫描监控目录失败') });
     }
   });
 
@@ -1287,7 +1288,7 @@ export async function startMutaboServer(options: {
       const data = await pipelineEngine.list();
       res.json(data);
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : '读取流水线失败' });
+      res.status(500).json({ error: reasonOf(err, '读取流水线失败') });
     }
   });
 
@@ -1308,7 +1309,7 @@ export async function startMutaboServer(options: {
       res.status(201).json({ pipeline });
     } catch (err) {
       const status = err instanceof PipelineValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '保存流水线失败' });
+      res.status(status).json({ error: reasonOf(err, '保存流水线失败') });
     }
   });
 
@@ -1324,7 +1325,7 @@ export async function startMutaboServer(options: {
       res.json({ pipeline });
     } catch (err) {
       const status = err instanceof PipelineValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '更新流水线失败' });
+      res.status(status).json({ error: reasonOf(err, '更新流水线失败') });
     }
   });
 
@@ -1338,7 +1339,7 @@ export async function startMutaboServer(options: {
       res.json({ deleted: true, id: req.params.id });
     } catch (err) {
       const status = err instanceof PipelineValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: err instanceof Error ? err.message : '删除流水线失败' });
+      res.status(status).json({ error: reasonOf(err, '删除流水线失败') });
     }
   });
 

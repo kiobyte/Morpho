@@ -497,7 +497,17 @@ export async function convertArchive(
           await fs.mkdir(dest, { recursive: true });
         } else {
           await fs.mkdir(path.dirname(dest), { recursive: true });
-          await pipeline(obj.nodeStream() as Readable, budget.meter(), createWriteStream(dest), { signal });
+          let crc = 0;
+          const checked = async function* (chunks: AsyncIterable<Buffer>) {
+            for await (const chunk of chunks) {
+              crc = zlib.crc32(chunk, crc);
+              yield chunk;
+            }
+          };
+          await pipeline(obj.nodeStream() as Readable, budget.meter(), checked, createWriteStream(dest), { signal });
+          // JSZip knows what the content should add up to, but does not look
+          const expected = (obj as unknown as { _data?: { crc32?: number } })._data?.crc32;
+          if (typeof expected === 'number' && expected >>> 0 !== crc) throw new Error('压缩包已损坏或不完整，无法完整解压');
           const modified = fromZipDate(obj.date);
           if (!Number.isNaN(modified.getTime())) await fs.utimes(dest, modified, modified);
         }
