@@ -140,7 +140,10 @@ async function isWorthCompressing(handle: FileHandle, size: number): Promise<boo
 
 /** One file with its header. Fills in what the directory at the end has to say about it. */
 async function* packFile(handle: FileHandle, entry: Entry, time: number, signal?: AbortSignal): AsyncGenerator<Buffer> {
-  const { size } = await handle.stat();
+  const stat = await handle.stat();
+  // Windows opens folders as well, and says that they are empty
+  if (!stat.isFile()) throw new Error(CHANGED);
+  const { size } = stat;
   if (size <= PIECE * PIECES) {
     const content = Buffer.alloc(size);
     if ((await handle.read(content, 0, size, 0)).bytesRead !== size) throw new Error(CHANGED);

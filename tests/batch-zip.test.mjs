@@ -148,6 +148,19 @@ describe('Several results as one ZIP', () => {
     assert.ok((await res.json()).error);
   });
 
+  it('does not take a folder for an empty file, as Windows would', async () => {
+    const { batchZip } = await import('../dist-server/server/engines/batchZip.js');
+    const watched = fs.open;
+    let closed = false;
+    fs.open = async () => ({ stat: async () => ({ size: 0, isFile: () => false }), read: async () => ({ bytesRead: 0 }), close: async () => void (closed = true) });
+    try {
+      await assert.rejects(batchZip([{ filePath: 'folder', name: 'a.mp4' }]).next());
+      assert.ok(closed);
+    } finally {
+      fs.open = watched;
+    }
+  });
+
   it('stops reading when the client goes away', async () => {
     for (const content of [crypto.randomBytes(LARGE), Buffer.from(crypto.randomBytes(LARGE / 2).toString('base64'))]) {
       const results = [await result('a.bin', content), await result('b.bin', content), await result('c.bin', content)];
@@ -164,7 +177,7 @@ describe('Several results as one ZIP', () => {
     const noise = crypto.randomBytes(1024 * 1024);
     // A file that exists only as this handle, so that nobody needs 4 GB of free space
     const huge = {
-      stat: async () => ({ size }),
+      stat: async () => ({ size, isFile: () => true }),
       read: async (buffer, at, length, position) => {
         const from = position % 700_000;
         return { buffer, bytesRead: noise.copy(buffer, at, from, from + Math.max(0, Math.min(length, size - position))) };
