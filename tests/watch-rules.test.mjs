@@ -60,7 +60,7 @@ describe('Watch rules', { concurrency: true }, () => {
     png = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#36c' } }).png().toBuffer();
   });
   after(async () => {
-    for (const watcher of open) watcher.dispose();
+    await Promise.all(open.map((watcher) => watcher.dispose()));
     await converter.dispose();
   });
 
@@ -219,6 +219,172 @@ describe('Watch rules', { concurrency: true }, () => {
     assert.ok(await until(async () => (await list(out)).join() === 'a.webp', 40_000));
     await sleep(500);
     assert.equal((await watcher.list()).rules[0].waiting, undefined);
+  });
+
+  describe('while files are on their way', { concurrency: true }, () => {
+    const numbered = (n) => Array.from({ length: n }, (_, i) => `f${String(i).padStart(2, '0')}`);
+    const drop = (dir, files) => Promise.all(files.map((name) => fs.writeFile(path.join(dir, `${name}.png`), png)));
+    const webp = (files) => files.map((name) => `${name}.webp`);
+    const sorted = async (dir) => (await list(dir)).sort();
+    const shown = async (watcher) => (await watcher.list()).rules[0].processedCount;
+
+    it('converts them when the rule is given another place for its results', async () => {
+      const { watcher } = await openManager('touched-output');
+      const [watchDir, there] = [await folder('touched-output'), await folder('touched-output-there')];
+      await drop(watchDir, ['old']);
+      const rule = await watcher.create({ name: 'r', watchDir, targetFormat: 'webp' });
+      const files = numbered(6);
+      await drop(watchDir, files);
+      await sleep(600);
+      await watcher.update(rule.id, { outputDir: there });
+      assert.ok(await until(async () => (await count(there)) >= files.length), `${await list(there)}`);
+      await sleep(1000);
+      assert.deepEqual(await sorted(there), webp(files), 'all new ones, and not the one from before');
+    });
+
+    it('stops when the rule is paused or deleted, and goes on where it was', async () => {
+      const { watcher } = await openManager('touched-pause');
+      const watchDir = await folder('touched-pause');
+      const out = path.join(watchDir, 'Mutabo Output');
+      const rule = await watcher.create({ name: 'r', watchDir, targetFormat: 'webp', namingTemplate: '{seq}' });
+      const files = numbered(60);
+      await drop(watchDir, files);
+      assert.ok(await until(() => count(out)));
+      await watcher.update(rule.id, { enabled: false });
+      await sleep(1500);
+      const [paused, atPause] = [await count(out), await shown(watcher)];
+      assert.ok(paused < files.length, 'there is a queue to stop');
+      assert.equal(atPause, paused);
+      await drop(watchDir, ['meanwhile']);
+      await sleep(1500);
+      assert.equal(await count(out), paused, 'nothing is converted during the pause');
+      await watcher.update(rule.id, { enabled: true });
+      assert.ok(await until(async () => (await count(out)) >= files.length));
+      await sleep(1500);
+      assert.deepEqual((await list(out)).map((name) => parseInt(name, 10)).sort((a, b) => a - b), files.map((_, i) => i + 1), 'each once, with a number of its own');
+      assert.equal(await shown(watcher), files.length);
+    });
+
+    it('keeps the count when the rule is renamed in the middle', async () => {
+      const { watcher } = await openManager('touched-name');
+      const watchDir = await folder('touched-name');
+      const out = path.join(watchDir, 'Mutabo Output');
+      const rule = await watcher.create({ name: 'r', watchDir, targetFormat: 'webp' });
+      const files = numbered(40);
+      await drop(watchDir, files);
+      assert.ok(await until(() => count(out)));
+      for (const name of ['a', 'b', 'c']) await watcher.update(rule.id, { name });
+      assert.ok(await until(async () => (await shown(watcher)) >= files.length), `${await shown(watcher)}`);
+      assert.deepEqual(await sorted(out), webp(files));
+    });
+
+    it('notices changes from just before a pause', async () => {
+      const { watcher } = await openManager('touched-edit');
+      const watchDir = await folder('touched-edit');
+      const out = path.join(watchDir, 'Mutabo Output');
+      await drop(watchDir, ['a', 'b']);
+      const rule = await watcher.create({ name: 'r', watchDir, targetFormat: 'webp' });
+      await fs.writeFile(path.join(watchDir, 'a.png'), await sharp({ create: { width: 60, height: 60, channels: 3, background: '#c63' } }).png().toBuffer());
+      await sleep(50);
+      await watcher.update(rule.id, { enabled: false });
+      await sleep(300);
+      await watcher.update(rule.id, { enabled: true });
+      assert.ok(await until(() => count(out)));
+      assert.deepEqual(await list(out), ['a.webp']);
+    });
+  });
+
+  it('converts a file that is dropped in once more after its result was deleted, but not one that only comes back', async () => {
+    let { watcher, store } = await openManager('again');
+    const [watchDir, away] = [await folder('again'), await folder('again-away')];
+    const out = path.join(watchDir, 'Mutabo Output');
+    await watcher.create({ name: 'r', watchDir, targetFormat: 'webp' });
+    const date = new Date(Date.now() - 86_400_000);
+    const drop = async (name) => {
+      await fs.writeFile(path.join(away, name), png);
+      await fs.utimes(path.join(away, name), date, date);
+      await fs.cp(path.join(away, name), path.join(watchDir, name), { preserveTimestamps: true }); // as the Explorer does
+    };
+    await drop('a.png');
+    await drop('b.png');
+    assert.ok(await until(async () => (await count(out)) === 2));
+    await sleep(1000);
+    await fs.rm(path.join(watchDir, 'a.png'));
+    await fs.rm(path.join(out, 'a.webp'));
+    await fs.rename(path.join(watchDir, 'b.png'), path.join(away, 'b.png'));
+    await sleep(4000);
+    await watcher.dispose();
+    ({ watcher } = await openManager('again'));
+    assert.equal(store, path.dirname(watcher.filePath));
+    await sleep(1000);
+    await drop('a.png');
+    await fs.rename(path.join(away, 'b.png'), path.join(watchDir, 'b.png'));
+    assert.ok(await until(() => exists(path.join(out, 'a.webp'))));
+    assert.ok(await until(async () => (await watcher.list()).activity.some((e) => e.fileName === 'b.png' && e.error === '这个文件转换过，结果还在')));
+    assert.deepEqual((await list(out)).sort(), ['a.webp', 'b.webp']);
+  });
+
+  it('knows its results after a sudden end, down to the last one', async () => {
+    const { watcher, store } = await openManager('sudden');
+    const watchDir = await folder('sudden');
+    const out = path.join(watchDir, 'Mutabo Output');
+    await watcher.create({ name: 'r', watchDir, targetFormat: 'webp' });
+    await Promise.all(Array.from({ length: 20 }, (_, i) => fs.writeFile(path.join(watchDir, `${i}.png`), png)));
+    let done = 0;
+    await new Promise((resolve) => watcher.events.on('activity', (e) => e.status === 'done' && ++done === 20 && resolve()));
+    await fs.cp(store, path.join(path.dirname(store), 'sudden-later'), { recursive: true }); // the disk as it is at this moment
+    await watcher.dispose();
+    const { watcher: next } = await openManager('sudden-later');
+    await sleep(5000);
+    assert.equal(await count(out), 20, `${await list(out)}`);
+    assert.equal((await next.list()).rules[0].processedCount, 20);
+  });
+
+  it('makes one result from a file, not another one from the result of its neighbour', async () => {
+    const { watcher } = await openManager('neighbours');
+    const [watchDir, there] = [await folder('neighbours'), await folder('neighbours-there')];
+    await watcher.create({ name: 'webp', watchDir, targetFormat: 'webp' });
+    await watcher.create({ name: 'avif', watchDir, includeSubdirs: true, outputDir: there, targetFormat: 'avif' });
+    await fs.writeFile(path.join(watchDir, 'a.png'), png);
+    assert.ok(await until(async () => (await exists(path.join(watchDir, 'Mutabo Output', 'a.webp'))) && (await exists(path.join(there, 'a.avif')))));
+    await sleep(7000);
+    assert.deepEqual(await fs.readdir(there, { recursive: true }), ['a.avif']);
+  });
+
+  it('says about each file only what became of it', async () => {
+    const { watcher } = await openManager('said');
+    const watchDir = await folder('said');
+    await watcher.create({ name: 'r', watchDir, targetFormat: 'webp', filterMode: 'extensions', extensions: ['png'] });
+    await fs.writeFile(path.join(watchDir, 'a.png'), png);
+    await fs.writeFile(path.join(watchDir, 'broken.png'), png.subarray(0, 40));
+    await fs.writeFile(path.join(watchDir, 'note.txt'), 'not for this rule');
+    assert.ok(await until(async () => (await watcher.list()).activity.filter((e) => e.status !== 'converting').length === 2));
+    await sleep(500);
+    const { activity } = await watcher.list();
+    assert.deepEqual(activity.map((e) => `${e.fileName} ${e.status}`).sort(), ['a.png done', 'broken.png error']);
+  });
+
+  it('is told by the system about changes in the folders below', { skip: process.platform === 'linux' && 'Linux has no such watcher' }, async () => {
+    const { watcher } = await openManager('below');
+    const watchDir = await folder('below');
+    const deep = await folder('below', 'one', 'two');
+    await fs.writeFile(path.join(deep, 'a.png'), png);
+    await watcher.create({ name: 'r', watchDir, includeSubdirs: true, targetFormat: 'webp' });
+    for (const timer of watcher.pollTimers.values()) clearInterval(timer);
+    await fs.writeFile(path.join(deep, 'a.png'), await sharp({ create: { width: 50, height: 50, channels: 3, background: '#3c6' } }).png().toBuffer());
+    assert.ok(await until(() => exists(path.join(watchDir, 'Mutabo Output', 'one', 'two', 'a.webp'))));
+  });
+
+  it('starts with a memory that has been tampered with', async () => {
+    const { watcher, store } = await openManager('tampered');
+    const watchDir = await folder('tampered');
+    const rule = await watcher.create({ name: 'r', watchDir, targetFormat: 'webp' });
+    await watcher.dispose();
+    const odd = [{ ruleId: rule.id, watchDir, files: [] }, { ruleId: rule.id, watchDir, outputDir: watchDir, current: true, files: [['a.png', 5], [1], ['b.png', '1:1', { savedPath: 3 }]], gone: 7 }, 'x', null];
+    await fs.writeFile(path.join(store, 'watch-files.json'), JSON.stringify(odd));
+    await fs.writeFile(path.join(store, 'watch-outputs.json'), JSON.stringify([['k', { ruleIds: [], source: 4 }], 5, null]));
+    const { watcher: next } = await openManager('tampered');
+    assert.equal((await next.list()).rules.length, 1);
   });
 
   it('gives another file with the name of an earlier one a result of its own', async () => {

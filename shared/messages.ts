@@ -151,6 +151,8 @@ const ENGLISH: Record<string, string> = {
   '{} 不支持转为 {}': '{} cannot be converted to {}',
   找不到转换产物: 'The result can no longer be found',
   '只是改了名或移动了，不用重新转换，结果也跟着改好了': 'Only renamed or moved, so there is nothing to convert. Its result was renamed or moved as well',
+  '这个文件转换过，结果还在': 'converted before, and the result is still there',
+  '转换到一半，文件被移走或删除了': 'the file was moved or deleted while it was converted',
   '只是改了名或移动了，不用重新转换': 'Only renamed or moved, so there is nothing to convert',
   '转换期间源文件仍在写入，本次结果已丢弃，写完后会重新处理': 'The file was still being written. It is converted again once it is complete',
   '监控规则已达上限 ({})': 'There is no room for more than {} rules',

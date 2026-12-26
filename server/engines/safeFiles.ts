@@ -24,8 +24,23 @@ async function createWithoutOverwrite(destDir: string, fileName: string, create:
   }
 }
 
-/** Copies a result into `destDir`. */
-export function copyWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
+/** Copying more than this takes long enough to be interrupted. */
+const LARGE_FILE = 4 * 1024 * 1024;
+
+/** Copies a result into `destDir`. It gets its name once it is complete, so that a sudden end leaves no half file that looks like a result. */
+export async function copyWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
+  if ((await fs.stat(srcPath)).size > LARGE_FILE) {
+    await fs.mkdir(destDir, { recursive: true });
+    const copy = path.join(destDir, `.${nanoid(10)}.part`);
+    try {
+      await fs.copyFile(srcPath, copy, fsConstants.COPYFILE_EXCL);
+      return await moveWithoutOverwrite(copy, destDir, fileName);
+    } catch (err) {
+      await fs.unlink(copy).catch(() => {});
+      const { code } = err as NodeJS.ErrnoException;
+      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') throw err; // a virus scanner can be in the way of renaming
+    }
+  }
   return createWithoutOverwrite(destDir, fileName, (candidate) => fs.copyFile(srcPath, candidate, fsConstants.COPYFILE_EXCL));
 }
 
@@ -128,8 +143,42 @@ export class JsonListFile {
     if (this.unsavedProblem) return;
     try {
       const tmp = `${this.filePath}.${nanoid(6)}.tmp`;
-      writeFileSync(tmp, JSON.stringify(list), 'utf-8');
+      writeFileSync(tmp, JSON.stringify(list, null, this.label ? 2 : undefined), 'utf-8');
       renameSync(tmp, this.filePath);
     } catch {}
+  }
+}
+
+/** What was added to a list since it was last saved as a whole, a line for each. It is there even if Mutabo is ended a moment later. */
+export class LineFile {
+  private lines: string[] = [];
+  private queue: Promise<void> = Promise.resolve();
+
+  constructor(private readonly filePath: string) {}
+
+  async load(): Promise<unknown[]> {
+    const text = await fs.readFile(this.filePath, 'utf-8').catch(() => '');
+    return text.split('\n').flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return []; // empty, or cut short by the end
+      }
+    });
+  }
+
+  add(entry: unknown): void {
+    const line = `${JSON.stringify(entry)}\n`;
+    this.lines.push(line);
+    this.queue = this.queue.then(() => fs.appendFile(this.filePath, line)).catch(() => {});
+  }
+
+  /** Call the result once a list with everything up to now has been saved. */
+  mark(): () => void {
+    const covered = this.lines.length;
+    return () => {
+      this.lines.splice(0, covered);
+      this.queue = this.queue.then(() => fs.writeFile(this.filePath, this.lines.join(''))).catch(() => {});
+    };
   }
 }

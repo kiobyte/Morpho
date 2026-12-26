@@ -65,6 +65,26 @@ describe('Saving files and settings', { concurrency: true }, () => {
     assert.ok(saved.some((file) => file.endsWith('a (1).tar.gz')));
   });
 
+  it('gives a large copy its name only when it is complete', async () => {
+    const dir = path.join(work, 'large');
+    const src = path.join(work, 'large.bin');
+    await fs.writeFile(src, Buffer.alloc(40 * 1024 * 1024, 7));
+    let half = 0;
+    let done = false;
+    const look = (async () => {
+      while (!done) {
+        const st = await fs.stat(path.join(dir, 'large.bin')).catch(() => null);
+        if (st && st.size > 0 && st.size < 40 * 1024 * 1024) half++;
+        await new Promise((r) => setImmediate(r));
+      }
+    })();
+    const saved = await Promise.all([1, 2, 3].map(() => copyWithoutOverwrite(src, dir, 'large.bin'))).finally(() => (done = true));
+    await look;
+    assert.equal(half, 0);
+    assert.deepEqual(saved.map((file) => path.basename(file)).sort(), ['large (1).bin', 'large (2).bin', 'large.bin']);
+    assert.deepEqual((await fs.readdir(dir)).sort(), ['large (1).bin', 'large (2).bin', 'large.bin'], 'nothing else is left');
+  });
+
   it('backs up a damaged settings file before writing a new one', async () => {
     const dir = path.join(work, 'damaged');
     await fs.mkdir(dir, { recursive: true });

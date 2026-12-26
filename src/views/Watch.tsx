@@ -11,6 +11,7 @@ import { Choice, IconButton, Switch, SwitchLine, Tick, isComposing } from '../ui
 import { useAccent } from '../ui/accent';
 import { Confirm, Popover } from '../ui/layers';
 import { Digits, SETTLE } from '../ui/motion';
+import { withActivity } from '../../shared/watchActivity';
 import { formatRelativeTime } from '../utils/formatUtils';
 import { listen, runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
@@ -82,7 +83,7 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
       if (!event) return void load(); // what happened before is not told again
       if (event.type !== 'watch') return;
       const { activity } = event;
-      setActivity((prev) => [activity, ...prev.filter((x) => x.id !== activity.id)].slice(0, 60));
+      setActivity((prev) => withActivity(prev, activity, 60));
       if (activity.status === 'done') soundEngine.playComplete();
       // Counts and states of the rules change along with it
       if (activity.status !== 'converting') void load();
