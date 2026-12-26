@@ -113,6 +113,25 @@ describe('Saving files and settings', { concurrency: true }, () => {
     assert.match(await fs.readFile(path.join(dir, backup), 'utf-8'), /some-new-format/);
   });
 
+  it('waits while another program has the file open', async () => {
+    const file = path.join(work, 'scanned', 'list.json');
+    const store = new JsonListFile(file, '测试文件');
+    const rename = fs.rename;
+    let refused = 0;
+    fs.rename = async (from, to) => {
+      if (to === file && refused < 3) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM', tried: ++refused });
+      return rename(from, to);
+    };
+    try {
+      await store.save([1]);
+    } finally {
+      fs.rename = rename;
+    }
+    assert.equal(refused, 3);
+    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf-8')), [1]);
+    assert.deepEqual(await list(path.dirname(file)), ['list.json'], 'no temporary files left');
+  });
+
   it('saves again after one failed save', async () => {
     const file = path.join(work, 'flaky', 'list.json');
     await fs.mkdir(file, { recursive: true }); // a folder in the way makes the first save fail
