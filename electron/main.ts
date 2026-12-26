@@ -708,6 +708,7 @@ async function createOverlayWindow(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      spellcheck: false,
       // Otherwise it stands still while hidden, and comes back with what was shrinking away the last time
       backgroundThrottling: false,
     },
@@ -753,6 +754,8 @@ async function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // It would fetch its word lists from the internet, unasked
+      spellcheck: false,
     },
   });
 

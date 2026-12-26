@@ -20,8 +20,6 @@ export function useTheme() {
 
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
-    // The desktop window takes this for the strip that shows while it is being made larger
-    document.querySelector('meta[name=theme-color]')?.setAttribute('content', theme === 'dark' ? '#050506' : '#eceef2');
   }, [theme]);
 
   // The quick-convert window follows the main one

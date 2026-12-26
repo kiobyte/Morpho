@@ -277,6 +277,9 @@ export function App() {
   };
 
   const near = page === 'convert' && Boolean(conv.capabilities);
+  // The desktop window takes this for the strip that shows while it is being made larger
+  const strip = near ? '#06070d' : dark ? '#050506' : '#eceef2';
+  useEffect(() => document.querySelector('meta[name=theme-color]')?.setAttribute('content', strip), [strip]);
 
   return (
     <MotionConfig reducedMotion="user">
