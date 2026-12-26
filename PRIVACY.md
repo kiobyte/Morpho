@@ -4,7 +4,9 @@
 
 生效日期：2026 年 12 月 26 日
 
-Mutabo 是由个人开发者制作的软件，用来在你自己的电脑上转换文件。本政策说明它会接触哪些信息、存在哪里，以及什么时候会联网。文中的“我”指 Mutabo 的开发者。
+发布者：kiobyte
+
+Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电脑上转换文件。本政策说明它会接触哪些信息、存在哪里，以及什么时候会联网。文中的“我”指 kiobyte。
 
 ## 简单来说
 
@@ -75,7 +77,9 @@ Mutabo 不会向我发送任何人的个人信息，包括儿童的个人信息�
 
 Effective date: December 26, 2026
 
-Mutabo is made by an individual developer and converts files on your own computer. This policy explains what information it handles, where that information is kept, and when the app goes online. "I" and "me" refer to the developer of Mutabo.
+Publisher: kiobyte
+
+Mutabo is made by kiobyte, an individual developer, and converts files on your own computer. This policy explains what information it handles, where that information is kept, and when the app goes online. "I" and "me" refer to kiobyte.
 
 ## In short
 
