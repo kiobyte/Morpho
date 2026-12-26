@@ -185,6 +185,16 @@ const ENGLISH: Record<string, string> = {
   // Archives
   '该压缩包已设置密码加密，暂不支持无密码直接解包': 'This archive has a password and cannot be opened without it',
   '7-Zip 执行失败 (exit {})': '7-Zip did not finish (exit {})',
+  '文件已损坏或不完整，读不出内容。可能是没有下载完': 'The file is damaged or incomplete. Perhaps the download did not finish',
+  '这个文件转换不了：它的内容不符合这种格式，或者用了少见的编码': 'This file cannot be converted: what is in it does not fit its format, or is stored in an unusual way',
+  '这是竖着拍的视频，直接放进 {} 会躺倒，已重新编码，不是无损换封装': 'This was filmed upright and would lie on its side in {}, so it was encoded anew instead of only repacked',
+  '「{}」已损坏或不完整，打不开': '{} is damaged or incomplete',
+  '结果只有 {} 秒，原文件标明有 {} 秒：它可能没有下载完整，或者中间有损坏': 'The result has {} seconds, but the file should have {}. Perhaps the download did not finish, or a part is damaged',
+  文件是空的: 'The file is empty',
+  '{} 写法有误': 'This is not valid {}',
+  '{} 写法有误，请看第 {} 行': 'This is not valid {}. Look at line {}',
+  '{} 内容不完整，可能是没有下载完': 'The {} file is incomplete. Perhaps the download did not finish',
+  '表头上面的 {} 行说明文字没有放进结果：{}': '{} lines above the heading are not in the result: {}',
   '压缩包已损坏或不完整，无法完整解压': 'The archive is damaged or incomplete',
   '图片已损坏或不完整，打不开': 'The picture is damaged or incomplete',
   '解压后有 {} MB，太大，无法作为文本处理': 'It holds {} MB, too much to treat as text',
@@ -219,6 +229,15 @@ const ENGLISH: Record<string, string> = {
   '请把“文字从哪来”改为“自动判断”': 'Set “Where the text comes from” to “Automatic”',
   '转成 TXT、MD 或 DOCX 时可自动识别文字': 'Its text can be read when it is converted to TXT, MD or DOCX',
   '文档里嵌入的网页脚本（<script>）已停用，打开导出的网页时不会运行': 'Scripts in the document were switched off and do not run in the web page',
+  '有 {} 张图片没有放进去：网络图片不会自动下载，本地图片需与文档保持原来的相对位置':
+    '{} pictures are missing: nothing is downloaded from the web, and pictures on this computer have to stay where the document expects them',
+  '有 {} 个公式没有保存结果，那些格子是空的。用 Excel 打开再保存一次就有了':
+    '{} formulas have no saved result, so their cells are empty. Open the file in Excel and save it once',
+  '只保留了文字、标题、列表、表格和图片。安装 LibreOffice 以后，页眉页脚、颜色和分页也会和 Word 里一样':
+    'Only text, headings, lists, tables and pictures were kept. With LibreOffice installed, headers, colours and page breaks stay as they are in Word',
+  '没有找到能排版的浏览器（Chrome 或 Edge），PDF 里只有文字，没有版式和图片': 'Neither Chrome nor Edge was found, so the PDF has only the text, without layout and pictures',
+  '这份文件太大或太复杂，内存不够，没法排成 PDF。可以把它分成几份再转': 'This file is too large or too complex to lay out as PDF: there is not enough memory. Split it and try again',
+  '已排好 {}/{} 部分': 'Laid out part {} of {}',
   '有 {} 张图片未放入 Word：网络图片不会自动下载，本地图片需与文档保持原来的相对位置':
     '{} pictures are missing in the Word file. Pictures from the web are not downloaded, others have to stay where the document expects them',
   '有 {} 处内容（如视频、内嵌网页）Word 无法显示，已略去': '{} things Word cannot show, such as videos, were left out',

@@ -1,0 +1,32 @@
+import { ConversionCancelledError } from './mediaEngine.js';
+
+/** What the libraries say when a file cannot be read, and what that means to somebody who is no programmer. */
+const MEANINGS: Array<[RegExp, string]> = [
+  [/no space left on device|ENOSPC/i, '磁盘空间不足'],
+  [/encrypted zip/i, '该压缩包已设置密码加密，暂不支持无密码直接解包'],
+  [/corrupted zip|end of central directory|unexpected end of (file|data)|incorrect (header|data) check|invalid (block|stored|distance|code|bit)|TAR_BAD_ARCHIVE/i, '压缩包已损坏或不完整，无法完整解压'],
+  [/moov atom not found|Invalid data found when processing input|EBML header parsing failed|End of file$/i, '文件已损坏或不完整，读不出内容。可能是没有下载完'],
+  [/^FFmpeg 退出码/, '这个文件转换不了：它的内容不符合这种格式，或者用了少见的编码'],
+  [/premature end|libpng|VipsJpeg|vipspng|webp2vips|vips2|heif: |pngload|jpegload|webpload|gifload|tiffload|TIFFRead|Input (buffer|file) (contains|has|is missing)/i, '图片已损坏或不完整，打不开'],
+];
+
+/**
+ * The same failure in words that help. What the library said is kept as the cause. Failures that speak for themselves, and
+ * those of the system (a code such as EACCES), stay as they are.
+ */
+export function plainFailure(err: unknown): unknown {
+  if (!(err instanceof Error) || err instanceof ConversionCancelledError || err.constructor !== Error) return err;
+  const code = (err as NodeJS.ErrnoException).code;
+  if (code && /^E[A-Z]+$/.test(code)) return err;
+  const meaning = MEANINGS.find(([sign]) => sign.test(err.message.trim()));
+  if (!meaning || meaning[1] === err.message) return err;
+  const plain = new Error(meaning[1], { cause: err });
+  return meaning[0].test('ENOSPC') ? Object.assign(plain, { code: 'ENOSPC' }) : plain;
+}
+
+/** A mistake in a text file: the line it is in where that is known, or that the rest is missing. */
+export function syntaxFailure(format: string, text: string, where?: number | 'cut'): Error {
+  if (!text.trim()) return new Error('文件是空的');
+  if (where === 'cut') return new Error(`${format} 内容不完整，可能是没有下载完`);
+  return new Error(where ? `${format} 写法有误，请看第 ${where} 行` : `${format} 写法有误`);
+}
