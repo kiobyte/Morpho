@@ -28,8 +28,10 @@ async function until(what, check, timeoutMs = 90_000) {
   }
   throw new Error(`Timed out waiting for ${what}`);
 }
+// Started from PowerShell 7, Windows PowerShell would look for its modules in the wrong place
+const env = { ...process.env, PSModulePath: undefined };
 const powershell = (script) =>
-  execFileSync('powershell.exe', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; ${script}`], { encoding: 'utf-8' }).trim();
+  execFileSync('powershell.exe', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; ${script}`], { encoding: 'utf-8', env }).trim();
 
 // A signed copy: the package itself goes to the Store without a signature
 const work = await fs.mkdtemp(path.join(os.tmpdir(), 'store-package-'));
