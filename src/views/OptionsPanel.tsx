@@ -62,7 +62,10 @@ export function OptionsPanel({ item, capabilities, onChange }: OptionsPanelProps
   if (AUDIO_TARGETS.includes(target)) parts.push(<AudioOptions key="audio" {...group} />);
   if (DATA_TARGETS.includes(target)) parts.push(<DataOptions key="data" {...group} />);
   if (sourceFormat === 'pdf' && target === 'pdf') parts.push(<PdfTools key="pdf" {...group} />);
-  if (category !== 'image' && (target === 'html' || (target === 'pdf' && sourceFormat !== 'pdf'))) {
+  // LibreOffice lays these out as they are, on the paper that they were written for
+  const keepsLayout =
+    ['doc', 'odt', 'pptx'].includes(sourceFormat) || (['docx', 'rtf'].includes(sourceFormat) && capabilities?.libreOfficeAvailable);
+  if (category !== 'image' && (target === 'html' || (target === 'pdf' && sourceFormat !== 'pdf' && !keepsLayout))) {
     parts.push(<LayoutOptions key="layout" {...group} />);
   }
   if ((category === 'image' || sourceFormat === 'pdf') && ['txt', 'md', 'docx'].includes(target)) {

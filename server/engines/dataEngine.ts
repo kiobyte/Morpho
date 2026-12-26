@@ -1,5 +1,7 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import yaml from 'js-yaml';
+import { nanoid } from 'nanoid';
 import * as TOML from 'smol-toml';
 import JSZip from 'jszip';
 import Papa from 'papaparse';
@@ -7,8 +9,11 @@ import * as XLSX from 'xlsx';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
 import { zipDate } from './archiveEngine.js';
 import { renderHtmlToPdf } from './docEngine.js';
+import { mergePdfs } from './pdfToolboxEngine.js';
+import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
+import { ConversionCancelledError } from './mediaEngine.js';
 import { EXACT_YAML, parseJson, toJson } from './exactNumbers.js';
-import { openWorkbook, readWorkbookTables, sheetName, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
+import { countUncalculated, openWorkbook, readWorkbookTables, sheetName, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { readTextFile, withBom } from './textDecoding.js';
 import { generateTypeScript } from './typeInference.js';
 import { buildXml, parseXml, reformatXml } from './xmlText.js';
@@ -203,7 +208,104 @@ function escapeHtml(s: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function generateHtmlTables(tables: DataTable[], title: string): string {
+/** Figures line up best in the plain font of the system. */
+function tableLook(theme: ConversionOptions['pdfTheme']): PrintLook {
+  const look = printLook(theme);
+  return theme === 'classic' || theme === 'mono' ? look : { ...look, font: '"Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif' };
+}
+
+/** In one piece, a long table takes a browser several GB: a page holds this many cells at most, and lays them out in small tables. */
+const CELLS_PER_PRINT = 16_000;
+const ROWS_PER_TABLE = 100;
+const PRINT_MARGIN = 53; // 14 mm in px
+
+async function printTables(
+  tables: DataTable[],
+  title: string,
+  outputPath: string,
+  options: ConversionOptions,
+  tempDir: string,
+  warnings: string[],
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  const paper = options.pageSize === 'Letter' ? 'Letter' : 'A4';
+  const look = tableLook(options.pdfTheme);
+  const { width, height } = PAPER[paper];
+  const room = { portrait: width - 2 * PRINT_MARGIN, landscape: height - 2 * PRINT_MARGIN };
+
+  const prints: Array<{ landscape: boolean; cells: number; body: string[] }> = [];
+  for (const { name, rows } of tables) {
+    const cols = columnNames(rows);
+    const texts = rows.map((r) => cols.map((c) => String(r[c] ?? '')));
+    const { landscape, scale, widths } = fitTable([cols, ...texts], cols.length, room, 13, 24, options.pdfTheme === 'mono');
+    const columns = `<colgroup>${widths.map((w) => `<col style="width: ${w.toFixed(3)}%">`).join('')}</colgroup>`;
+    const rowsPerPrint = Math.max(1, Math.floor(CELLS_PER_PRINT / Math.max(1, cols.length)));
+    for (let from = 0; from === 0 || from < texts.length; from += rowsPerPrint) {
+      const part = texts.slice(from, from + rowsPerPrint);
+      const cells = part.length * cols.length;
+      let print = prints.at(-1);
+      if (!print || print.landscape !== landscape || print.cells + cells > CELLS_PER_PRINT) prints.push((print = { landscape, cells: 0, body: [] }));
+      print.cells += cells;
+      const blocks: string[] = [];
+      for (let i = 0; i < part.length; i += ROWS_PER_TABLE) {
+        // A row stays on one page unless it may be longer than that
+        const lines = part.slice(i, i + ROWS_PER_TABLE).map((r) => `<tr${r.some((text) => text.length > 300) ? '' : ' class="whole"'}>${r.map((text) => `<td>${escapeHtml(text)}</td>`).join('')}</tr>`);
+        blocks.push(`<table>${columns}<tbody>${lines.join('\n')}</tbody></table>`);
+      }
+      // The browser repeats the head of the outer table on every page
+      print.body.push(
+        `${name && from === 0 ? `<h2>${escapeHtml(name)}</h2>` : ''}<table style="--fit: ${scale.toFixed(3)}">${columns}` +
+          `<thead><tr>${cols.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>` +
+          `<tbody><tr><td class="rows" colspan="${Math.max(1, cols.length)}">${blocks.join('\n')}</td></tr></tbody></table>`
+      );
+    }
+  }
+  if (prints.length === 0) prints.push({ landscape: false, cells: 0, body: [] });
+
+  const files: string[] = [];
+  try {
+    for (const [i, { landscape, cells, body }] of prints.entries()) {
+      if (signal?.aborted) throw new ConversionCancelledError();
+      const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>${escapeHtml(title)}</title>
+<style>
+  @page { size: ${paper}${landscape ? ' landscape' : ''}; margin: 14mm; }
+  body { margin: 0; font-family: ${look.font}; color: ${look.fg}; }
+  h1 { font-size: 20px; margin: 0 0 16px; padding-bottom: 8px; border-bottom: 2px solid ${look.accent}; }
+  h2 { font-size: 16px; margin: 28px 0 12px; break-after: avoid; }
+  table { border-collapse: collapse; table-layout: fixed; width: 100%; font-size: calc(13px * var(--fit)); }
+  th, td { padding: calc(8px * var(--fit)) calc(12px * var(--fit)); text-align: left; overflow-wrap: anywhere; }
+  th { background: ${look.codeBg}; border-bottom: 2px solid ${look.fg}; font-weight: 600; vertical-align: bottom; }
+  td { border-bottom: 1px solid #e2e6ec; vertical-align: top; white-space: pre-wrap; }
+  tr:nth-child(even) td { background: #fafbfc; }
+  .whole { break-inside: avoid; }
+  td.rows { padding: 0; border: 0; white-space: normal; }
+</style>
+</head>
+<body>
+${i === 0 ? `<h1>${escapeHtml(title)}</h1>` : ''}
+${body.join('\n')}
+</body>
+</html>`;
+      const file = prints.length === 1 ? outputPath : path.join(tempDir, `table-${Date.now()}-${nanoid(6)}.pdf`);
+      if (prints.length > 1) files.push(file);
+      await renderHtmlToPdf(html, file, options, tempDir, signal, { tagged: prints.length === 1 && cells < CELLS_PER_PRINT / 4, warnings });
+      onProgress?.(60 + Math.round((30 * (i + 1)) / prints.length), `已排好 ${i + 1}/${prints.length} 部分`);
+    }
+    if (files.length > 0) {
+      await mergePdfs(files.map((filePath) => ({ filePath, originalName: path.basename(filePath) })), outputPath, undefined, signal);
+    }
+  } finally {
+    await Promise.all(files.map((file) => fs.unlink(file).catch(() => {})));
+  }
+}
+
+function generateHtmlTables(tables: DataTable[], title: string, theme: ConversionOptions['pdfTheme']): string {
+  const look = tableLook(theme);
   const body = tables
     .map(({ name, rows }) => {
       const cols = columnNames(rows);
@@ -219,11 +321,11 @@ function generateHtmlTables(tables: DataTable[], title: string): string {
 <meta charset="utf-8" />
 <title>${escapeHtml(title)}</title>
 <style>
-  body { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; margin: 36px; color: #14171c; background: #fff; }
+  body { font-family: ${look.font}; margin: 36px; color: ${look.fg}; background: #fff; }
   h1 { font-size: 20px; margin: 0 0 16px; letter-spacing: -0.02em; }
   h2 { font-size: 16px; margin: 28px 0 12px; }
   table { border-collapse: collapse; width: 100%; font-size: 13px; }
-  th { text-align: left; background: #f2f4f7; border-bottom: 2px solid #14171c; padding: 10px 12px; font-weight: 600; }
+  th { text-align: left; background: ${look.codeBg}; border-bottom: 2px solid ${look.fg}; padding: 10px 12px; font-weight: 600; }
   td { border-bottom: 1px solid #e2e6ec; padding: 8px 12px; vertical-align: top; }
   tr:nth-child(even) td { background: #fafbfc; }
 </style>
@@ -420,7 +522,8 @@ export async function convertData(
   outputPath: string,
   options: ConversionOptions,
   tempDir: string,
-  onProgress?: (pct: number, msg: string) => void
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
 ): Promise<DataConvertResult> {
   onProgress?.(20, `解析 ${sourceFormat.toUpperCase()} 结构化语法树`);
   const pretty = options.pretty ?? true;
@@ -430,11 +533,14 @@ export async function convertData(
   let data: unknown;
   let workbook: XLSX.WorkBook | undefined;
   if (sourceFormat === 'xlsx') {
-    workbook = openWorkbook(await fs.readFile(inputPath));
+    const bytes = await fs.readFile(inputPath);
+    workbook = openWorkbook(bytes);
     if (targetFormat !== 'xlsx') {
-      const { tables: sheets, hidden } = readWorkbookTables(workbook);
+      const uncalculated = await countUncalculated(bytes).catch(() => 0);
+      const { tables: sheets, hidden } = readWorkbookTables(workbook, ['html', 'md', 'pdf'].includes(targetFormat));
       data = sheets.length === 1 ? sheets[0].rows : sheets.length === 0 ? [] : Object.fromEntries(sheets.map((t) => [t.name, t.rows]));
       if (hidden.length > 0) warnings.push(`工作簿里有隐藏的工作表，未导出：${hidden.join('、')}`);
+      if (uncalculated > 0) warnings.push(`有 ${uncalculated} 个公式没有保存结果，那些格子是空的。用 Excel 打开再保存一次就有了`);
     }
   } else {
     // Table targets show the cells as they were written; only formats with real types get typed values
@@ -516,8 +622,7 @@ export async function convertData(
   }
 
   if (targetFormat === 'pdf') {
-    const html = generateHtmlTables(tables, `Data Export (${sourceFormat.toUpperCase()})`);
-    await renderHtmlToPdf(html, outputPath, options, tempDir);
+    await printTables(tables, `Data Export (${sourceFormat.toUpperCase()})`, outputPath, options, tempDir, warnings, onProgress, signal);
     onProgress?.(100, 'PDF 数据报表生成完成');
     return {
       outputPath,
@@ -596,7 +701,7 @@ export async function convertData(
       break;
     }
     case 'html':
-      outputText = generateHtmlTables(tables, `Mutabo Table (${sourceFormat.toUpperCase()})`);
+      outputText = generateHtmlTables(tables, `Mutabo Table (${sourceFormat.toUpperCase()})`, options.pdfTheme);
       break;
     case 'md':
       outputText = generateMarkdownTables(tables);

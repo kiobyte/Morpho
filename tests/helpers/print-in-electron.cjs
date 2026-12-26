@@ -18,6 +18,7 @@ async function run() {
   app.on('window-all-closed', () => (windowsClosed = true)); // the app in the tray would quit
 
   const { createConverter } = await import('./convert.mjs');
+  const { withPdfDocument } = await import('../../dist-server/server/engines/pdfiumEngine.js');
   const { configureDocumentPrinter } = await import('../../dist-server/server/engines/docEngine.js');
   configureDocumentPrinter(printDocument);
   const converter = await createConverter('printer');
@@ -36,6 +37,21 @@ async function run() {
 
   const page = '<html><head><noscript><img src="x"></noscript></head><body><noscript>Turn on JavaScript</noscript><p>the text</p></body></html>';
   report.noscript = await textOf((await converter.convert('page.html', page, 'pdf')).outputPath);
+
+  // Everything has to be on the paper, however wide it is
+  const columns = Array.from({ length: 24 }, (_, i) => `column${i + 1}`);
+  const orders = [columns, columns.map((_, i) => `DD20240101${1000 + i}`)].map((row) => row.join(',')).join('\n');
+  const code = `\`\`\`\nconst a = "${'word '.repeat(40)}"; // end-of-line\n\`\`\`\n`;
+  const table = `|${columns.join('|')}|\n|${columns.map(() => '-').join('|')}|\n|${columns.map((_, i) => `cell-number-${i + 1}`).join('|')}|\n`;
+  report.onPaper = {};
+  for (const [name, content] of Object.entries({ 'orders.csv': orders, 'code.md': code, 'table.md': `before\n\n${table}\nafter\n` })) {
+    const { bytes } = await converter.convert(name, content, 'pdf');
+    report.onPaper[name] = await withPdfDocument(bytes, async (doc) => {
+      const pages = [];
+      for (let i = 0; i < doc.pageCount; i++) pages.push({ ...doc.getPageSize(i), text: doc.getPageText(i) });
+      return pages;
+    });
+  }
 
   // One that is never done must not hold up the others, and is gone once it is stopped
   const controller = new AbortController();

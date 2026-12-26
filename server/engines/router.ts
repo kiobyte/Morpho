@@ -438,7 +438,8 @@ export class ConversionManager {
           outputPath,
           options,
           this.tempRoot,
-          emitProgress
+          emitProgress,
+          controller.signal
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;

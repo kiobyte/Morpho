@@ -211,6 +211,15 @@ const ENGLISH: Record<string, string> = {
   '请把“文字从哪来”改为“自动判断”': 'Set “Where the text comes from” to “Automatic”',
   '转成 TXT、MD 或 DOCX 时可自动识别文字': 'Its text can be read when it is converted to TXT, MD or DOCX',
   '文档里嵌入的网页脚本（<script>）已停用，打开导出的网页时不会运行': 'Scripts in the document were switched off and do not run in the web page',
+  '有 {} 张图片没有放进去：网络图片不会自动下载，本地图片需与文档保持原来的相对位置':
+    '{} pictures are missing: nothing is downloaded from the web, and pictures on this computer have to stay where the document expects them',
+  '有 {} 个公式没有保存结果，那些格子是空的。用 Excel 打开再保存一次就有了':
+    '{} formulas have no saved result, so their cells are empty. Open the file in Excel and save it once',
+  '只保留了文字、标题、列表、表格和图片。安装 LibreOffice 以后，页眉页脚、颜色和分页也会和 Word 里一样':
+    'Only text, headings, lists, tables and pictures were kept. With LibreOffice installed, headers, colours and page breaks stay as they are in Word',
+  '没有找到能排版的浏览器（Chrome 或 Edge），PDF 里只有文字，没有版式和图片': 'Neither Chrome nor Edge was found, so the PDF has only the text, without layout and pictures',
+  '这份文件太大或太复杂，内存不够，没法排成 PDF。可以把它分成几份再转': 'This file is too large or too complex to lay out as PDF: there is not enough memory. Split it and try again',
+  '已排好 {}/{} 部分': 'Laid out part {} of {}',
   '有 {} 张图片未放入 Word：网络图片不会自动下载，本地图片需与文档保持原来的相对位置':
     '{} pictures are missing in the Word file. Pictures from the web are not downloaded, others have to stay where the document expects them',
   '有 {} 处内容（如视频、内嵌网页）Word 无法显示，已略去': '{} things Word cannot show, such as videos, were left out',
