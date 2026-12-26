@@ -166,10 +166,10 @@ const results = async () => (await fs.readdir(path.join(watched, 'Mutabo Output'
 await until('the new files', async () => (await results()).length >= 25);
 await put('new3', 'changed-text');
 await until('the changed file', async () => (await fs.readFile(path.join(watched, 'Mutabo Output', 'new3.json'), 'utf8')).includes('changed-text'));
-// Renamed after it was converted: that is no new file
+// Renamed after it was converted: that is no new file, and its result gets the new name
 await fs.rename(path.join(watched, 'new5.csv'), path.join(watched, 'another-name.csv'));
 await sleep(8000);
-assert.deepEqual(await results(), Array.from({ length: 25 }, (_, i) => `new${i}.json`).sort(), 'Something was left out or converted twice');
+assert.deepEqual(await results(), Array.from({ length: 25 }, (_, i) => (i === 5 ? 'another-name.json' : `new${i}.json`)).sort(), 'Something was left out or converted twice');
 // TRIAL END
 console.log('TRIAL: the packaged program prints with its own browser, and watches a folder without leaving out or repeating a file');
 await app.run('app.updateBackgroundSettings({ openAtLogin: false })');
@@ -187,7 +187,7 @@ await until('the file added afterwards', async () => (await results()).includes(
 await sleep(8000);
 const last = await results();
 console.log('Results after going back:', last.length, last.filter((name) => !/^new\d+\.json$/.test(name)));
-assert.ok(last.every((name) => /^(new\d+|while-closed|after-going-back)\.json$/.test(name)), 'Something was converted a second time');
+assert.ok(last.every((name) => /^(new\d+|another-name|while-closed|after-going-back)\.json$/.test(name)), 'Something was converted a second time');
 await app.close();
 console.log('TRIAL: the released version goes on with the same rule');
 console.log(`${before.name} ${before.version} -> ${after.name} ${after.version}: PASSED`);
