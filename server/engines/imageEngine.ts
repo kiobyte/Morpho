@@ -15,10 +15,8 @@ import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import { addOriginalJpegPage, pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
 import { readTextFile } from './textDecoding.js';
 
-// Prevent libvips from holding OS file locks on Windows after reading/converting user images
-if (process.platform === 'win32') {
-  sharp.cache(false);
-}
+// The cache goes by the name of a file: one that has been edited would give the old picture. On Windows it also keeps files locked
+sharp.cache(false);
 
 export interface ImageConvertResult {
   outputPath: string;

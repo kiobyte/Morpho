@@ -1459,7 +1459,7 @@ export async function startMutaboServer(options: {
         defaultOutputDir,
         close: async () => {
           clearInterval(housekeeping);
-          watchManager.dispose();
+          await watchManager.dispose();
           const closed = new Promise<void>((done) => server.close(() => done()));
           server.closeAllConnections(); // open event streams would keep the server alive for good
           await closed;
