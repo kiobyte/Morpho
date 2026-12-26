@@ -122,12 +122,46 @@ function fieldsShownOn(pages: PDFPage[], { nodes, damaged }: FieldTree): Map<Fie
   return shown;
 }
 
+interface Bookmark {
+  title: string;
+  /** Where it leads, already in the new document. */
+  target?: { key: 'Dest' | 'A'; value: PDFObject };
+  kids: Bookmark[];
+}
+
+const MAX_BOOKMARKS = 20_000;
+
+function textOf(value: PDFObject | undefined): string {
+  return value instanceof PDFString || value instanceof PDFHexString || value instanceof PDFName ? value.decodeText() : '';
+}
+
+/** Destinations can have a name, which leads to the page through one of two lists of the document. */
+function namedDestinations(source: PDFDocument): Map<string, PDFObject> {
+  const found = new Map<string, PDFObject>();
+  const old = source.catalog.lookup(N('Dests'));
+  if (old instanceof PDFDict) for (const [name, value] of old.entries()) found.set(name.decodeText(), value);
+  const names = source.catalog.lookup(N('Names'));
+  const pending = [names instanceof PDFDict ? names.lookup(N('Dests')) : undefined];
+  const seen = new Set<PDFObject>();
+  while (pending.length > 0) {
+    const node = pending.pop();
+    if (!(node instanceof PDFDict) || seen.has(node)) continue;
+    seen.add(node);
+    const list = node.lookup(N('Names'));
+    if (list instanceof PDFArray) for (let i = 0; i + 1 < list.size(); i += 2) found.set(textOf(list.lookup(i)), list.get(i + 1));
+    const kids = node.lookup(N('Kids'));
+    if (kids instanceof PDFArray) for (let i = 0; i < kids.size(); i++) pending.push(kids.lookup(i));
+  }
+  return found;
+}
+
 /**
  * Builds one PDF out of pages of others. Unlike pdf-lib's own copyPages this keeps form fields working and lets links
  * between copied pages point at the copies.
  */
 export class PdfPageCollector {
   private readonly usedFieldNames = new Set<string>();
+  private readonly bookmarks: Bookmark[] = [];
 
   private constructor(readonly doc: PDFDocument) {}
 
@@ -169,11 +203,74 @@ export class PdfPageCollector {
       }
     }
     this.addForm(source, copyInOrder(shown.get(null)!), copier);
+    this.addBookmarks(source, mapped, copier);
   }
 
   async save(): Promise<Uint8Array> {
+    this.writeBookmarks();
     dropUnreachableObjects(this.doc);
     return this.doc.save({ useObjectStreams: true, updateFieldAppearances: false });
+  }
+
+  /** Keeps the bookmarks that lead to one of the copied pages, and the headings above them. */
+  private addBookmarks(source: PDFDocument, mapped: Map<PDFObject, PDFObject>, copier: PDFObjectCopier): void {
+    const root = source.catalog.lookup(N('Outlines'));
+    if (!(root instanceof PDFDict)) return;
+    const { context } = source;
+    let names: Map<string, PDFObject> | undefined;
+    const destination = (value: PDFObject | undefined): PDFObject | undefined => {
+      let found = value && context.lookup(value);
+      if (found instanceof PDFName || found instanceof PDFString || found instanceof PDFHexString) {
+        const named = (names ??= namedDestinations(source)).get(textOf(found));
+        found = named && context.lookup(named);
+      }
+      if (found instanceof PDFDict) found = found.lookup(N('D'));
+      if (!(found instanceof PDFArray) || found.size() === 0) return undefined;
+      return mapped.get(found.get(0)) instanceof PDFRef ? copier.copy(found) : undefined;
+    };
+    const targetOf = (item: PDFDict): Bookmark['target'] => {
+      const action = item.lookup(N('A'));
+      const kind = action instanceof PDFDict ? textOf(action.lookup(N('S'))) : '';
+      if (kind === 'URI') return { key: 'A', value: copier.copy(action as PDFDict) };
+      const value = destination(item.get(N('Dest')) ?? (kind === 'GoTo' ? (action as PDFDict).get(N('D')) : undefined));
+      return value && { key: 'Dest', value };
+    };
+    const seen = new Set<PDFObject>();
+    const read = (parent: PDFDict, depth: number): Bookmark[] => {
+      const kept: Bookmark[] = [];
+      let item = parent.lookup(N('First'));
+      while (item instanceof PDFDict && !seen.has(item) && seen.size < MAX_BOOKMARKS) {
+        seen.add(item);
+        const bookmark = { title: textOf(item.lookup(N('Title'))), target: targetOf(item), kids: depth < MAX_FIELD_DEPTH ? read(item, depth + 1) : [] };
+        if (bookmark.target || bookmark.kids.length > 0) kept.push(bookmark);
+        item = item.lookup(N('Next'));
+      }
+      return kept;
+    };
+    this.bookmarks.push(...read(root, 0));
+  }
+
+  private writeBookmarks(): void {
+    if (this.bookmarks.length === 0) return;
+    const { context } = this.doc;
+    const write = (parent: PDFDict, parentRef: PDFRef, bookmarks: Bookmark[], isOpen: boolean): void => {
+      const refs = bookmarks.map(() => context.nextRef());
+      bookmarks.forEach(({ title, target, kids }, i) => {
+        const item = context.obj({ Title: PDFHexString.fromText(title), Parent: parentRef });
+        if (target) item.set(N(target.key), target.value);
+        if (i > 0) item.set(N('Prev'), refs[i - 1]);
+        if (i < refs.length - 1) item.set(N('Next'), refs[i + 1]);
+        context.assign(refs[i], item);
+        if (kids.length > 0) write(item, refs[i], kids, false);
+      });
+      parent.set(N('First'), refs[0]);
+      parent.set(N('Last'), refs[refs.length - 1]);
+      parent.set(N('Count'), context.obj(isOpen ? refs.length : -refs.length)); // less than none: folded up
+    };
+    const root = context.obj({ Type: 'Outlines' });
+    const ref = context.register(root);
+    write(root, ref, this.bookmarks, true);
+    this.doc.catalog.set(N('Outlines'), ref);
   }
 
   private addForm(source: PDFDocument, copiedFields: PDFObject[], copier: PDFObjectCopier): void {

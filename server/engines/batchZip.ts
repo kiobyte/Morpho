@@ -202,12 +202,12 @@ export async function* batchZip(
   for (const f of files) {
     let name = f.name;
     let counter = 1;
-    while (usedNames.has(name)) {
+    while (usedNames.has(name.toLowerCase())) { // Windows does not tell Report from report
       const ext = path.extname(f.name);
       const stem = path.basename(f.name, ext);
       name = `${stem}-${counter++}${ext}`;
     }
-    usedNames.add(name);
+    usedNames.add(name.toLowerCase());
 
     const entry: Entry = { name: Buffer.from(name), method: STORE, flags: UTF8_NAME, zip64: false, offset, crc: 0, packedSize: 0, size: 0 };
     const handle = await fs.open(f.filePath);

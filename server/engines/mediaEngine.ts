@@ -298,6 +298,12 @@ export async function runFfmpeg(
   });
 }
 
+/** FFmpeg converts as much of half a file as there is, and calls that a success. */
+function cutShort(expected: number | undefined, actual: number | undefined): string[] {
+  if (!expected || !actual || expected - actual < Math.max(1, expected * 0.05)) return [];
+  return [`结果只有 ${Math.round(actual)} 秒，原文件标明有 ${Math.round(expected)} 秒：它可能没有下载完整，或者中间有损坏`];
+}
+
 function resolutionHeight(res?: ConversionOptions['resolution']): number | null {
   switch (res) {
     case '1080p':
@@ -435,10 +441,15 @@ export async function convertMedia(
     const picture = ['-map', '0:v:0', '-pix_fmt', sourceFormat === 'apng' ? 'rgba' : 'rgb24'];
     try {
       await runFfmpeg(['-y', '-ss', String(ts), '-i', inputPath, ...picture, '-frames:v', '1', frame], 1, onProgress, signal);
-      if (!(await fs.stat(frame).catch(() => null))) {
+      const isThere = () => fs.stat(frame).catch(() => null);
+      if (!(await isThere()) && sourceFormat === 'mpegts') {
+        // A transport stream has no index to jump by, so it is read up to that time
+        await runFfmpeg(['-y', '-i', inputPath, '-ss', String(ts), ...picture, '-frames:v', '1', frame], 1, onProgress, signal);
+      }
+      if (!(await isThere())) {
         // Nothing is shown at that time any more: the end of the video, or only sound goes on
         await runFfmpeg(['-y', '-sseof', '-3', '-i', inputPath, ...picture, '-update', '1', frame], undefined, undefined, signal);
-        if (!(await fs.stat(frame).catch(() => null))) throw new Error('视频里没有可以截取的画面');
+        if (!(await isThere())) throw new Error('视频里没有可以截取的画面');
         warnings.push(`第 ${ts} 秒没有画面${duration ? `（片长 ${duration} 秒）` : ''}，已改为截取最后一帧`);
       }
       const { convertImage } = await import('./imageEngine.js');
@@ -540,7 +551,7 @@ export async function convertMedia(
   if (AUDIO_TARGETS.includes(targetFormat)) {
     const args: string[] = [];
     const source = streams.find((st) => st.type === 'audio');
-    if (!source) throw new Error('这个文件里没有声音，无法提取音频');
+    if (!source) throw new Error(streams.length > 0 ? '这个文件里没有声音，无法提取音频' : '文件已损坏或不完整，读不出内容。可能是没有下载完');
 
     const filters: string[] = [];
     if (options.normalizeAudio) filters.push('loudnorm=I=-16:TP=-1.5:LRA=11');
@@ -554,16 +565,18 @@ export async function convertMedia(
 
     const warnings: string[] = [];
     let bitrate: string = options.audioBitrate ?? '192k';
+    let vorbisQuality = false;
     if (targetFormat === 'amr') {
       args.push('-ar', '8000', '-ac', '1');
     } else {
-      let rate = options.sampleRate ? fitSampleRate(targetFormat, options.sampleRate) : undefined;
+      let rate: number | undefined = options.sampleRate ? fitSampleRate(targetFormat, options.sampleRate) : undefined;
       if (options.sampleRate && rate !== options.sampleRate) {
         warnings.push(`${targetFormat.toUpperCase()} 不支持 ${options.sampleRate / 1000} kHz，已改用 ${rate! / 1000} kHz`);
       }
       const sourceRate = meta?.sampleRate ?? 44100;
       if (targetFormat === 'opus') rate = 48000;
       else if (!rate && sourceRate > 48000 && LOSSY_48K_FORMATS.has(targetFormat)) rate = 48000;
+      else if (!rate && options.normalizeAudio) rate = sourceRate; // loudnorm works at 192 kHz and would leave it at that
       if (rate) args.push('-ar', String(rate));
 
       let channels = options.channels === 'mono' ? 1 : options.channels === 'stereo' ? 2 : undefined;
@@ -571,6 +584,7 @@ export async function convertMedia(
       if (channels) args.push('-ac', String(channels));
 
       const fitted = fitAudioBitrate(targetFormat, options.audioBitrate, rate ?? sourceRate, channels ?? meta?.channels ?? 2);
+      vorbisQuality = !fitted || (channels ?? meta?.channels ?? 2) > 2;
       if (fitted) {
         if (options.audioBitrate && fitted !== options.audioBitrate) {
           warnings.push(`这组采样率和声道下 ${targetFormat.toUpperCase()} 最高只支持 ${fitted}，已按 ${fitted} 输出`);
@@ -603,7 +617,8 @@ export async function convertMedia(
         args.push('-c:a', 'aac', '-b:a', bitrate, '-movflags', '+faststart');
         break;
       case 'ogg':
-        args.push('-c:a', 'libvorbis', '-b:a', bitrate);
+        // Vorbis refuses bit rates that do not suit the recording, such as those of a phone; a quality always does
+        args.push('-c:a', 'libvorbis', ...(vorbisQuality ? ['-q:a', '5'] : ['-b:a', bitrate]));
         break;
       case 'opus':
         args.push('-c:a', 'libopus', '-b:a', bitrate);
@@ -648,6 +663,8 @@ export async function convertMedia(
     }
     onProgress?.(100, `${targetFormat.toUpperCase()} 音频转码完成`);
     const outMeta = await probeMediaMetadata(outputPath);
+    const trackDuration = outputDuration && Math.min(outputDuration, (source.duration ?? Infinity) - (options.trimStart || 0));
+    warnings.push(...cutShort(trackDuration && trackDuration / (options.tempo || 1), outMeta?.duration));
     return {
       outputPath,
       engineUsed: `FFmpeg (${targetFormat.toUpperCase()})`,
@@ -667,7 +684,7 @@ export async function convertMedia(
   const hasVideoFilters =
     Boolean(resolutionHeight(options.resolution)) || Boolean(options.fps && options.fps > 0);
   if (options.remuxCopy && REMUX_TARGETS.has(targetFormat) && !hasVideoFilters) {
-    const videoCodec = streams.find((st) => st.type === 'video' && !st.isCover)?.codec;
+    const { codec: videoCodec, isTurned } = streams.find((st) => st.type === 'video' && !st.isCover) ?? {};
     if (canCopyVideo(streams, targetFormat)) {
       onProgress?.(35, `正在执行无损直转 Remux (-c:v copy -> ${targetFormat.toUpperCase()})`);
       const plan = planStreams(streams, targetFormat, {
@@ -694,11 +711,12 @@ export async function convertMedia(
           signal
         );
         onProgress?.(100, `无损换封装完成 (${targetFormat.toUpperCase()})`);
+        const outMeta = await probeMediaMetadata(outputPath);
         return {
           outputPath,
           engineUsed: 'FFmpeg Remux (Stream Copy)',
-          metadata: await probeMediaMetadata(outputPath),
-          warnings: plan.warnings,
+          metadata: outMeta,
+          warnings: [...plan.warnings, ...cutShort(outputDuration, outMeta?.duration)],
           commandSummary: `ffmpeg -c:v copy ${plan.args.join(' ')} -> ${targetFormat}`,
         };
       } catch (remuxErr) {
@@ -707,7 +725,9 @@ export async function convertMedia(
     }
     onProgress?.(20, '源编码与目标容器不兼容，已自动切换重编码模式');
     warnings.push(
-      `${videoCodec ? `${videoCodec.toUpperCase()} 视频` : '源视频'}不能直接放进 ${targetFormat.toUpperCase()}，已重新编码，不是无损换封装`
+      isTurned && (targetFormat === 'mpegts' || targetFormat === 'flv')
+        ? `这是竖着拍的视频，直接放进 ${targetFormat.toUpperCase()} 会躺倒，已重新编码，不是无损换封装`
+        : `${videoCodec ? `${videoCodec.toUpperCase()} 视频` : '源视频'}不能直接放进 ${targetFormat.toUpperCase()}，已重新编码，不是无损换封装`
     );
   }
 
@@ -819,6 +839,7 @@ export async function convertMedia(
 
   onProgress?.(100, `${targetFormat.toUpperCase()} 视频封装完成`);
   const outMeta = await probeMediaMetadata(outputPath);
+  warnings.push(...cutShort(outputDuration, outMeta?.duration));
 
   return {
     outputPath,

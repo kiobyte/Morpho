@@ -1,9 +1,20 @@
-import { XMLBuilder, XMLParser } from 'fast-xml-parser';
+import { XMLBuilder, XMLParser, XMLValidator } from 'fast-xml-parser';
+import { syntaxFailure } from './plainFailure.js';
 import { uniqueName } from './spreadsheet.js';
 
 const DECLARATION = '<?xml version="1.0" encoding="UTF-8"?>\n';
 
+/** The parser itself reads half a file without a word. Smaller slips, such as a lone "&", do no harm. */
+function assertComplete(raw: string): void {
+  const result = XMLValidator.validate(raw, { allowBooleanAttributes: true });
+  if (result === true) return;
+  const { code, msg, line } = result.err;
+  const isCut = /^(Unclosed tag|Invalid '\[)/.test(msg) || raw.lastIndexOf('<') > raw.lastIndexOf('>');
+  if (isCut || code === 'InvalidTag' || /^Start tag/.test(msg)) throw syntaxFailure('XML', raw, isCut ? 'cut' : line);
+}
+
 export function parseXml(raw: string): unknown {
+  assertComplete(raw);
   return new XMLParser({
     ignoreAttributes: false,
     attributeNamePrefix: '@_',
@@ -42,6 +53,7 @@ function writeNodes(nodes: OrderedNode[], indent: string | null, depth: number):
 
 /** XML to XML: same elements in the same order, with comments, CDATA, entities and DOCTYPE; only the layout changes. */
 export function reformatXml(raw: string, indent: number | null): string {
+  assertComplete(raw);
   const nodes = new XMLParser({
     preserveOrder: true,
     ignoreAttributes: false,
@@ -79,7 +91,7 @@ export function buildXml(data: unknown, indent: number | null): { text: string; 
   const toTree = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map((v) => (Array.isArray(v) ? { item: toTree(v) } : toTree(v)));
     if (value && typeof value === 'object') {
-      const used = new Set<string>();
+      const used = new Set(['__proto__']); // an object cannot hold that name like any other
       const tree: Record<string, unknown> = {};
       for (const [key, child] of Object.entries(value)) {
         if (key === '#text') {
@@ -90,7 +102,7 @@ export function buildXml(data: unknown, indent: number | null): { text: string; 
         const plainKey = isAttribute ? key.slice(2) : key;
         const wanted = elementName(plainKey);
         let name = isAttribute ? `@_${wanted}` : wanted;
-        while (name in tree || used.has(name)) name = uniqueName(name, new Set([...used].map((n) => n.toLowerCase())));
+        if (used.has(name)) name = uniqueName(name, new Set([...used].map((n) => n.toLowerCase())));
         used.add(name);
         if (name !== key) renamed.add(plainKey);
         tree[name] = Array.isArray(child) && child.length === 0 ? '' : toTree(child);
