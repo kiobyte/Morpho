@@ -60,6 +60,20 @@ describe('A computer without FFmpeg', () => {
     assert.match(without.body.error, /要用 FFmpeg，这台电脑上还没有/);
     assert.match(toEnglish(without.body.error), /^This needs FFmpeg/);
 
+    // There, but not a program any more
+    const damaged = path.join(work, 'damaged');
+    await fs.mkdir(damaged);
+    for (const name of ['ffmpeg', 'ffprobe']) await fs.writeFile(path.join(damaged, process.platform === 'win32' ? `${name}.exe` : name), 'MZ, and then nothing that could run', { mode: 0o755 });
+    process.env.PATH = damaged;
+    const broken = await post('/api/convert', order);
+    const added = await post('/api/register-paths', { paths: [await fs.writeFile(path.join(work, 'loud.wav'), wav()).then(() => path.join(work, 'loud.wav'))] });
+    process.env.PATH = searchPath;
+    assert.equal(broken.status, 424, JSON.stringify(broken.body));
+    assert.equal(broken.body.needs, 'ffmpeg');
+    assert.match(broken.body.error, /FFmpeg 打不开，可能已经损坏/);
+    assert.match(toEnglish(broken.body.error), /^FFmpeg does not start/);
+    assert.equal(added.body.files?.length, 1, 'files can still be added');
+
     const withIt = await post('/api/convert', order);
     assert.equal(withIt.status, 200, JSON.stringify(withIt.body));
     assert.equal(withIt.body.result.outputFormat, 'mp3');

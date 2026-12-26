@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
-import { constants as fsConstants, existsSync, readFileSync, statSync } from 'node:fs';
+import { constants as fsConstants, existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
@@ -193,6 +193,12 @@ async function main(): Promise<void> {
   const run = { info: runInfo, convert: runConvert, pdf: runPdf }[cmd];
   if (!run) throw new Error(`Unknown command: ${cmd} (see mutabo --help)`);
   const workTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-cli-'));
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
+    process.once(signal, () => {
+      rmSync(workTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      process.exit(code);
+    });
+  }
   try {
     const manager = new ConversionManager(workTmp);
     await manager.init();

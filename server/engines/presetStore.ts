@@ -124,8 +124,14 @@ export class PresetStore {
     return valid;
   }
 
-  private persist(list: UserPreset[]): Promise<void> {
-    return this.file.save(list);
+  /** What cannot be saved is taken back, so that the list shows what is there after the next start. */
+  private async persist(list: UserPreset[], undo: () => void): Promise<void> {
+    try {
+      await this.file.save(list);
+    } catch (err) {
+      undo();
+      throw err;
+    }
   }
 
   async list(): Promise<UserPreset[]> {
@@ -182,7 +188,7 @@ export class PresetStore {
     };
 
     list.unshift(preset);
-    await this.persist(list);
+    await this.persist(list, () => list.splice(list.indexOf(preset), 1));
     return { ...preset, options: { ...preset.options }, sourceCategories: [...preset.sourceCategories] };
   }
 
@@ -228,8 +234,9 @@ export class PresetStore {
       updatedAt: Date.now(),
     };
 
+    const before = list[idx];
     list[idx] = updated;
-    await this.persist(list);
+    await this.persist(list, () => (list[list.indexOf(updated)] = before));
     return { ...updated, options: { ...updated.options }, sourceCategories: [...updated.sourceCategories] };
   }
 
@@ -240,8 +247,8 @@ export class PresetStore {
     const list = await this.ensureLoaded();
     const idx = list.findIndex((p) => p.id === id);
     if (idx < 0) return false;
-    list.splice(idx, 1);
-    await this.persist(list);
+    const [deleted] = list.splice(idx, 1);
+    await this.persist(list, () => list.splice(idx, 0, deleted));
     return true;
   }
 
@@ -277,7 +284,8 @@ export class PresetStore {
       importedCount++;
     }
     if (importedCount > 0) {
-      await this.persist(list);
+      const added = list.slice(0, importedCount);
+      await this.persist(list, () => list.splice(0, list.length, ...list.filter((p) => !added.includes(p))));
     }
     return { presets: await this.list(), importedCount };
   }

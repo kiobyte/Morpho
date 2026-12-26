@@ -49,6 +49,15 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     const rNoTok = await fetch(`${baseUrl}/api/capabilities`);
     assert.equal(rNoTok.status, 401);
 
+    // The routes do not mind capitals, so the check must not either
+    for (const way of ['/API/capabilities', '/Api/capabilities', '/api//capabilities', '//api/capabilities', '/%61pi/capabilities', '/api/capabilities/']) {
+      const res = await fetch(baseUrl + way);
+      assert.ok(res.status === 401 || res.status === 404, `${way}: ${res.status}`);
+      assert.doesNotMatch(await res.text(), /conversionMap/);
+    }
+    const rCrossUpper = await fetch(`${baseUrl}/API/capabilities`, { headers: authHeaders({ 'Sec-Fetch-Site': 'cross-site' }) });
+    assert.equal(rCrossUpper.status, 403);
+
     // 2. External Origin -> 403 and no wildcard ACAO header
     const secretFile = path.join(fixtures, 'secret.txt');
     await fs.writeFile(secretFile, 'SECRET=top_secret_value', 'utf-8');
