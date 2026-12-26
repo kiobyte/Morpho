@@ -1,0 +1,84 @@
+name: Microsoft Store Package
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'build/**'
+      - 'electron/**'
+      - 'package.json'
+      - 'scripts/test-store-package.mjs'
+      - '.github/workflows/store-windows.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  store-package:
+    name: Build, install & start the Store package
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      CI: true
+      FORCE_COLOR: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
+      npm_config_node_linker: hoisted
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the package
+        run: pnpm run dist:store
+
+      - name: Install it, start it, and check what differs inside a package
+        shell: pwsh
+        run: node scripts/test-store-package.mjs (Get-Item 'release\Mutabo-Store-*.appx').FullName
+
+      # The Store runs the same kit. Its verdict is printed for a person to read, as it also reports things the Store accepts
+      - name: Windows App Certification Kit
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 20
+        run: |
+          $kit = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
+          $package = (Get-Item 'release\Mutabo-Store-*.appx').FullName
+          $report = Join-Path (Resolve-Path 'release').Path 'certification-report.xml'
+          & $kit reset | Out-Null
+          & $kit test -appxpackagepath $package -reportoutputpath $report
+          [xml]$xml = Get-Content $report
+          Write-Host "Overall: $($xml.REPORT.OVERALL_RESULT)"
+          foreach ($test in $xml.SelectNodes('//TEST')) {
+            Write-Host "$($test.RESULT.InnerText)  $($test.NAME)"
+            if ($test.RESULT.InnerText -notmatch 'PASS') { $test.SelectNodes('MESSAGES/MESSAGE') | ForEach-Object { Write-Host "    $($_.TEXT)" } }
+          }
+
+      - name: Upload the package for Partner Center
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutabo-store-package
+          path: |
+            release/Mutabo-Store-*.appx
+            release/certification-report.xml
+          retention-days: 30
