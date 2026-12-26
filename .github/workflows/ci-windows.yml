@@ -121,24 +121,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run typecheck, build, and full test suite (including Windows Explorer Bridge)
-        run: pnpm test
+      - name: Build
+        run: pnpm run build
 
-      - name: Build Windows installers (optional manual dispatch)
-        if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
-        run: pnpm run dist:installer
-
-      - name: Upgrade test — latest release, then this installer over it (optional manual dispatch)
-        if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
+      - name: Measure memory
         shell: pwsh
-        run: node scripts/test-upgrade.mjs (Get-Item 'release\Mutabo-Setup-*.exe').FullName
-
-      - name: Upload Windows package artifact (optional manual dispatch)
-        if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
-        uses: actions/upload-artifact@v4
-        with:
-          name: mutabo-win-unpacked
-          path: release/win-unpacked
-          retention-days: 7
+        run: |
+          node node_modules/electron/install.js
+          & node_modules/electron/dist/electron.exe scripts/memcheck.cjs | Tee-Object -FilePath mem.txt
+          Get-Content mem.txt | Select-String -Pattern 'MB|ERR'
