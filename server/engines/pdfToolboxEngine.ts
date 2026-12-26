@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
 import { nanoid } from 'nanoid';
 import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
@@ -79,6 +80,12 @@ function assertNotCancelled(signal?: AbortSignal): void {
   if (signal?.aborted) throw new ConversionCancelledError();
 }
 
+/** Lets the window and other requests have a turn during long work, one of which may be the request to cancel it. */
+async function pause(signal?: AbortSignal): Promise<void> {
+  await nextTurn();
+  assertNotCancelled(signal);
+}
+
 /**
  * Load a PDF into pdf-lib for page-level editing. pdf-lib cannot decrypt, so encrypted files (and files whose
  * structure it cannot parse) are first rewritten by PDFium. Files that need a password to open are rejected.
@@ -141,7 +148,7 @@ export async function mergePdfs(
       throw err instanceof PdfPasswordRequiredError ? new PdfPasswordRequiredError(item.originalName) : err;
     });
     const indices = srcDoc.getPageIndices();
-    merged.addPages(srcDoc, indices);
+    await merged.addPages(srcDoc, indices, () => pause(signal));
     totalPages += indices.length;
     onProgress?.(
       12 + Math.round(((i + 1) / inputs.length) * 76),
@@ -330,7 +337,7 @@ export async function splitPdf(
     assertNotCancelled(signal);
     onProgress?.(45, `正在提取 ${pages.length}/${totalPages} 页至新 PDF`);
     const extracted = await PdfPageCollector.create();
-    extracted.addPages(srcDoc, zeroBasedIndices);
+    await extracted.addPages(srcDoc, zeroBasedIndices, () => pause(signal));
     const outBytes = await extracted.save();
     await fs.writeFile(outputPath, outBytes);
 
@@ -358,7 +365,7 @@ export async function splitPdf(
       assertNotCancelled(signal);
       const pageNum = pages[i];
       const single = await PdfPageCollector.create();
-      single.addPages(srcDoc, [pageNum - 1]);
+      await single.addPages(srcDoc, [pageNum - 1], () => pause(signal));
       const singleBytes = await single.save();
       const entryName = `${stem}_page-${String(pageNum).padStart(padWidth, '0')}.pdf`;
       zip.file(entryName, singleBytes, { date: zipDate(), compression: 'DEFLATE', compressionOptions: { level: 6 } });
@@ -375,9 +382,10 @@ export async function splitPdf(
       assertNotCancelled(signal);
       const seg = segments[i];
       const part = await PdfPageCollector.create();
-      part.addPages(
+      await part.addPages(
         srcDoc,
-        seg.pages.map((p) => p - 1)
+        seg.pages.map((p) => p - 1),
+        () => pause(signal)
       );
       const partBytes = await part.save();
       const entryName = `${stem}_part-${String(i + 1).padStart(padWidth, '0')}_${seg.label}.pdf`;
