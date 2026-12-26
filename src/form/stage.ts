@@ -158,13 +158,16 @@ class Stage {
   private lastSeen = performance.now();
   private mixed: Float32Array | null = null;
   private frame = 0;
+  private pause = 0;
   private last = 0;
   private resting = true;
   private placed = false;
   private size = [0, 0];
   private quality = 0;
+  /** The one that the canvas has now. */
+  private drawn = 0;
   private slowFor = 0;
-  /** Drawn by the processor: only what has to move does. */
+  /** Even so it is too slow: only what has to move does. */
   private slow = false;
   private hidden = false;
   private dark = false;
@@ -180,11 +183,11 @@ class Stage {
     const move = (e: PointerEvent | DragEvent) => this.follow(e.clientX, e.clientY);
     const leave = () => {
       this.pointer = null;
-      this.wake();
+      if (!this.unmoved) this.wake();
     };
     const wake = () => {
       this.lastSeen = performance.now();
-      this.wake();
+      if (!this.unmoved) this.wake();
     };
     window.addEventListener('resize', resize);
     window.addEventListener('pointermove', move);
@@ -231,6 +234,10 @@ class Stage {
       this.losses++;
       window.setTimeout(() => this.start(this.losses > 2), 400);
     });
+    if (this.renderer.costly) {
+      this.quality = QUALITY.length - 1;
+      document.documentElement.dataset.pace = 'slow';
+    }
     this.host.replaceChildren(canvas);
     this.canvas = canvas;
     this.size = [0, 0];
@@ -376,6 +383,7 @@ class Stage {
       wind.x += (limit((x - before.x) / this.spot.unit / dt) - wind.x) * 0.4;
       wind.y += (limit(-(y - before.y) / this.spot.unit / dt) - wind.y) * 0.4;
     }
+    if (this.unmoved) return;
     if (this.current) {
       const [fx, fy] = this.toForm(x, y);
       if (Math.abs(fx) < 1.9 && Math.abs(fy) < 1.9) this.resting = false;
@@ -383,8 +391,23 @@ class Stage {
     this.wake();
   }
 
+  /** Whether the form takes no notice of the pointer and the keys, because every step of the pointer would be another frame. */
+  private get unmoved(): boolean {
+    return Boolean(this.renderer?.costly) && !this.swarm.reaching;
+  }
+
   wake(): void {
-    if (!this.frame && this.host) this.frame = requestAnimationFrame(this.tick);
+    if (!this.frame && !this.pause && this.host) this.frame = requestAnimationFrame(this.tick);
+  }
+
+  /** The conversion needs the processor, too: after each frame it has twice the time that the frame took. */
+  private makeWay(began: number): void {
+    this.pause = window.setTimeout(() => {
+      this.pause = window.setTimeout(() => {
+        this.pause = 0;
+        this.wake();
+      }, (performance.now() - began) * 2);
+    });
   }
 
   private load(index: number, url: string, format?: string): void {
@@ -549,11 +572,12 @@ class Stage {
     swarm.progressGoal = progress;
   }
 
-  private measure(): void {
+  private measure(quality = this.quality): void {
     const [w, h] = [this.host!.clientWidth, this.host!.clientHeight];
-    if (w === this.size[0] && h === this.size[1]) return;
+    if (w === this.size[0] && h === this.size[1] && quality === this.drawn) return;
     this.size = [w, h];
-    const density = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(MOST_PIXELS / Math.max(1, w * h))) * QUALITY[this.quality];
+    this.drawn = quality;
+    const density = Math.min(window.devicePixelRatio || 1, 2, Math.sqrt(MOST_PIXELS / Math.max(1, w * h))) * QUALITY[quality];
     this.renderer?.resize(w, h, density);
   }
 
@@ -572,13 +596,14 @@ class Stage {
 
   private readonly tick = (time: number): void => {
     this.frame = 0;
+    const began = performance.now();
     const { renderer, swarm, host } = this;
     if (!renderer || !host || this.hidden) {
       this.last = 0;
       return;
     }
     const gap = this.last ? (time - this.last) / 1000 : 0;
-    const dt = gap ? Math.min(0.05, gap) : 1 / 60;
+    const dt = gap ? Math.min(renderer.costly ? 0.2 : 0.05, gap) : 1 / 60;
     this.last = time;
     if (gap && gap < 0.5) this.watchPace(gap);
     this.sync();
@@ -616,7 +641,7 @@ class Stage {
     moving ||= Math.abs(lamp - this.lamp) > 0.004 || Math.abs((close ? 1 : 0) - this.nearness) > 0.004;
 
     // The light, and which way the form leans, follow the pointer
-    const { pointer } = this;
+    const pointer = this.unmoved ? null : this.pointer;
     const [w, h] = this.size;
     let [lx, ly] = close ? NEAR_LIGHT : REST_LIGHT;
     if (pointer) {
@@ -641,7 +666,7 @@ class Stage {
 
     // The butterfly basks: opens and closes its wings, until nobody is there any more
     const winged = Boolean(this.current && this.subject && !this.subject.from && !close);
-    const awake = !still && !this.slow && !renderer.flat && document.hasFocus() && performance.now() - this.lastSeen < TIRED;
+    const awake = !still && !this.slow && !renderer.costly && document.hasFocus() && performance.now() - this.lastSeen < TIRED;
     const breath = close && awake ? (pictured ? 0.5 : 1) : 0;
     this.breath += (breath - this.breath) * near(1.6);
     if (this.breath < 0.004) this.breath = 0;
@@ -666,7 +691,7 @@ class Stage {
         if (swarm.reaching || (Math.abs(x) < 1.7 && Math.abs(y) < 1.7)) swarm.pointer = { x, y };
       }
       if (still) swarm.settle();
-      this.resting = !swarm.step(still ? 0.0001 : dt, time / 1000) || still;
+      this.resting = !swarm.step(still ? 0.0001 : dt, renderer.costly ? 0 : time / 1000) || still;
       data = swarm.data;
       moving ||= !this.resting;
     }
@@ -695,9 +720,12 @@ class Stage {
       time: this.breathTime,
       breath: this.breath,
     };
+    // What has come to rest is drawn once more, with every pixel
+    if (renderer.costly && (still || !(moving || this.spinning))) this.measure(0);
     renderer.draw(scene, data);
-    if (moving) this.wake();
-    else this.last = 0;
+    if (!moving) this.last = 0;
+    else if (renderer.costly && swarm.working) this.makeWay(began);
+    else this.wake();
   };
 }
 
