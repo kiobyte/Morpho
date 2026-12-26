@@ -22,8 +22,13 @@ export function BackgroundSwitches() {
       {settings.canOpenAtLogin && (
         <SwitchLine
           label={tr('开机后自动开始', 'Start when you log in')}
-          hint={tr('不弹出窗口', 'Without showing a window')}
+          hint={
+            settings.loginLocked
+              ? tr('这是在 Windows 里设定的，要到“设置 > 应用 > 启动”里改', 'This was set in Windows. Change it under Settings > Apps > Startup')
+              : tr('不弹出窗口', 'Without showing a window')
+          }
           checked={settings.openAtLogin}
+          disabled={settings.loginLocked}
           onChange={(openAtLogin) => change({ openAtLogin })}
         />
       )}

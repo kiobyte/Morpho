@@ -1,0 +1,143 @@
+# Mutabo 隐私政策
+
+[English version](#mutabo-privacy-policy)
+
+生效日期：2026 年 12 月 26 日
+
+发布者：kiobyte
+
+Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电脑上转换文件。本政策说明它会接触哪些信息、存在哪里，以及什么时候会联网。文中的“我”指 kiobyte。
+
+## 简单来说
+
+- 你的文件只在你的电脑上处理，不会上传给我。
+- 不需要注册账号，没有广告，也没有统计或跟踪。
+- 只有你点击安装 FFmpeg 或 7-Zip 时，Mutabo 才会从互联网下载内容。
+
+## Mutabo 会读取什么
+
+- **你选择的文件：** 你添加、拖入或粘贴的内容，以及你设定监控的文件夹里的文件。读取它们是为了识别格式、显示预览和完成转换。
+- **资源管理器里选中的文件：** 你按下快转盘的快捷键时，Mutabo 会读取当前选中的文件和它们在屏幕上的位置。快转盘打开时，还会检查快捷键和 Esc 键是否按着。它不会记录你输入的内容。
+- **电脑上的相关程序：** Mutabo 会检查有没有 FFmpeg、7-Zip、LibreOffice 和文字识别功能，用来判断哪些转换可用。
+
+文字识别由电脑上的 Windows 自带功能或已安装的识别程序在本机完成。
+
+## 保存在你电脑上的内容
+
+下面这些内容只保存在你的电脑上，我看不到：
+
+- **设置：** 语言、外观、保存位置、快捷键、预设、流水线和监控规则。
+- **转换记录：** 最近最多 200 条，包括文件名、保存位置、格式、大小等文件信息。文本类文件还可能保存一小段内容，用来显示预览。
+- **监控记录：** 监控过的文件的名称、位置、大小和修改时间，用来避免重复转换。
+- **启动日志：** 启动时间、软件版本、安装位置和出错信息。安装位置里可能带有你的 Windows 用户名。
+- **临时文件：** 粘贴的内容和转换过程中的文件。正常退出时会清理；意外退出留下的，会在超过 24 小时后由 Mutabo 在运行时清理。
+- **转换结果：** 保存在原文件旁边、“文档”里的 Mutabo Output 文件夹，或你指定的位置。
+
+这些内容没有另外加密，由你的 Windows 账户权限保护。
+
+## 什么时候会联网
+
+- **安装 FFmpeg：** 你点击安装后，从 gyan.dev 或 github.com 下载。
+- **安装 7-Zip：** 你点击安装后，从 github.com、sourceforge.net 或 7-zip.org 下载。
+
+下载时，这些网站会像你平常访问网页一样看到你的 IP 地址等连接信息，并按各自的隐私政策处理。Mutabo 不会把你的文件、文件名或转换记录发给它们。不想联网下载，不点安装就可以，不依赖它们的功能照常使用。
+
+Mutabo 的窗口和转换功能之间通过电脑内部的地址（127.0.0.1）通信，这些数据不会离开你的电脑。
+
+## 其他公司的程序和服务
+
+- FFmpeg、7-Zip 和 LibreOffice 是独立的程序，由 Mutabo 在你的电脑上调用，适用它们各自的条款。
+- 如果你从微软商店安装，微软会按[微软隐私声明](https://privacy.microsoft.com/privacystatement)处理下载、更新等信息，并可能向我提供安装量、评价和崩溃情况等报告。我只用这些报告来改进软件。
+
+我不出售你的信息，也不会通过 Mutabo 把你的信息分享给别人。
+
+## 你可以怎么控制
+
+- 在“记录”页可以清空转换记录，不会删除已经保存的文件。
+- 可以随时删除预设、流水线和监控规则，或关闭快转盘。
+- 可以随时卸载 Mutabo。如果卸载后还有残留的设置，删除 `%APPDATA%\Mutabo` 文件夹即可。转换好的文件会保留，由你自己决定是否删除。
+
+## 儿童隐私
+
+Mutabo 不会向我发送任何人的个人信息，包括儿童的个人信息。
+
+## 政策变更
+
+如果 Mutabo 处理信息的方式有变化，我会更新本页和生效日期。
+
+## 联系我
+
+对隐私有疑问，请在 [GitHub Issues](https://github.com/kiobyte/Morpho/issues) 提出。那里的内容所有人都能看到，请不要写个人信息，也不要上传私密文件。
+
+---
+
+# Mutabo Privacy Policy
+
+[中文版](#mutabo-隐私政策)
+
+Effective date: December 26, 2026
+
+Publisher: kiobyte
+
+Mutabo is made by kiobyte, an individual developer, and converts files on your own computer. This policy explains what information it handles, where that information is kept, and when the app goes online. "I" and "me" refer to kiobyte.
+
+## In short
+
+- Your files are processed on your computer and are never uploaded to me.
+- There is no account, no advertising, and no analytics or tracking.
+- Mutabo downloads something from the internet only when you choose to install FFmpeg or 7-Zip.
+
+## What Mutabo reads
+
+- **Files you choose:** anything you add, drop or paste, and the files in folders you ask it to watch. It reads them to recognise their format, show previews and convert them.
+- **Files selected in File Explorer:** when you press the quick wheel shortcut, Mutabo reads which files are selected and where they are on the screen. While the wheel is open, it also checks whether the shortcut keys and Esc are held down. It does not record what you type.
+- **Related programs on your computer:** Mutabo checks for FFmpeg, 7-Zip, LibreOffice and text recognition to find out which conversions are available.
+
+Text recognition runs on your computer, using the feature built into Windows or a recognition program you have installed.
+
+## What is kept on your computer
+
+The following stays on your computer. I cannot see it.
+
+- **Settings:** language, appearance, save location, shortcut, presets, pipelines and watch rules.
+- **Conversion history:** up to 200 recent entries, with file names, save locations, formats, sizes and similar file details. For text files, a short excerpt may be kept to show a preview.
+- **Watch records:** the names, locations, sizes and modification times of files in watched folders, so that they are not converted twice.
+- **Startup log:** start times, app version, installation location and error details. The installation location may contain your Windows user name.
+- **Temporary files:** pasted content and files used during conversion. They are removed when you quit normally. Any left behind by an unexpected exit are removed while Mutabo is running, once they are more than 24 hours old.
+- **Converted files:** saved next to the original, in the Mutabo Output folder in Documents, or wherever you choose.
+
+This information is not separately encrypted. It is protected by the permissions of your Windows account.
+
+## When Mutabo goes online
+
+- **Installing FFmpeg:** after you choose to install it, it is downloaded from gyan.dev or github.com.
+- **Installing 7-Zip:** after you choose to install it, it is downloaded from github.com, sourceforge.net or 7-zip.org.
+
+As with any website you visit, these sites can see connection details such as your IP address, and handle them under their own privacy policies. Mutabo does not send them your files, file names or conversion history. If you do not want these downloads, do not choose to install them. Features that do not depend on them keep working.
+
+Mutabo's window and its conversion engine talk to each other through an address inside your computer (127.0.0.1). That data does not leave your computer.
+
+## Programs and services from others
+
+- FFmpeg, 7-Zip and LibreOffice are separate programs that Mutabo runs on your computer. Their own terms apply to them.
+- If you install Mutabo from the Microsoft Store, Microsoft handles information about downloads and updates under the [Microsoft Privacy Statement](https://privacy.microsoft.com/privacystatement). It may give me reports on installs, reviews and crashes. I use these reports only to improve the app.
+
+I do not sell your information, and I do not share it with others through Mutabo.
+
+## Your choices
+
+- You can clear the conversion history on the History page. This does not delete files you have saved.
+- You can delete presets, pipelines and watch rules, or turn off the quick wheel, at any time.
+- You can uninstall Mutabo at any time. If any settings remain afterwards, delete the `%APPDATA%\Mutabo` folder. Converted files are kept, and it is up to you whether to delete them.
+
+## Children's privacy
+
+Mutabo does not send me personal information about anyone, including children.
+
+## Changes to this policy
+
+If the way Mutabo handles information changes, I will update this page and its effective date.
+
+## Contact
+
+For questions about privacy, open an issue on [GitHub Issues](https://github.com/kiobyte/Morpho/issues). Everything there is public, so please do not include personal information or upload private files.

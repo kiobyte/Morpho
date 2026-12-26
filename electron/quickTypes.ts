@@ -12,6 +12,8 @@ export interface BackgroundSettings {
   keepWatching: boolean;
   openAtLogin: boolean;
   canOpenAtLogin: boolean;
+  /** Decided in the settings of Windows, so it cannot be changed here. */
+  loginLocked?: boolean;
 }
 
 export interface QuickInspectFile {

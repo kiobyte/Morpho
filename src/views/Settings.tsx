@@ -492,7 +492,12 @@ function About({ conv }: { conv: Converter }) {
             `Mutabo is Latin for "I will change". The wing is that of a blue morpho butterfly. It holds no blue pigment: the colour comes from the structure of the scales. The same content in another structure looks like something else, here in ${caps.totalFormats} ways.`
           )}
         </p>
-        <p className="text-soft">{tr('文件只在这台电脑上处理，不会上传。以 MIT 许可证开源，用到的第三方软件写在安装目录的 THIRD_PARTY_NOTICES.txt 里。', 'Files are worked on here and never uploaded. Open source under the MIT licence. Third-party software is listed in THIRD_PARTY_NOTICES.txt in the installation folder.')}</p>
+        <p className="text-soft">{tr('文件只在这台电脑上处理，不会上传。以 MIT 许可证开源。', 'Files are worked on here and never uploaded. Open source under the MIT licence.')}</p>
+        {window.mutaboDesktop && (
+          <button type="button" className="btn btn-plain" onClick={() => void window.mutaboDesktop!.openLicences()}>
+            {tr('第三方软件的许可证', 'Licences of third-party software')}
+          </button>
+        )}
       </div>
     </div>
   );
