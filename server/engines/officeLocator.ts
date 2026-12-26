@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { nanoid } from 'nanoid';
+import { Detection } from './detection.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 
 export interface LibreOfficeDetection {
@@ -12,7 +13,9 @@ export interface LibreOfficeDetection {
   command?: string;
 }
 
-let cachedOffice: LibreOfficeDetection | null = null;
+// A negative result does not last: the user may install LibreOffice while Mutabo is running
+export const libreOfficeDetection = new Detection<LibreOfficeDetection>(findLibreOffice, { available: false }, (found) => found.available);
+export const detectLibreOffice = () => libreOfficeDetection.get();
 
 function getOfficeCandidates(): string[] {
   const candidates: string[] = [];
@@ -77,10 +80,7 @@ function probeSoffice(cmd: string): Promise<{ ok: boolean; timedOut?: boolean; v
   });
 }
 
-export async function detectLibreOffice(forceRefresh = false): Promise<LibreOfficeDetection> {
-  // A negative result is never cached: the user may install LibreOffice while Mutabo is running
-  if (cachedOffice?.available && !forceRefresh) return cachedOffice;
-
+async function findLibreOffice(): Promise<LibreOfficeDetection> {
   const tried = new Set<string>();
   for (const cmd of getOfficeCandidates()) {
     if (tried.has(cmd)) continue;
@@ -90,13 +90,11 @@ export async function detectLibreOffice(forceRefresh = false): Promise<LibreOffi
     const res = await probeSoffice(cmd);
     // An installed LibreOffice can be slow to answer on its first start; its presence on disk is proof enough
     if (res.ok || (isExplicitPath && res.timedOut)) {
-      cachedOffice = { available: true, version: res.version, command: cmd };
-      return cachedOffice;
+      return { available: true, version: res.version, command: cmd };
     }
   }
 
-  cachedOffice = { available: false };
-  return cachedOffice;
+  return { available: false };
 }
 
 /** soffice only launches the real worker process, so on Windows the whole tree has to be terminated. */

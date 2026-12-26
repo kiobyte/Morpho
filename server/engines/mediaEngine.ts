@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import type { ConversionOptions, FileMetadata, HardwareEncoderInfo } from '../../shared/types.js';
+import { Detection } from './detection.js';
 import {
   resolveBinaryWithSource,
   resolveFfmpegCommand,
@@ -28,51 +29,51 @@ export class ConversionCancelledError extends Error {
   }
 }
 
-let cachedFfmpegDetect: {
+interface FfmpegDetection {
   available: boolean;
   version?: string;
   source: FfmpegSourceKind;
   ffmpegPath?: string;
-} | null = null;
-
-let cachedHwEncoders: HardwareEncoderInfo[] | null = null;
-
-export function resetFfmpegCache(): void {
-  cachedFfmpegDetect = null;
-  cachedHwEncoders = null;
 }
 
-export async function detectFfmpeg(): Promise<{
-  available: boolean;
-  version?: string;
-  source: FfmpegSourceKind;
-  ffmpegPath?: string;
-}> {
-  if (cachedFfmpegDetect !== null) {
-    return cachedFfmpegDetect;
-  }
+export const ffmpegDetection = new Detection<FfmpegDetection>(findFfmpeg, { available: false, source: 'missing' }, () => true);
+export const hwEncoderDetection = new Detection<HardwareEncoderInfo[]>(findHardwareEncoders, [], () => true);
+
+export function resetFfmpegCache(): void {
+  ffmpegDetection.reset();
+  hwEncoderDetection.reset();
+}
+
+export const detectFfmpeg = () => ffmpegDetection.get();
+export const detectHardwareEncoders = () => hwEncoderDetection.get();
+
+async function findFfmpeg(): Promise<FfmpegDetection> {
   const resolved = resolveBinaryWithSource('ffmpeg');
   return new Promise((resolve) => {
     const proc = spawn(resolved.command, ['-version'], { windowsHide: true });
     let out = '';
     proc.stdout.on('data', (d) => (out += d.toString()));
+    // Generous: right after signing in, a slow disk needs its time for a program of this size
+    const timer = setTimeout(() => {
+      proc.kill();
+      resolve({ available: false, source: 'missing' });
+    }, 30_000);
     proc.on('error', () => {
-      cachedFfmpegDetect = { available: false, source: 'missing' };
-      resolve(cachedFfmpegDetect);
+      clearTimeout(timer);
+      resolve({ available: false, source: 'missing' });
     });
     proc.on('close', (code) => {
+      clearTimeout(timer);
       if (code === 0) {
         const firstLine = out.split(/\r?\n/)[0]?.trim() || 'FFmpeg';
-        cachedFfmpegDetect = {
+        resolve({
           available: true,
           version: firstLine,
           source: resolved.source,
           ffmpegPath: resolved.command,
-        };
-        resolve(cachedFfmpegDetect);
+        });
       } else {
-        cachedFfmpegDetect = { available: false, source: 'missing' };
-        resolve(cachedFfmpegDetect);
+        resolve({ available: false, source: 'missing' });
       }
     });
   });
@@ -123,13 +124,9 @@ async function probeHardwareEncoderUsable(encoderName: string): Promise<boolean>
   });
 }
 
-export async function detectHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
-  if (cachedHwEncoders !== null) return cachedHwEncoders;
+async function findHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
   const ff = await detectFfmpeg();
-  if (!ff.available) {
-    cachedHwEncoders = [];
-    return [];
-  }
+  if (!ff.available) return [];
 
   // First inspect ffmpeg -encoders list so we only probe encoders compiled into this binary
   const encoderListText = await new Promise<string>((resolve) => {
@@ -194,7 +191,6 @@ export async function detectHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
   // Deterministic vendor order: nvenc -> qsv -> amf
   const order = { nvenc: 0, qsv: 1, amf: 2 };
   found.sort((a, b) => order[a.vendor] - order[b.vendor]);
-  cachedHwEncoders = found;
   return found;
 }
 

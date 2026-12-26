@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
 import { CheckCircle, DownloadSimple, FolderOpen, Lightning, Trash, UploadSimple, Warning } from '@phosphor-icons/react';
-import type { InstallableTool, QuickConvertSettings, QuickHoldMode, UserPreset } from '../../shared/types';
+import type { InstallableTool, QuickConvertSettings, QuickHoldMode, SoughtTool, UserPreset } from '../../shared/types';
 import { summarizePresetOptions } from '../../shared/presets';
 import type { Converter } from '../hooks/useConverter';
 import type { PresetStore } from '../hooks/usePresets';
@@ -384,19 +384,21 @@ const LANGUAGES: Array<[RegExp, string, string]> = [
   [/^(ru|rus)/i, '俄文', 'Russian'],
 ];
 
-function Tools({ conv }: { conv: Converter }) {
+export function Tools({ conv }: { conv: Pick<Converter, 'capabilities' | 'refreshCapabilities'> }) {
   const caps = conv.capabilities!;
+  const looking = (tool: SoughtTool) => Boolean(caps.looking?.includes(tool));
   const source = (s?: string) =>
     s === 'managed' ? tr('Mutabo 下载的', 'downloaded by Mutabo') : s === 'bundled' ? tr('随 Mutabo 安装的', 'came with Mutabo') : s === 'system' ? tr('电脑上原有的', 'already on this computer') : '';
   const version = /version\s+(\S+?)(-|\s|$)/i.exec(caps.ffmpegVersion ?? '')?.[1];
   const languages = [...new Set((caps.ocrLanguages ?? []).filter((l) => l !== 'osd').map((l) => LANGUAGES.find(([re]) => re.test(l))).map((l, i) => (l ? tr(l[1], l[2]) : caps.ocrLanguages![i])))];
   const readsChinese = (caps.ocrLanguages ?? []).some((l) => /^(zh|chi_)/i.test(l));
   const gpu = (caps.hwEncoders ?? []).map((h) => h.label).join(tr('、', ', '));
-  const list: Array<{ name: string; use: string; ok: boolean; detail: string; warn?: string; install?: InstallableTool; optional?: boolean }> = [
+  const list: Array<{ name: string; use: string; ok: boolean; looking?: boolean; detail: string; warn?: string; install?: InstallableTool; optional?: boolean }> = [
     {
       name: version ? `FFmpeg ${version}` : 'FFmpeg',
       use: tr('视频、音频、动图', 'Video, audio, animation'),
       ok: caps.ffmpegAvailable,
+      looking: looking('ffmpeg'),
       detail: [source(caps.ffmpegSource), gpu && tr(`用 ${gpu} 加速`, `sped up by ${gpu}`)].filter(Boolean).join(tr('，', ', ')),
       install: 'ffmpeg',
     },
@@ -404,6 +406,7 @@ function Tools({ conv }: { conv: Converter }) {
       name: '7-Zip',
       use: tr('打开 7Z、RAR，做 7Z', 'Opens 7Z and RAR, makes 7Z'),
       ok: Boolean(caps.sevenZipAvailable),
+      looking: looking('7zip'),
       detail: source(caps.sevenZipSource),
       install: '7zip',
     },
@@ -417,6 +420,7 @@ function Tools({ conv }: { conv: Converter }) {
       name: tr('文字识别', 'Text recognition'),
       use: tr('认出图片和扫描件里的字', 'Reads text in pictures and scans'),
       ok: Boolean(caps.ocrAvailable),
+      looking: looking('ocr'),
       detail: tr(`能认${languages.join('、')}`, `Reads ${languages.join(', ')}`),
       warn: caps.ocrAvailable && !readsChinese ? tr('没有中文识别包，图里的中文认不出来。在 Windows 设置的“语言”里添加中文就有了。', 'No Chinese recognition. Add Chinese under Language in the Windows settings.') : undefined,
     },
@@ -424,6 +428,7 @@ function Tools({ conv }: { conv: Converter }) {
       name: 'LibreOffice',
       use: tr('打开 PPTX、DOC、ODT', 'Opens PPTX, DOC and ODT'),
       ok: Boolean(caps.libreOfficeAvailable),
+      looking: looking('libreoffice'),
       detail: caps.libreOfficeVersion ?? tr('可以用', 'Ready'),
       optional: true,
     },
@@ -440,7 +445,8 @@ function Tools({ conv }: { conv: Converter }) {
                 <p className="text-soft">{t.use}</p>
                 {t.ok && t.detail && <p className="copyable text-[13px] text-soft">{t.detail}</p>}
                 {t.warn && <p className="mt-1 text-[13px] text-warn">{t.warn}</p>}
-                {!t.ok && !t.install && (
+                {t.looking && <p className="text-[13px] text-soft">{tr('正在看这台电脑上有没有', 'Looking for it on this computer')}</p>}
+                {!t.ok && !t.looking && !t.install && (
                   <p className="mt-1 text-[13px] text-warn">
                     {t.optional
                       ? tr('没有装。需要这些格式的话，装上 LibreOffice 再打开 Mutabo 就行。', 'Not installed. If you need these formats, install LibreOffice and open Mutabo again.')
@@ -451,7 +457,8 @@ function Tools({ conv }: { conv: Converter }) {
               {t.ok ? (
                 <CheckCircle size={22} weight="fill" className="shrink-0 text-good" aria-label={tr('可以用', 'Ready')} />
               ) : (
-                t.install && (
+                t.install &&
+                !t.looking && (
                   <div className="max-w-64 shrink-0 text-right">
                     <InstallTool tool={t.install} onDone={conv.refreshCapabilities} />
                   </div>

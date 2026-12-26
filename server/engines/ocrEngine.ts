@@ -7,6 +7,7 @@ import sharp from 'sharp';
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
 import type { ConversionOptions, FileMetadata, OcrLanguage } from '../../shared/types.js';
 import { normalizeInputForSharp } from './imageEngine.js';
+import { Detection } from './detection.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { chooseOcrLanguage, joinEastAsianText } from './ocrLanguage.js';
 import { prepareOcrTiles } from './ocrTiles.js';
@@ -48,7 +49,8 @@ export interface OcrConvertResult {
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-let cachedOcrCaps: OcrCapabilities | null = null;
+export const ocrDetection = new Detection<OcrCapabilities>(findOcr, { available: false, engine: 'none', languages: [], maxDimension: TESSERACT_MAX_DIMENSION }, () => true);
+export const detectOcrCapabilities = (forceRefresh = false) => ocrDetection.get(forceRefresh);
 let probedAt = 0;
 /** How soon a missing language is worth looking for again. Looking starts a process, and documents have many pages. */
 const REPROBE_AFTER_MS = 30_000;
@@ -191,23 +193,21 @@ async function probeTesseractOcr(): Promise<{ available: boolean; languages: str
   }
 }
 
-export async function detectOcrCapabilities(forceRefresh = false): Promise<OcrCapabilities> {
-  if (cachedOcrCaps && !forceRefresh) return cachedOcrCaps;
+async function findOcr(): Promise<OcrCapabilities> {
   probedAt = Date.now();
 
   // Prefer zero-footprint native Windows 10/11 WinRT OCR on Windows
   const win = process.platform === 'win32' ? await probeWindowsNativeOcr() : null;
-  if (win) return (cachedOcrCaps = win);
+  if (win) return win;
 
   // Fallback to locally installed Tesseract CLI (Linux/macOS/Windows Server)
   const tess = await probeTesseractOcr();
-  cachedOcrCaps = {
+  return {
     available: tess.available,
     engine: tess.available ? 'tesseract' : 'none',
     languages: tess.languages,
     maxDimension: TESSERACT_MAX_DIMENSION,
   };
-  return cachedOcrCaps;
 }
 
 /** Looks again before reporting a missing language, so that a pack installed a moment ago counts without a restart. */

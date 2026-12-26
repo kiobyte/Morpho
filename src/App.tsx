@@ -221,7 +221,7 @@ export function App() {
         <section role="alert" className="grid h-full place-items-center pb-16">
           <div className="rise text-center">
             <h1 className="title">{tr('转换引擎没有响应', 'The converter is not answering')}</h1>
-            <button type="button" className="btn btn-main mt-6 h-11 rounded-full px-6" onClick={() => void conv.refreshCapabilities()}>
+            <button type="button" className="btn btn-main mt-6 h-11 rounded-full px-6" onClick={() => void conv.loadCapabilities()}>
               {tr('再试一次', 'Try again')}
             </button>
           </div>

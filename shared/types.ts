@@ -225,6 +225,9 @@ export interface HardwareEncoderInfo {
 /** Programs Mutabo can fetch by itself when a conversion needs them. */
 export type InstallableTool = 'ffmpeg' | '7zip';
 
+/** What Mutabo looks for on this computer. */
+export type SoughtTool = InstallableTool | 'gpu' | 'ocr' | 'libreoffice';
+
 export interface EngineCapabilities {
   ffmpegAvailable: boolean;
   ffmpegVersion?: string;
@@ -247,6 +250,8 @@ export interface EngineCapabilities {
   formats: FormatDefinition[];
   conversionMap: Record<string, string[]>;
   samples: SamplePreset[];
+  /** Still being looked for, so what is said above about these is not known yet. Only in answers that did not wait for them. */
+  looking?: SoughtTool[];
   /** Problems found at startup that the user should know about, such as a damaged settings file. */
   notices?: string[];
 }

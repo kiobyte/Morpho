@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { Detection } from './detection.js';
 import { downloadPinned, type PinnedDownload } from './pinnedDownload.js';
 
 export type SevenZipSourceKind = 'managed' | 'bundled' | 'system' | 'missing';
@@ -55,17 +56,20 @@ let managedBinDir =
   path.join(os.homedir(), '.mutabo', 'bin');
 
 let bundledBinDir: string | null = null;
-let cachedDetection: SevenZipDetection | null = null;
+// A negative result does not last: the user may install 7-Zip while Mutabo is running
+export const sevenZipDetection = new Detection<SevenZipDetection>(findSevenZip, { available: false, source: 'missing', command: '7z' }, (found) => found.available);
 
 export function configureSevenZipDirectories(opts: { managedDir?: string; bundledDir?: string }): void {
   if (opts.managedDir) managedBinDir = opts.managedDir;
   if (opts.bundledDir) bundledBinDir = opts.bundledDir;
-  cachedDetection = null;
+  sevenZipDetection.reset();
 }
 
 export function resetSevenZipCache(): void {
-  cachedDetection = null;
+  sevenZipDetection.reset();
 }
+
+export const detectSevenZip = (forceRefresh = false) => sevenZipDetection.get(forceRefresh);
 
 interface SevenZipCandidate {
   command: string;
@@ -140,32 +144,27 @@ async function probeSevenZipCommand(cmd: string): Promise<{ ok: boolean; version
   });
 }
 
-export async function detectSevenZip(forceRefresh = false): Promise<SevenZipDetection> {
-  // A negative result is never cached: the user may install 7-Zip while Mutabo is running
-  if (cachedDetection?.available && !forceRefresh) return cachedDetection;
-
+async function findSevenZip(): Promise<SevenZipDetection> {
   const tried = new Set<string>();
   for (const entry of getCandidates()) {
     if (tried.has(entry.command)) continue;
     tried.add(entry.command);
     const res = await probeSevenZipCommand(entry.command);
     if (res.ok) {
-      cachedDetection = {
+      return {
         available: true,
         version: res.version,
         source: entry.source,
         command: entry.command,
       };
-      return cachedDetection;
     }
   }
 
-  cachedDetection = {
+  return {
     available: false,
     source: 'missing',
     command: '7z',
   };
-  return cachedDetection;
 }
 
 export async function resolveSevenZipCommand(): Promise<string> {
