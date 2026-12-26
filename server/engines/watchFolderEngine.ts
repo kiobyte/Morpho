@@ -34,6 +34,16 @@ const MAX_RULES = 30;
 const MAX_ACTIVITY = 120;
 const MAX_REMEMBERED_OUTPUTS = 5000;
 const POLL_INTERVAL_MS = 2500;
+/** Files found unchanged before are checked again in turns: about this many per round of polls, whatever the number of rules. */
+const RECHECKS_PER_POLL = 1000;
+/** Ends the turn early where every call is slow, as on a network share. */
+const RECHECK_TIME_MS = 1000;
+/** The whole app shares four threads for files: folders that do not answer must leave one of them free. */
+const MAX_FOLDER_CALLS = 3;
+/** Fewer than MAX_FOLDER_CALLS, so that one dead folder, or one dead share with many rules, cannot hold up the others. */
+const CALLS_PER_FOLDER = 2;
+/** How long an edited rule waits for the poll that was under way with its old settings. */
+const OUTDATED_POLL_WAIT_MS = 5000;
 /** Conversions are CPU bound: more of them than cores only makes every single one slower. */
 const MAX_PARALLEL_CONVERSIONS = Math.max(1, Math.min(8, os.availableParallelism()));
 
@@ -169,10 +179,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+const foldCase = (p: string): string => (process.platform === 'win32' || process.platform === 'darwin' ? p.toLowerCase() : p);
+
 function pathKey(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+  return foldCase(path.resolve(p));
 }
+
+/** For joining names to a folder: path.join is slow for thousands of them. */
+const withSeparator = (dir: string): string => (dir.endsWith(path.sep) ? dir : dir + path.sep);
 
 function isStrictlyInside(child: string, parent: string): boolean {
   const rel = path.relative(pathKey(parent), pathKey(child));
@@ -212,9 +226,12 @@ export class WatchFolderManager {
   private memories = new Map<string, RuleMemory>(); // ruleId -> files dealt with so far
   private sequenceCounters = new Map<string, number>(); // ruleId -> last handed out {seq}
   private producedFiles = new Map<string, ProducedFile>(); // pathKey -> which rules wrote it
-  private seededRules = new Set<string>(); // rules whose memory has been compared with the folder
+  /** Rules whose memory has been compared with the folder -> files with nothing to do, the one checked longest ago first. */
+  private unchangedFiles = new Map<string, Set<string>>();
   private unavailableRules = new Set<string>(); // enabled rules whose folder is currently missing
-  private pollingRules = new Set<string>();
+  private polls = new Map<string, Promise<void>>(); // ruleId -> the poll under way
+  private readonly folderCalls = new Semaphore(MAX_FOLDER_CALLS);
+  private driveCalls = new Map<string, Semaphore>(); // drive or share -> rules asking whether their folder is there
   private readonly conversionSlots = new Semaphore(MAX_PARALLEL_CONVERSIONS);
   private activityLog: WatchActivityEvent[] = [];
   private producedSaveTimer: NodeJS.Timeout | null = null;
@@ -250,11 +267,8 @@ export class WatchFolderManager {
 
   async init(): Promise<void> {
     await this.ensureLoaded();
-    for (const rule of this.rules) {
-      if (rule.enabled) {
-        await this.startRuleWatcher(rule);
-      }
-    }
+    // Not awaited: the window opens after this, and a folder can be huge, or on a share that does not answer
+    for (const rule of this.rules) void this.startRuleWatcher(rule);
   }
 
   private async ensureLoaded(): Promise<WatchRule[]> {
@@ -278,12 +292,11 @@ export class WatchFolderManager {
     for (const entry of (await this.memoryStore.load()) as Array<StoredRuleMemory | null>) {
       if (!entry || typeof entry.watchDir !== 'string' || !Array.isArray(entry.files)) continue;
       const { ruleId, files, ...rest } = entry;
+      const prefix = withSeparator(entry.watchDir);
       this.memories.set(ruleId, {
         ...rest,
         restored: true,
-        files: new Map(
-          files.map(([rel, fingerprint, output, own]) => [path.resolve(entry.watchDir, rel), { fingerprint, output: output ?? undefined, own }])
-        ),
+        files: new Map(files.map(([rel, fingerprint, output, own]) => [prefix + rel, { fingerprint, output: output ?? undefined, own }])),
       });
     }
     // Up to 2.2.0 the folder for the results had another name. The rule keeps it: under a new one, the results in the old
@@ -438,7 +451,9 @@ export class WatchFolderManager {
         ? 'preset-missing'
         : this.unavailableRules.has(rule.id)
           ? 'folder-missing'
-          : 'watching';
+          : this.unchangedFiles.has(rule.id)
+            ? 'watching'
+            : 'starting';
     return { ...rule, options: { ...rule.options }, ...(action ?? {}), state };
   }
 
@@ -521,6 +536,7 @@ export class WatchFolderManager {
   private stopRuleWatcher(ruleId: string): void {
     this.closeNativeWatcher(ruleId);
     this.unavailableRules.delete(ruleId);
+    this.unchangedFiles.delete(ruleId);
     const timer = this.pollTimers.get(ruleId);
     if (timer) {
       clearInterval(timer);
@@ -536,51 +552,84 @@ export class WatchFolderManager {
 
   private async startRuleWatcher(rule: WatchRule): Promise<void> {
     this.stopRuleWatcher(rule.id);
-    this.seededRules.delete(rule.id);
-    if (this.disposed || !rule.enabled) return;
-    await this.pollRule(rule.id);
-    if (this.disposed) return;
+    if (!this.isActive(rule)) return;
 
     // Lightweight poll safety net: network shares, atomic renames, subfolders, and folders that come and go
-    const poll = setInterval(() => void this.pollRule(rule.id), POLL_INTERVAL_MS);
-    poll.unref?.();
-    this.pollTimers.set(rule.id, poll);
+    const timer = setInterval(() => void this.pollRule(rule.id), POLL_INTERVAL_MS);
+    timer.unref?.();
+    this.pollTimers.set(rule.id, timer);
+
+    const outdated = this.polls.get(rule.id);
+    if (outdated) await Promise.race([outdated, sleep(OUTDATED_POLL_WAIT_MS)]);
+    if (!outdated || this.polls.get(rule.id) !== outdated) await this.pollRule(rule.id);
   }
 
-  private async pollRule(ruleId: string): Promise<void> {
+  /** False as soon as the rule is edited, paused or deleted: work begun with its old settings has to stop then. */
+  private isActive(rule: WatchRule): boolean {
+    return !this.disposed && rule.enabled && this.rules.includes(rule);
+  }
+
+  private pollRule(ruleId: string): Promise<void> {
+    const underWay = this.polls.get(ruleId); // a dead network share can take long
+    if (underWay) return underWay;
+    const poll = this.lookThroughFolder(ruleId).finally(() => this.polls.delete(ruleId));
+    this.polls.set(ruleId, poll);
+    return poll;
+  }
+
+  private async lookThroughFolder(ruleId: string): Promise<void> {
     const rule = this.rules.find((r) => r.id === ruleId);
-    if (this.disposed || !rule?.enabled || this.pollingRules.has(ruleId)) return; // a dead network share can take long
-    this.pollingRules.add(ruleId);
+    if (!rule || !this.isActive(rule)) return;
     try {
       const folderEvent = { ruleId, ruleName: rule.name, sourcePath: rule.watchDir, fileName: path.basename(rule.watchDir) || rule.watchDir };
-      if (!(await isDirectory(rule.watchDir))) {
+      const available = await this.isAvailable(rule);
+      if (!this.isActive(rule)) return;
+      if (!available) {
         this.closeNativeWatcher(ruleId);
+        this.unchangedFiles.get(ruleId)?.clear(); // another disk may come back under the same letter
         if (!this.unavailableRules.has(ruleId)) {
           this.unavailableRules.add(ruleId);
           this.emitActivity({ ...folderEvent, status: 'error', error: '监控目录不可用（被移走或磁盘未连接），恢复后会自动继续' });
         }
         return;
       }
+      const { files, complete } = await this.collectFiles(rule, () => this.isActive(rule));
+      if (!this.isActive(rule)) return;
+
       // Only NEW arrivals are converted: whatever is there the first time the folder is seen counts as existing.
       // Files that came while Mutabo was closed are new as well
-      if (!this.seededRules.has(ruleId)) {
-        const missed = await this.compareWithMemory(rule);
-        this.seededRules.add(ruleId);
-        if (missed > 0) {
-          this.emitActivity({ ...folderEvent, status: 'detected', error: `Mutabo 关闭期间有 ${missed} 个新文件，开始处理` });
-        }
-      }
-      if (this.disposed || !this.rules.includes(rule) || !rule.enabled) return;
+      const firstLook = !this.unchangedFiles.has(ruleId);
+      const remembered = firstLook ? this.rememberedFrom(rule) : undefined;
+      if (remembered) this.resumeMemory(rule, remembered, files, complete);
+      else if (firstLook) await this.rememberExisting(rule, files);
+      if (!this.isActive(rule)) return;
       if (this.unavailableRules.delete(ruleId)) {
         this.emitActivity({ ...folderEvent, status: 'detected', error: '监控目录已恢复，继续监控' });
       }
       this.openNativeWatcher(rule);
-      await this.pollDirectoryForNewFiles(rule);
+      if (firstLook && !remembered) return; // every file has just been looked at
+
+      if (!remembered?.restored) {
+        await this.findNewFiles(rule, files, (absPath) => this.scheduleCandidate(ruleId, absPath));
+        return;
+      }
+      const missed: string[] = [];
+      await this.findNewFiles(rule, files, (absPath) => missed.push(absPath));
+      if (missed.length === 0 || !this.isActive(rule)) return;
+      this.emitActivity({ ...folderEvent, status: 'detected', error: `Mutabo 关闭期间有 ${missed.length} 个新文件，开始处理` });
+      for (const absPath of missed) this.scheduleCandidate(ruleId, absPath);
     } catch {
       // Next poll tries again
-    } finally {
-      this.pollingRules.delete(ruleId);
     }
+  }
+
+  /** The first call of every poll, and the one that takes long while a share is out of reach. */
+  private isAvailable(rule: WatchRule): Promise<boolean> {
+    const dir = rule.watchDir;
+    const drive = process.platform === 'win32' ? pathKey(path.parse(dir).root) : dir;
+    let calls = this.driveCalls.get(drive);
+    if (!calls) this.driveCalls.set(drive, (calls = new Semaphore(CALLS_PER_FOLDER)));
+    return calls.run(() => this.folderCalls.run(async () => this.isActive(rule) && isDirectory(dir)));
   }
 
   private openNativeWatcher(rule: WatchRule): void {
@@ -597,80 +646,130 @@ export class WatchFolderManager {
     }
   }
 
+  /** Makes the calls for one folder, a few at a time. After every 50 it is the turn of the folders that are waiting. */
+  private async forEachInFolder<T>(items: T[], call: (item: T) => Promise<void>): Promise<void> {
+    let next = 0;
+    const some = async () => {
+      for (const end = next + 50; next < end && next < items.length; ) await call(items[next++]);
+    };
+    const worker = async () => {
+      while (next < items.length) await this.folderCalls.run(some);
+    };
+    await Promise.all(Array.from({ length: CALLS_PER_FOLDER }, worker));
+  }
+
   /** All files the rule can see; `complete` is false when some folder could not be read. */
-  private async collectFiles(rule: WatchRule): Promise<{ files: string[]; complete: boolean }> {
+  private async collectFiles(rule: WatchRule, wanted = () => !this.disposed): Promise<{ files: string[]; complete: boolean }> {
     const files: string[] = [];
     let complete = true;
-    const pending = [path.resolve(rule.watchDir)]; // symbolic links are not followed, so this always ends
-    for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
-      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => {
-        complete = false;
-        return [];
+    const outRoot = this.getEffectiveOutputDir(rule);
+    const outParent = pathKey(path.dirname(outRoot));
+    const outName = foldCase(path.basename(outRoot));
+
+    let level = [path.resolve(rule.watchDir)]; // symbolic links are not followed, so this always ends
+    while (level.length > 0) {
+      const below: string[] = [];
+      await this.forEachInFolder(level, async (dir) => {
+        if (!wanted()) return;
+        const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => {
+          complete = false;
+          return [];
+        });
+        const prefix = withSeparator(dir);
+        const holdsOutput = pathKey(dir) === outParent;
+        for (const ent of entries) {
+          if (isPartialFileName(ent.name)) continue;
+          if (holdsOutput && foldCase(ent.name) === outName) continue;
+          if (ent.isFile()) files.push(prefix + ent.name);
+          else if (ent.isDirectory() && rule.includeSubdirs) below.push(prefix + ent.name);
+        }
       });
-      for (const ent of entries) {
-        if (isPartialFileName(ent.name)) continue;
-        const full = path.join(dir, ent.name);
-        if (this.isInsideOutputDir(full, rule)) continue;
-        if (ent.isFile()) files.push(full);
-        else if (ent.isDirectory() && rule.includeSubdirs) pending.push(full);
-      }
+      level = below;
     }
     return { files, complete };
   }
 
-  /** Brings the memory in line with the folder. Returns how many files were added while Mutabo was closed. */
-  private async compareWithMemory(rule: WatchRule): Promise<number> {
-    const { files, complete } = await this.collectFiles(rule);
-    const previous = this.memories.get(rule.id);
-    const fresh = this.newMemory(rule);
+  /** What the rule remembers, if it has been watching this very folder without a pause. */
+  private rememberedFrom(rule: WatchRule): RuleMemory | undefined {
+    const memory = this.memories.get(rule.id);
     const resumes =
-      previous?.current === true &&
-      pathKey(previous.watchDir) === pathKey(fresh.watchDir) &&
-      pathKey(previous.outputDir) === pathKey(fresh.outputDir) &&
-      previous.includeSubdirs === fresh.includeSubdirs;
-
-    let added = 0;
-    for (const absPath of files) {
-      const known = previous?.files.get(absPath);
-      if (resumes && !previous.restored) {
-        if (known) fresh.files.set(absPath, known);
-        continue;
-      }
-      const st = await fs.stat(absPath).catch(() => null);
-      if (!st) continue;
-      const fingerprint = fingerprintOf(st);
-      if (!resumes) {
-        fresh.files.set(absPath, { fingerprint, output: known?.output, own: this.isOwnResult(rule.id, absPath, st) });
-      } else {
-        if (known) fresh.files.set(absPath, known);
-        const isNew = known?.fingerprint !== fingerprint && st.size > 0 && !this.isOwnResult(rule.id, absPath, st);
-        if (isNew) added++;
-      }
-    }
-    if (resumes && !complete) {
-      // Part of the folder is unreadable right now; its files must not look new once it is back
-      for (const [absPath, file] of previous.files) if (!fresh.files.has(absPath)) fresh.files.set(absPath, file);
-    }
-    this.memories.set(rule.id, fresh);
-    this.saveMemoriesSoon();
-    return added;
+      memory?.current === true &&
+      pathKey(memory.watchDir) === pathKey(rule.watchDir) &&
+      pathKey(memory.outputDir) === pathKey(this.getEffectiveOutputDir(rule)) &&
+      memory.includeSubdirs === rule.includeSubdirs;
+    return resumes ? memory : undefined;
   }
 
-  private async pollDirectoryForNewFiles(rule: WatchRule): Promise<void> {
-    const { files } = await this.collectFiles(rule);
+  /** Goes on with what is remembered. The files themselves are compared by the polls. */
+  private resumeMemory(rule: WatchRule, previous: RuleMemory, files: string[], complete: boolean): void {
+    const memory = this.newMemory(rule);
     for (const absPath of files) {
-      try {
-        const st = await fs.stat(absPath);
-        if (!st.isFile() || st.size === 0) continue;
-        if (this.handledFile(rule.id, absPath)?.fingerprint === fingerprintOf(st)) continue;
-        if (this.inFlightFiles.has(`${rule.id}::${absPath}`)) continue;
-        if (this.isOwnResult(rule.id, absPath, st)) {
-          this.markHandled(rule, absPath, fingerprintOf(st), true);
-          continue;
-        }
-        this.scheduleCandidate(rule.id, absPath);
-      } catch {}
+      const known = previous.files.get(absPath);
+      if (known) memory.files.set(absPath, known);
     }
+    if (!complete) {
+      // Part of the folder is unreadable right now; its files must not look new once it is back
+      for (const [absPath, file] of previous.files) if (!memory.files.has(absPath)) memory.files.set(absPath, file);
+    }
+    this.useMemory(rule, memory);
+  }
+
+  private async rememberExisting(rule: WatchRule, files: string[]): Promise<void> {
+    const memory = this.newMemory(rule);
+    await this.forEachInFolder(files, async (absPath) => {
+      if (!this.isActive(rule)) return;
+      const st = await fs.stat(absPath).catch(() => null);
+      if (st) memory.files.set(absPath, { fingerprint: fingerprintOf(st), own: this.isOwnResult(rule.id, absPath, st) });
+    });
+    if (!this.isActive(rule)) return;
+    for (const [absPath, file] of memory.files) file.output = this.handledFile(rule.id, absPath)?.output;
+    this.useMemory(rule, memory);
+  }
+
+  private useMemory(rule: WatchRule, memory: RuleMemory): void {
+    this.memories.set(rule.id, memory);
+    const unchanged = new Set<string>();
+    for (const [absPath, file] of memory.files) if (file.fingerprint) unchanged.add(absPath);
+    this.unchangedFiles.set(rule.id, unchanged);
+    this.saveMemoriesSoon();
+  }
+
+  /** Looks at every file that was not there or not dealt with in the last poll, and at some of the others in turn. */
+  private async findNewFiles(rule: WatchRule, files: string[], onFound: (absPath: string) => void): Promise<void> {
+    const unchanged = this.unchangedFiles.get(rule.id)!;
+    const others = files.filter((absPath) => !unchanged.has(absPath));
+    if (unchanged.size > files.length - others.length) {
+      // Whatever is gone counts as a new arrival when it comes back
+      const present = new Set(files);
+      for (const absPath of unchanged) if (!present.has(absPath)) unchanged.delete(absPath);
+    }
+    // The larger the folder, the larger its part, but never below an equal one: small folders must not wait for huge ones
+    const sizes = Array.from(this.unchangedFiles.values(), (checked) => checked.size);
+    const part = Math.max(1 / sizes.length, unchanged.size / sizes.reduce((sum, size) => sum + size, 0));
+    const turn: string[] = [];
+    for (const absPath of unchanged) {
+      if (turn.length >= part * RECHECKS_PER_POLL) break;
+      turn.push(absPath);
+    }
+
+    const look = async (absPath: string) => {
+      const inFlight = () => this.inFlightFiles.has(`${rule.id}::${absPath}`);
+      if (!this.isActive(rule) || inFlight()) return;
+      const st = await fs.stat(absPath).catch(() => null);
+      if (!this.isActive(rule)) return;
+      unchanged.delete(absPath);
+      if (!st?.isFile() || st.size === 0 || inFlight()) return;
+      const known = this.handledFile(rule.id, absPath)?.fingerprint === fingerprintOf(st);
+      const own = !known && this.isOwnResult(rule.id, absPath, st);
+      if (own) this.markHandled(rule, absPath, fingerprintOf(st), true);
+      if (known || own) unchanged.add(absPath);
+      else onFound(absPath);
+    };
+    await this.forEachInFolder(others, look);
+    const end = performance.now() + RECHECK_TIME_MS;
+    await this.forEachInFolder(turn, async (absPath) => {
+      if (performance.now() < end) await look(absPath);
+    });
   }
 
   private scheduleCandidate(ruleId: string, absPath: string): void {
@@ -803,6 +902,7 @@ export class WatchFolderManager {
       });
     } finally {
       this.inFlightFiles.delete(key);
+      this.unchangedFiles.get(ruleId)?.delete(absPath); // the next poll makes sure nothing changed meanwhile
       this.saveMemoriesSoon();
     }
   }

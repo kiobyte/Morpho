@@ -349,7 +349,7 @@ export interface QuickOverlayPayload {
 
 export type WatchFilterMode = 'all' | 'category' | 'extensions';
 
-export type WatchRuleState = 'watching' | 'paused' | 'folder-missing' | 'preset-missing';
+export type WatchRuleState = 'starting' | 'watching' | 'paused' | 'folder-missing' | 'preset-missing';
 
 export interface WatchRule {
   id: string;

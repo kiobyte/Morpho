@@ -16,6 +16,25 @@ async function until(check, timeoutMs = 30_000) {
 }
 const list = (dir) => fs.readdir(dir).catch(() => []);
 const count = async (dir) => (await list(dir)).length;
+const exists = (file) => fs.access(file).then(() => true, () => false);
+
+/** Watches the watcher: `calls` holds every file or folder below `dir` it asks about, and `answer` lets it have to wait. */
+const observed = new Map();
+for (const name of ['stat', 'readdir']) {
+  const real = fs[name];
+  fs[name] = async (target, ...rest) => {
+    for (const [dir, seen] of observed) {
+      if (!String(target).startsWith(dir)) continue;
+      seen.calls.push(String(target));
+      await seen.answer;
+    }
+    return real(target, ...rest);
+  };
+}
+const observe = (dir, answer) => {
+  observed.set(dir, { calls: [], answer });
+  return observed.get(dir);
+};
 
 describe('Watch rules', { concurrency: true }, () => {
   let converter;
@@ -192,5 +211,153 @@ describe('Watch rules', { concurrency: true }, () => {
     assert.equal((await watcher.update(rule.id, { targetFormat: 'jpg' })).targetFormat, 'jpg');
     await fs.writeFile(path.join(dir, 'third.png'), noise);
     assert.ok(await until(async () => (await list(out)).some((n) => n.startsWith('third') && n.endsWith('.jpg'))));
+  });
+
+  it('starts at once and serves the other rules while a folder does not answer', async () => {
+    const { watcher, presets, store } = await openManager('asleep');
+    const [asleep, awake] = [await folder('asleep'), await folder('awake')];
+    for (const watchDir of [awake, asleep]) await watcher.create({ name: 'r', watchDir, targetFormat: 'webp' });
+    watcher.dispose();
+    await fs.writeFile(path.join(asleep, 'while-closed.png'), png);
+
+    let wake;
+    const { calls } = observe(asleep, new Promise((r) => (wake = r)));
+    const reopened = new WatchFolderManager(store, converter.manager, presets);
+    open.push(reopened);
+    const started = reopened.init().then(() => true);
+    assert.ok(await Promise.race([started, sleep(5000)]), 'the window would not open');
+    const state = async (dir) => (await reopened.list()).rules.find((r) => r.watchDir === dir).state;
+    assert.equal(await state(asleep), 'starting');
+    assert.ok(await until(async () => (await state(awake)) === 'watching'));
+    await fs.writeFile(path.join(awake, 'a.png'), png);
+    assert.ok(await until(() => exists(path.join(awake, 'Mutabo Output', 'a.webp'))));
+    assert.equal(calls.length, 1, 'polls must not pile up');
+
+    wake();
+    assert.ok(await until(() => exists(path.join(asleep, 'Mutabo Output', 'while-closed.webp'))));
+    assert.equal(await state(asleep), 'watching');
+  });
+
+  it('leaves a thread to the rest of the app when many folders do not answer, and still closes', async () => {
+    const { watcher, presets, store } = await openManager('many-asleep');
+    const root = await folder('many-asleep');
+    for (let i = 0; i < 6; i++) await watcher.create({ name: 'r', watchDir: await folder('many-asleep', `${i}`), targetFormat: 'webp' });
+    watcher.dispose();
+    let wake;
+    const { calls } = observe(root, new Promise((r) => (wake = r)));
+    const reopened = new WatchFolderManager(store, converter.manager, presets);
+    open.push(reopened);
+    assert.ok(await Promise.race([reopened.init().then(() => true), sleep(5000)]));
+    await sleep(3000);
+    assert.ok(calls.length <= 3, `${calls.length} calls are waiting, and Node has four threads`);
+    reopened.dispose();
+    const before = calls.length;
+    wake();
+    await sleep(300);
+    assert.equal(calls.length, before, 'nothing goes on after closing, also not for the folders that were waiting for their turn');
+  });
+
+  it('follows a change of the rule while its folder is still being looked at', async () => {
+    const { watcher, presets, store } = await openManager('edit');
+    const [first, second] = [await folder('edit-first'), await folder('edit-second')];
+    const rule = await watcher.create({ name: 'edit', watchDir: first, targetFormat: 'webp' });
+    watcher.dispose();
+    await fs.writeFile(path.join(first, 'late.png'), png);
+    await fs.writeFile(path.join(second, 'old.png'), png);
+
+    let wake;
+    observe(first, new Promise((r) => (wake = r)));
+    const reopened = new WatchFolderManager(store, converter.manager, presets);
+    open.push(reopened);
+    assert.ok(await Promise.race([reopened.init().then(() => true), sleep(5000)]));
+    const edited = reopened.update(rule.id, { watchDir: second });
+    await sleep(200);
+    wake();
+    assert.equal((await edited).state, 'watching');
+    await fs.writeFile(path.join(second, 'new.png'), png);
+    assert.ok(await until(() => exists(path.join(second, 'Mutabo Output', 'new.webp'))));
+    await sleep(3000);
+    assert.deepEqual(await list(path.join(second, 'Mutabo Output')), ['new.webp'], 'what was there before stays untouched');
+    assert.equal(await exists(path.join(first, 'Mutabo Output')), false);
+  });
+
+  it('goes through a large folder in turns and misses nothing', async () => {
+    const { watcher, presets, store } = await openManager('large');
+    const dir = await folder('large');
+    const deep = await folder('large', 'deep'); // changes in here are only found by polling
+    const file = (i) => path.join(deep, `${i}.csv`);
+    const FILES = 2500;
+    for (let i = 0; i < FILES; i += 250) await Promise.all(Array.from({ length: 250 }, (_, k) => fs.writeFile(file(i + k), 'a\n1\n')));
+    const seen = observe(dir);
+    const during = async (work) => {
+      seen.calls = [];
+      await work();
+      return seen.calls;
+    };
+    const lookedAt = (calls) => calls.filter((target) => target.endsWith('.csv')).length;
+    const stopTimer = (manager) => clearInterval(manager.pollTimers.get(rule.id)); // polls only happen when the test asks for one
+
+    let rule;
+    const atFirst = await during(async () => {
+      rule = await watcher.create({ name: 'l', watchDir: dir, includeSubdirs: true, targetFormat: 'json' });
+      stopTimer(watcher);
+    });
+    assert.equal(lookedAt(atFirst), FILES, 'every file is looked at once');
+    const covered = new Set();
+    let total = 0;
+    for (let i = 0; i < 20 && covered.size < FILES; i++) {
+      const calls = await during(() => watcher.pollRule(rule.id));
+      assert.ok(lookedAt(calls) <= 1000, `${lookedAt(calls)} files in one poll`);
+      total += lookedAt(calls);
+      for (const target of calls) if (target.endsWith('.csv')) covered.add(target);
+    }
+    assert.equal(covered.size, FILES, 'every file gets its turn');
+    assert.ok(total < FILES + 1000, 'no file has a second turn before all had one');
+
+    // What is new, or has been away, does not have to wait for its turn
+    await fs.rm(file(7));
+    await watcher.pollRule(rule.id);
+    await fs.writeFile(file(7), 'a\n1\n2\n');
+    await fs.writeFile(file('new'), 'a\n1\n');
+    const next = await during(() => watcher.pollRule(rule.id));
+    assert.ok(next.includes(file(7)) && next.includes(file('new')));
+    await fs.writeFile(file(1234), 'a\n1\n2\n');
+    const out = path.join(dir, 'Mutabo Output', 'deep');
+    assert.ok(await until(async () => (await watcher.pollRule(rule.id), (await count(out)) === 3)));
+
+    watcher.dispose();
+    await fs.writeFile(file('while-closed'), 'a\n1\n');
+    await fs.writeFile(file(2345), 'a\n1\n2\n');
+    const reopened = new WatchFolderManager(store, converter.manager, presets);
+    open.push(reopened);
+    await reopened.init();
+    assert.ok(await until(async () => (await count(out)) === 5));
+    assert.deepEqual((await list(out)).sort(), ['1234.json', '2345.json', '7.json', 'new.json', 'while-closed.json']);
+
+    // Another disk with the same names may come back
+    stopTimer(reopened);
+    await reopened.pollRule(rule.id);
+    seen.answer = Promise.reject(new Error('unplugged'));
+    seen.answer.catch(() => {});
+    await reopened.pollRule(rule.id);
+    assert.equal((await reopened.list()).rules[0].state, 'folder-missing');
+    seen.answer = undefined;
+    assert.ok(lookedAt(await during(() => reopened.pollRule(rule.id))) >= FILES);
+  });
+
+  it('shares the turns between rules, and leaves small folders their full check', async () => {
+    const { watcher } = await openManager('shared');
+    const seen = [];
+    for (const [name, files] of [['shared-a', 700], ['shared-b', 700], ['shared-small', 20]]) {
+      const dir = await folder(name);
+      await Promise.all(Array.from({ length: files }, (_, i) => fs.writeFile(path.join(dir, `${i}.csv`), 'a\n1\n')));
+      const { id } = await watcher.create({ name, watchDir: dir, targetFormat: 'json' });
+      clearInterval(watcher.pollTimers.get(id));
+      seen.push({ id, ...observe(dir) });
+    }
+    for (const { id } of seen) await watcher.pollRule(id);
+    const [a, b, small] = seen.map(({ calls }) => calls.filter((target) => target.endsWith('.csv')).length);
+    assert.ok(a <= 500 && b <= 500, `${a} and ${b} files in one round`);
+    assert.equal(small, 20);
   });
 });
