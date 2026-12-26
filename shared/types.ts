@@ -447,6 +447,14 @@ export interface PipelineStepEvent {
   error?: string;
 }
 
+/** What a window gets over its one event stream. */
+export type LiveEvent =
+  /** How far a job has come: `data` is a PipelineStepEvent, or the progress of a conversion. */
+  | { type: 'progress'; id: string; data: unknown }
+  /** The job is over, and its answer is ready to be fetched. */
+  | { type: 'answer'; id: string }
+  | { type: 'watch'; activity: WatchActivityEvent };
+
 export interface PipelineRunResult {
   runId: string;
   pipelineName: string;

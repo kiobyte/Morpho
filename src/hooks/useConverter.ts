@@ -12,6 +12,7 @@ import type {
 } from '../../shared/types';
 import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import { plural, said, tr } from '../i18n/lang';
+import { runJob } from '../utils/live';
 import { readFiles, type Picked, type SkippedFile } from '../utils/readFiles';
 import { soundEngine } from '../utils/soundEngine';
 
@@ -568,27 +569,19 @@ export function useConverter() {
         )
       );
 
-      const sse = new EventSource(`/api/progress/${encodeURIComponent(jobId)}`);
-      sse.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          setItems((prev) =>
-            prev.map((it) =>
-              it.id === item.id
-                ? {
-                    ...it,
-                    progress: typeof data.progress === 'number' ? data.progress : it.progress,
-                    stageMessage: data.stageMessage || it.stageMessage,
-                  }
-                : it
-            )
-          );
-          if (data.status === 'done' || data.status === 'error') sse.close();
-        } catch {
-          // ignore
-        }
+      const onProgress = (data: { progress?: number; stageMessage?: string }) => {
+        setItems((prev) =>
+          prev.map((it) =>
+            it.id === item.id
+              ? {
+                  ...it,
+                  progress: typeof data.progress === 'number' ? data.progress : it.progress,
+                  stageMessage: data.stageMessage || it.stageMessage,
+                }
+              : it
+          )
+        );
       };
-      sse.onerror = () => sse.close();
 
       try {
         const isPdfToolbox = item.sourceFormat === 'pdf' && item.targetFormat === 'pdf';
@@ -635,14 +628,8 @@ export function useConverter() {
               customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
             };
 
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify(payload),
-        });
+        const res = await runJob(endpoint, jobId, payload, onProgress, controller.signal);
         const data = await res.json();
-        sse.close();
         abortControllersRef.current.delete(item.id);
         activeJobIdsRef.current.delete(item.id);
         if (res.status === 499 || data.cancelled) {
@@ -697,7 +684,6 @@ export function useConverter() {
         );
         return 'done';
       } catch (err) {
-        sse.close();
         abortControllersRef.current.delete(item.id);
         activeJobIdsRef.current.delete(item.id);
         const wasCancelled =
