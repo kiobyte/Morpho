@@ -1,51 +1,83 @@
+<div align="center">
+
+<img src="public/app-icon.png" width="104" alt="Mutabo 图标">
+
 # Mutabo
 
-在自己的电脑上转换文件：图片、视频、音频、文档、表格、压缩包，74 种格式，1054 条转换路线。文件不上传，没有账号，没有广告。
+**在自己的电脑上转换文件**
 
-![开始页：把文件放进来](docs/images/start.webp)
+图片、视频、音频、文档、表格、压缩包，74 种格式，1054 条转换路线。<br>
+文件不上传，没有账号，没有广告。
 
-Mutabo 是拉丁语，意思是“我会改变”。界面取自大蓝闪蝶：它的翅膀没有蓝色素，颜色来自鳞片的结构；同一份内容，换个结构就是另一种样子。所以窗口就是一片放大的翅膀：放进文件，画面印到鳞片上；开始转换，鳞片像波浪一样翻过去，翻到哪里就转换到哪里。
+[![最新版本](https://img.shields.io/github/v/release/kiobyte/Morpho?label=%E7%89%88%E6%9C%AC&color=2f5bff)](https://github.com/kiobyte/Morpho/releases/latest)
+[![平台](https://img.shields.io/badge/Windows-10%20%7C%2011-2f5bff)](#下载)
+[![测试](https://github.com/kiobyte/Morpho/actions/workflows/ci-windows.yml/badge.svg?branch=main)](https://github.com/kiobyte/Morpho/actions/workflows/ci-windows.yml)
+[![许可证](https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-MIT-2f5bff)](LICENSE)
 
-![转换中：鳞片正在翻面，左边已经是新格式](docs/images/converting.webp)
+**简体中文** | [English](README.en.md)
+
+[下载](#下载) • [功能](#功能) • [支持的格式](#支持的格式) • [常见问题](#常见问题) • [参与开发](#参与开发)
+
+<img src="docs/images/demo.webp" width="100%" alt="把一张照片拖进 Mutabo，用滚轮选 WebP，鳞片翻过去就转好了">
+
+</div>
+
+## 功能
+
+- **拖进来就能转**：滚轮、方向键、拖动或直接打字选格式。转图片时，还没开始就能看到大概会变成多大。
+- **转完马上对比**：原图和结果左右对比，也可以只看差别；声音同步盲听，PDF 逐页看，文本和数据双栏对照。
+- **快转盘**：在资源管理器里选中文件，按 `Alt+Q`，转盘围着它们展开，点一个格式就转好。可以一次选多个，格式不同也行。
+- **流水线**：把几步连起来一次做完，比如“裁成方形，压到 200 KB，打成 ZIP”。
+- **监控文件夹**：设定“这个文件夹里出现图片，就变成 WEBP”，新文件写完自动转换，关掉窗口也继续。
+- **PDF 工具**：合并、拆分、压缩，扫描件离线认字。
+- **显卡加速**：视频可以用 NVENC、QSV、AMF 编码，也可以只换外壳不重压。
+- **命令行**：在脚本里使用同一套引擎，见[命令行说明](docs/CLI.md)。
+
+## 界面预览
+
+| 选格式，旁边写着大概会变成多大 | 转完拖动分界线对比 |
+| :---: | :---: |
+| ![选格式](docs/images/choose.webp) | ![对比结果](docs/images/compare.webp) |
+| **快转盘，围着选中的文件展开** | **流水线，几步连起来一次做完** |
+| ![快转盘](docs/images/wheel.webp) | ![流水线](docs/images/pipeline.webp) |
 
 ## 下载
 
-到[发布页](../../releases/latest)下载，支持 Windows 10 和 11（64 位）：
+到[发布页](https://github.com/kiobyte/Morpho/releases/latest)下载，支持 Windows 10 和 11（64 位）：
 
 | 文件 | 适合 |
 | --- | --- |
-| `Mutabo-Setup-…-win-x64.exe` | 安装版，推荐 |
+| `Mutabo-Setup-…-win-x64.exe` | **推荐**，安装版，带桌面和开始菜单快捷方式 |
 | `Mutabo-Portable-…-win-x64.exe` | 单个文件，不用安装，双击就能用 |
 | `Mutabo-Portable-…-win-x64.zip` | 解压后使用 |
 
-安装包没有数字签名，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”。点“更多信息”，再点“仍要运行”。发布页附有 SHA-256 校验值，可以核对下载的文件。
+> [!NOTE]
+> 安装包没有数字签名，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”。点“更多信息”，再点“仍要运行”。发布页附有 SHA-256 校验值，可以核对下载的文件。
 
-## 能做什么
+## 快速上手
 
-- **转换**：把文件拖进来，用滚轮、方向键、拖动或直接打字选格式，按 `Ctrl+Enter` 开始。转图片时，还没开始就能看到大概会变成多大。画质、尺寸、裁剪、命名都在旁边，可以存成预设。
-- **看结果**：原图和结果左右对比，也可以只看差别；声音同步盲听；PDF 逐页看；文本和数据双栏对照。
-- **流水线**：把几步连起来一次做完，比如“裁成方形，压到 200 KB，打成 ZIP”。
-- **监控文件夹**：用一句话设定“当某个文件夹里出现图片，变成 WEBP”，新文件写完就自动转换，关掉窗口也继续。
-- **快转盘**：在资源管理器里选中文件，按 `Alt+Q`，转盘围着它们展开，点一个格式就转好，结果放在原文件旁边。可以一次选多个，格式不同也行。按 `Esc`、再按一次 `Alt+Q` 或点别处关闭。
-- **命令行**：在脚本里使用同一套引擎，见[命令行说明](docs/CLI.md)。
+1. 把文件拖进窗口，也可以按 `Ctrl+V` 粘贴文件或文字。
+2. 滚动滚轮选格式，需要的话调整画质、尺寸、裁剪和命名。
+3. 按 `Ctrl+Enter` 开始。结果默认放在原文件旁边，原文件不会改动。
 
-![选格式：旁边写着大概会变成多大](docs/images/choose.webp)
-
-| 快转盘 | 对比结果 |
+| 快捷键 | 作用 |
 | --- | --- |
-| ![快转盘围着选中的文件展开](docs/images/wheel.webp) | ![同一张图的 PNG 和 WebP](docs/images/compare.webp) |
-
-![流水线：几步连起来一次做完](docs/images/pipeline.webp)
+| `Alt+Q` | 在资源管理器里打开快转盘，再按一次或按 `Esc` 关闭 |
+| `Ctrl+Enter` | 开始转换 |
+| `Ctrl+K` | 搜索格式、页面和操作 |
+| `Ctrl+V` | 粘贴文件或文字 |
 
 ## 支持的格式
 
-- **图片**：PNG、JPG、WebP、AVIF、GIF、APNG、TIFF、BMP、ICO、SVG、HEIF、TGA、PPM、QOI、JP2。可以限定文件大小、裁剪、缩放、加水印、去掉拍摄信息。
-- **视频**：MP4、WebM、MKV、MOV、AVI、FLV、WMV、OGV、M4V、TS、3GP。可以只换外壳不重压，用显卡编码（NVENC、QSV、AMF），截取片段，转成 GIF。
-- **音频**：MP3、WAV、FLAC、AAC、M4A、OGG、OPUS、AIFF、AC3、WMA、MP2、AMR。可以拉平响度、变速、截取。
-- **文档和字幕**：PDF、DOCX、PPTX、DOC、ODT、RTF、Markdown、HTML、TXT、SRT、WebVTT、ASS。PDF 可以合并、拆分、压缩，扫描件可以离线认字。
-- **数据和表格**：JSON、YAML、TOML、XML、CSV、TSV、XLSX、NDJSON、INI、.env，还可以生成 SQL 和 TypeScript 类型。
-- **压缩包**：ZIP、TAR、TAR.GZ、GZ、7Z、RAR（只能解开）。
-- **代码和编码**：CSS、Base64、Data URI、十六进制、校验值、字符画。
+| 种类 | 格式 | 只能读取 |
+| --- | --- | --- |
+| 图片 | PNG、JPG、WebP、AVIF、GIF、TIFF、BMP、ICO、SVG、TGA、PPM、QOI、JP2 | HEIF |
+| 视频 | MP4、WebM、MKV、MOV、AVI、FLV、APNG、WMV、OGV、M4V、TS、3GP | |
+| 音频 | MP3、WAV、FLAC、AAC、M4A、OGG、OPUS、AIFF、AC3、WMA、MP2、AMR | |
+| 文档和字幕 | PDF、DOCX、Markdown、HTML、TXT、SRT、WebVTT、ASS | PPTX、DOC、ODT、RTF |
+| 数据和表格 | JSON、YAML、TOML、XML、CSV、TSV、XLSX、NDJSON、INI、.env | |
+| 压缩包 | ZIP、TAR、TAR.GZ、GZ、7Z | RAR |
+| 代码和编码 | CSS、Base64、十六进制，还能生成 SQL、TypeScript 类型、Data URI、校验值和字符画 | |
 
 有些格式要用到单独的程序。电脑上没有时，Mutabo 会在用到时提示：
 
@@ -53,37 +85,91 @@ Mutabo 是拉丁语，意思是“我会改变”。界面取自大蓝闪蝶：�
 | --- | --- | --- |
 | FFmpeg | 视频和音频 | 在 Mutabo 里点一下安装 |
 | 7-Zip | 7Z 和 RAR | 在 Mutabo 里点一下安装 |
-| LibreOffice | PPTX、DOC、ODT | 自己安装 |
+| LibreOffice | PPTX、DOC、ODT | [自己安装](https://www.libreoffice.org/) |
 
 ## 隐私和安全
 
-- 所有转换都在本机完成。网页和 Markdown 转 PDF 时断开网络，也不运行里面的脚本。
-- 只有在你点击安装时才会联网下载 FFmpeg 和 7-Zip，版本固定，并校验 SHA-256。
+- 所有转换都在本机完成。只有你点击安装 FFmpeg 或 7-Zip 时才会联网，版本固定，并校验 SHA-256。
+- 网页和 Markdown 转 PDF 时断开网络，也不运行里面的脚本。
 - 本地接口只接受本机、同源并带有本次会话令牌的请求；窗口启用渲染沙箱和内容安全策略。
 - 解压时拦截越界路径和压缩炸弹。
 
-完整说明见[隐私政策](PRIVACY.md)（[English](PRIVACY.md#mutabo-privacy-policy)）。
+完整说明见[隐私政策](PRIVACY.md)。
+
+## 常见问题
+
+<details>
+<summary><b>有 macOS 或 Linux 版吗？</b></summary>
+
+目前只有 Windows 版。快转盘和安装包都是为 Windows 做的。
+
+</details>
+
+<details>
+<summary><b>会改动我的原文件吗？</b></summary>
+
+不会。结果总是新文件，遇到同名会自动编号，不会覆盖已有的文件。
+
+</details>
+
+<details>
+<summary><b>转好的文件在哪里？</b></summary>
+
+默认在原文件旁边。找不到原来的位置时（比如粘贴的文字），放在“文档”里的 `Mutabo Output`。可以在设置里改成别的文件夹。
+
+</details>
+
+<details>
+<summary><b>怎么升级？</b></summary>
+
+下载新的安装包直接安装，会替换旧版本，预设、流水线和监控规则都会保留。软件原来叫 Morpho，从旧名字的版本升级也一样。
+
+</details>
+
+<details>
+<summary><b>为什么视频和音频要另外安装 FFmpeg？</b></summary>
+
+FFmpeg 体积大，也有自己的许可证，所以不放在安装包里。第一次转视频或音频时点一下就能装好，电脑上已经有的话会直接使用。
+
+</details>
 
 ## 从源码运行
 
-需要 Node.js 22 或更新版本，以及 pnpm。
+需要 Node.js 22 或更新版本，以及 [pnpm](https://pnpm.io/zh/)。
 
 ```bash
+git clone https://github.com/kiobyte/Morpho.git mutabo
+cd mutabo
 pnpm install
-```
-
-```bash
 pnpm run dev
 ```
 
-项目结构、测试和打包方法见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+| 命令 | 作用 |
+| --- | --- |
+| `pnpm run dev` | 开发模式，改动即时生效 |
+| `pnpm test` | 类型检查、构建和全部测试 |
+| `pnpm run dist:installer` | 打包 Windows 安装版和便携版 |
 
-## 反馈
+技术栈：Electron、React 19、TypeScript、Vite、Express、WebGL2。
 
-遇到问题或有想法，请到 [Issues](../../issues) 告诉我们。
+## 参与开发
+
+欢迎一起改进：
+
+- 遇到问题或有想法，到 [Issues](https://github.com/kiobyte/Morpho/issues) 告诉我们，附上文件格式和出错提示会更快解决。
+- 想改代码，先看 [CONTRIBUTING.md](CONTRIBUTING.md)，里面有项目结构、测试方法和要守住的几点。
+- 觉得好用，点一个 Star，让更多人看到。
+
+## 名字的由来
+
+Mutabo 是拉丁语，意思是“我会改变”。界面取自大蓝闪蝶：它的翅膀没有蓝色素，颜色来自鳞片的结构；同一份内容，换个结构就是另一种样子。所以窗口就是一片放大的翅膀：放进文件，画面印到鳞片上；开始转换，鳞片像波浪一样翻过去，翻到哪里就转换到哪里。
+
+## 致谢
+
+Mutabo 建立在许多开源项目之上，包括 [Electron](https://www.electronjs.org/)、[React](https://react.dev/)、[sharp](https://sharp.pixelplumbing.com/)、[PDFium](https://pdfium.googlesource.com/pdfium/)、[pdf-lib](https://pdf-lib.js.org/)、[SheetJS](https://sheetjs.com/)、[Motion](https://motion.dev/) 和 [Phosphor Icons](https://phosphoricons.com/)，并调用 [FFmpeg](https://ffmpeg.org/)、[7-Zip](https://www.7-zip.org/) 和 [LibreOffice](https://www.libreoffice.org/)。完整清单见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
 
 ## 许可证
 
-Mutabo 以 [MIT 许可证](LICENSE)开源。安装包里的第三方组件各自遵循自己的许可证，清单和全文见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
+[MIT](LICENSE) © kiobyte
 
-FFmpeg、7-Zip、LibreOffice、Tesseract、Chrome 和 Edge 是独立的程序，不包含在本仓库和安装包里，适用它们各自的许可证。
+安装包里的第三方组件各自遵循自己的许可证。FFmpeg、7-Zip、LibreOffice、Tesseract、Chrome 和 Edge 是独立的程序，不包含在本仓库和安装包里。

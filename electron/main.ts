@@ -19,14 +19,15 @@ import {
   WindowsExplorerBridge,
   acceleratorToVKeys,
 } from './explorerBridge';
+import { startupTask } from './startupTask';
 import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
 import { placeWheel, type Box } from './wheelPlacement';
 
 // Ensure local engine traffic never routes through system HTTP proxies / VPNs
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>');
-if (process.platform === 'win32') {
+if (process.platform === 'win32' && !process.windowsStore) {
   // The same as appId in package.json. Both stay as they were before the app got its new name: this is how the installer finds
-  // the version to replace, and Windows the entry that opens the app at login
+  // the version to replace, and Windows the entry that opens the app at login. The version from the Store has an id of its own
   app.setAppUserModelId('com.morpho.desktop');
 }
 
@@ -77,7 +78,15 @@ let language: 'zh' | 'en' = 'en';
 const say = (zh: string, en: string): string => (language === 'zh' ? zh : en);
 
 type Placement = ReturnType<typeof placeWheel>;
-const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Mutabo Output');
+/** Asks Windows where the documents are: they may have been moved to OneDrive or another drive. */
+function documentsFolder(): string {
+  try {
+    return app.getPath('documents');
+  } catch {
+    return path.join(os.homedir(), 'Documents');
+  }
+}
+const defaultOutputDir = path.join(documentsFolder(), 'Mutabo Output');
 
 let mainWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
@@ -124,6 +133,7 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
     authToken?: string;
     managedBinDir?: string;
     userDataDir?: string;
+    defaultOutputDir?: string;
     printDocument?: typeof printDocument;
   }) => Promise<{
     url: string;
@@ -343,13 +353,20 @@ function loginItemQuery(): { path: string; args: string[] } {
 
 /** Opening at login was set up for Morpho.exe, which an update has replaced with Mutabo.exe. */
 function renewLoginItem(): void {
-  if (!app.isPackaged || process.platform !== 'win32') return;
+  if (!app.isPackaged || process.platform !== 'win32' || process.windowsStore) return;
   const before = { ...loginItemQuery(), path: path.join(path.dirname(process.execPath), 'Morpho.exe') };
   if (app.getLoginItemSettings(before).openAtLogin) app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: true });
 }
 
-function readBackgroundSettings(): BackgroundSettings {
+const startupTaskProgram = () => path.join(toUnpackedPath(__dirname), 'startup-task.exe');
+
+async function readBackgroundSettings(change?: 'on' | 'off'): Promise<BackgroundSettings> {
+  if (process.windowsStore) {
+    const task = await startupTask(startupTaskProgram(), change ?? 'read');
+    return { keepWatching: keepWatchingInBackground, canOpenAtLogin: task !== null, openAtLogin: task?.on ?? false, loginLocked: task?.locked ?? false };
+  }
   const canOpenAtLogin = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');
+  if (change && canOpenAtLogin) app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: change === 'on' });
   return {
     keepWatching: keepWatchingInBackground,
     canOpenAtLogin,
@@ -688,6 +705,7 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
     authToken: internalAuthToken,
     managedBinDir: path.join(app.getPath('userData'), 'bin'),
     userDataDir: app.getPath('userData'),
+    defaultOutputDir,
     printDocument,
   });
   serverClose = handle.close;
@@ -1034,6 +1052,12 @@ handleFromApp('mutabo:open-path', async (_ev, targetPath: string) => {
   return isFolder && (await shell.openPath(folder.endsWith(path.sep) ? folder : folder + path.sep)) === '';
 });
 
+/** The licences of everything that comes with Mutabo lie next to the program. */
+handleFromApp('mutabo:open-licences', async () => {
+  const folder = app.isPackaged ? path.dirname(process.execPath) : resolveProjectRoot();
+  return (await shell.openPath(path.join(folder, 'THIRD_PARTY_NOTICES.txt'))) === '';
+});
+
 handleFromApp('mutabo:save-as', async (_ev, jobId: string, suggestedName: string) => {
   if (!mainWindow || !internalApiUrl) return null;
   const res = await dialog.showSaveDialog(mainWindow, {
@@ -1064,10 +1088,7 @@ handleFromApp('mutabo:background-update-settings', async (_ev, patch: Partial<Ba
     keepWatchingInBackground = patch.keepWatching;
     await saveBackgroundSettings();
   }
-  if (typeof patch?.openAtLogin === 'boolean' && readBackgroundSettings().canOpenAtLogin) {
-    app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: patch.openAtLogin });
-  }
-  return readBackgroundSettings();
+  return readBackgroundSettings(typeof patch?.openAtLogin === 'boolean' ? (patch.openAtLogin ? 'on' : 'off') : undefined);
 });
 
 // ==================== Explorer Quick-Convert IPC Handlers ====================
@@ -1097,11 +1118,14 @@ async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boole
   let targetPaths = Array.isArray(customPaths) ? customPaths.filter((p) => p && existsSync(p)) : [];
   if (targetPaths.length === 0) {
     await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
-    const demoPath = path.join(defaultOutputDir, 'Mutabo-快捷转盘演示.md');
+    const demoPath = path.join(defaultOutputDir, say('Mutabo-快转盘演示.md', 'Mutabo quick wheel demo.md'));
     if (!existsSync(demoPath)) {
       await fs.writeFile(
         demoPath,
-        '# Mutabo 资源管理器快捷转盘演示\n\n点击任意目标格式，转换结果会直接保存在同一文件夹下。\n',
+        say(
+          '# Mutabo 快转盘演示\n\n点一个格式，结果就会放在同一个文件夹里。\n',
+          '# Trying the quick wheel of Mutabo\n\nClick a format, and the result appears in the same folder.\n'
+        ),
         'utf-8'
       );
     }

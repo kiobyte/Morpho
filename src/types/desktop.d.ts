@@ -9,6 +9,8 @@ export interface BackgroundSettings {
   keepWatching: boolean;
   openAtLogin: boolean;
   canOpenAtLogin: boolean;
+  /** Decided in the settings of Windows, so it cannot be changed here. */
+  loginLocked?: boolean;
 }
 
 export interface MutaboDesktopAPI {
@@ -27,6 +29,7 @@ export interface MutaboDesktopAPI {
   openFolder: () => Promise<string | null>;
   revealInFolder: (filePath: string) => Promise<boolean>;
   openPath: (targetPath: string) => Promise<boolean>;
+  openLicences: () => Promise<boolean>;
   saveAs: (jobId: string, suggestedName: string) => Promise<string | null>;
   getPathForFile: (file: File) => string;
 

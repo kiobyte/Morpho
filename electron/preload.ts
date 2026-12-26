@@ -22,6 +22,7 @@ export interface MutaboDesktopAPI {
   openFolder: () => Promise<string | null>;
   revealInFolder: (filePath: string) => Promise<boolean>;
   openPath: (targetPath: string) => Promise<boolean>;
+  openLicences: () => Promise<boolean>;
   saveAs: (jobId: string, suggestedName: string) => Promise<string | null>;
   getPathForFile: (file: File) => string;
   /** The tray menu and the system's dialogs speak the language of the window. */
@@ -65,6 +66,7 @@ const api: MutaboDesktopAPI = {
   openFolder: () => ipcRenderer.invoke('mutabo:open-folder'),
   revealInFolder: (filePath) => ipcRenderer.invoke('mutabo:reveal-in-folder', filePath),
   openPath: (targetPath) => ipcRenderer.invoke('mutabo:open-path', targetPath),
+  openLicences: () => ipcRenderer.invoke('mutabo:open-licences'),
   saveAs: (jobId, suggestedName) => ipcRenderer.invoke('mutabo:save-as', jobId, suggestedName),
   setLanguage: (lang) => ipcRenderer.send('mutabo:set-language', lang),
   getPathForFile: (file) => {
