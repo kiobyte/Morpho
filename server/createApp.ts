@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import http from 'node:http';
 import { nanoid } from 'nanoid';
 import type {
@@ -55,7 +56,7 @@ import { detectOcrCapabilities } from './engines/ocrEngine.js';
 import { detectLibreOffice } from './engines/officeLocator.js';
 import { findHeadlessBrowser } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
-import { buildBatchZip } from './engines/archiveEngine.js';
+import { batchZip } from './engines/batchZip.js';
 import { PresetStore, PresetValidationError, type CreatePresetInput } from './engines/presetStore.js';
 import {
   WatchFolderManager,
@@ -1162,11 +1163,21 @@ export async function startMutaboServer(options: {
         res.status(404).json({ error: '没有可打包的有效文件' });
         return;
       }
-      const zipBuf = await buildBatchZip(items);
+      const gone = new AbortController();
+      res.on('close', () => gone.abort());
+      const zip = batchZip(items, gone.signal);
+      // Taken before anything is sent, so that a failure at the start can still be told
+      const start = await zip.next();
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', `attachment; filename="mutabo-batch-${items.length}-files.zip"`);
-      res.send(zipBuf);
+      res.write(start.value);
+      await pipeline(zip, res);
     } catch (err) {
+      if (res.headersSent) {
+        // Only a broken connection tells that the rest is missing; a proper end would make half an archive look complete
+        res.destroy();
+        return;
+      }
       res.status(500).json({ error: err instanceof Error ? err.message : '批量打包失败' });
     }
   });

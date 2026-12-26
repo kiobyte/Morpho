@@ -864,7 +864,8 @@ export function useConverter() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jobIds: ids }),
         });
-        if (!res.ok) throw new Error(tr('打包失败', 'Could not make the ZIP'));
+        if (!res.ok) throw new Error();
+        // Rejects when the connection ends before the archive does, as it does when a file cannot be read half-way
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -873,8 +874,8 @@ export function useConverter() {
         a.click();
         URL.revokeObjectURL(url);
         soundEngine.playSnap();
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : tr('打包失败', 'Could not make the ZIP'), 'error');
+      } catch {
+        showToast(tr('打包失败', 'Could not make the ZIP'), 'error');
       }
     },
     [items, showToast]
