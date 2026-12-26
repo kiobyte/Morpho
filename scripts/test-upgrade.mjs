@@ -145,6 +145,50 @@ assert.deepEqual(outside, [], 'The program went online by itself');
 app = await open(after.exe);
 assert.equal(await app.run(`localStorage.getItem('upgrade-test')`), 'kept', 'The window forgets everything when the program is closed');
 await app.run(`localStorage.removeItem('upgrade-test')`);
+<<<<<<< HEAD
+=======
+
+// Only for the trial build: printing and watching in the packaged program
+const printed = await app.run(`(async () => {
+  const form = new FormData();
+  form.append('files', new File(['# Title\\n\\nhello 你好'], 'note.md'));
+  const { files } = await (await fetch('/api/upload', { method: 'POST', body: form })).json();
+  const response = await fetch('/api/convert', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uploadId: files[0].id, targetFormat: 'pdf', outputMode: 'download' }) });
+  return JSON.stringify(await response.json());
+})()`);
+assert.equal(JSON.parse(printed).result?.engineUsed, 'Chromium PDF', printed);
+const watched = await fs.mkdtemp(path.join(os.tmpdir(), 'watched-'));
+const put = (name, text) => fs.writeFile(path.join(watched, `${name}.csv`), `v\n${text}\n`);
+for (let i = 0; i < 300; i++) await put(`old${i}`, i);
+const rule = JSON.stringify({ name: 'trial', watchDir: watched, includeSubdirs: true, targetFormat: 'json' });
+console.log('Rule:', await app.run(`(async () => { const r = await fetch('/api/watch/rules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: ${JSON.stringify(rule)} }); return r.status + ' ' + (await r.text()).slice(0, 300); })()`));
+await sleep(3000);
+for (let i = 0; i < 25; i++) await put(`new${i}`, `first${i}`);
+const results = async () => (await fs.readdir(path.join(watched, 'Mutabo Output')).catch(() => [])).sort();
+await until('the new files', async () => (await results()).length >= 25);
+await put('new3', 'changed-text');
+await until('the changed file', async () => (await fs.readFile(path.join(watched, 'Mutabo Output', 'new3.json'), 'utf8')).includes('changed-text'));
+await sleep(8000);
+assert.deepEqual(await results(), Array.from({ length: 25 }, (_, i) => `new${i}.json`).sort(), 'Something was left out or converted twice');
+// TRIAL END
+console.log('TRIAL: the packaged program prints with its own browser, and watches a folder without leaving out or repeating a file');
+>>>>>>> 0e50555 (tmp: plain version number for the trial build, and check going back to the release)
 await app.run('app.updateBackgroundSettings({ openAtLogin: false })');
 await app.close();
+// Back to the released version: the rule is still there, and nothing is converted a second time
+install(await fetchLatestSetup());
+const back = installed();
+assert.equal(back.version, before.version);
+await put('while-closed', 'x');
+app = await open(back.exe);
+const rules = await app.run(`fetch('/api/watch/rules').then((r) => r.text())`);
+assert.ok(JSON.parse(rules).rules.some(({ name }) => name === 'trial'), rules);
+await put('after-going-back', 'y');
+await until('the file added afterwards', async () => (await results()).includes('after-going-back.json'));
+await sleep(8000);
+const last = await results();
+console.log('Results after going back:', last.length, last.filter((name) => !/^new\d+\.json$/.test(name)));
+assert.ok(last.every((name) => /^(new\d+|while-closed|after-going-back)\.json$/.test(name)), 'Something was converted a second time');
+await app.close();
+console.log('TRIAL: the released version goes on with the same rule');
 console.log(`${before.name} ${before.version} -> ${after.name} ${after.version}: PASSED`);

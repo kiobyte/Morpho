@@ -1,6 +1,10 @@
 {
   "name": "mutabo",
+<<<<<<< HEAD
   "version": "2.3.0",
+=======
+  "version": "2.3.91",
+>>>>>>> 0e50555 (tmp: plain version number for the trial build, and check going back to the release)
   "private": true,
   "license": "MIT",
   "type": "module",
