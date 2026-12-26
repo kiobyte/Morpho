@@ -489,6 +489,24 @@ describe('Watch rules', { concurrency: true }, () => {
     assert.ok(await until(async () => (await count(path.join(drive, 'Mutabo Output'))) === 1));
   });
 
+  it('notes what it has converted also when that could not be saved at first', async () => {
+    const { watcher, store } = await openManager('unsaved');
+    const dir = await folder('unsaved');
+    await watcher.create({ name: 'unsaved', watchDir: dir, targetFormat: 'webp' });
+    const memory = path.join(store, 'watch-files.json');
+    const rename = fs.rename;
+    let full = 1;
+    fs.rename = async (from, to) => {
+      if (to === memory && full && /a\.webp/.test(await fs.readFile(from, 'utf-8'))) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC', tried: (full = 0) });
+      return rename(from, to);
+    };
+    await fs.writeFile(path.join(dir, 'a.png'), png);
+    const noted = await until(async () => /a\.webp/.test(await fs.readFile(memory, 'utf-8').catch(() => '')));
+    fs.rename = rename;
+    assert.equal(full, 0);
+    assert.ok(noted);
+  });
+
   it('leaves the results of a rule from before the new name where they were', async () => {
     const { watcher, presets, store } = await openManager('renamed');
     const dir = await folder('renamed');

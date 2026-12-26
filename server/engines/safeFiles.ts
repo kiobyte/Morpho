@@ -1,7 +1,23 @@
 import fs from 'node:fs/promises';
 import { constants as fsConstants, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { nanoid } from 'nanoid';
+
+const inTheWay = (err: unknown) => ['EPERM', 'EACCES', 'EBUSY'].includes((err as NodeJS.ErrnoException).code ?? '');
+
+/** Windows lets nobody replace or move a file while a virus scanner, a backup or a search index has it open, which is soon over. */
+export async function renameWhenFree(from: string, to: string, wanted = () => true): Promise<void> {
+  for (let wait = 20; wanted(); wait *= 2) {
+    try {
+      return await fs.rename(from, to);
+    } catch (err) {
+      if (!inTheWay(err) || wait > 640) throw err;
+    }
+    await sleep(wait);
+  }
+  await fs.rm(from, { force: true });
+}
 
 /** Creates a file in `destDir`, which is made if needed. Never replaces one: a taken name becomes "name (1).ext". */
 async function createWithoutOverwrite(destDir: string, fileName: string, create: (candidate: string) => Promise<void>): Promise<string> {
@@ -37,8 +53,7 @@ export async function copyWithoutOverwrite(srcPath: string, destDir: string, fil
       return await moveWithoutOverwrite(copy, destDir, fileName);
     } catch (err) {
       await fs.unlink(copy).catch(() => {});
-      const { code } = err as NodeJS.ErrnoException;
-      if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') throw err; // a virus scanner can be in the way of renaming
+      if (!inTheWay(err)) throw err;
     }
   }
   return createWithoutOverwrite(destDir, fileName, (candidate) => fs.copyFile(srcPath, candidate, fsConstants.COPYFILE_EXCL));
@@ -49,7 +64,7 @@ export async function replaceWithCopy(srcPath: string, destPath: string): Promis
   const copy = path.join(path.dirname(destPath), `.${nanoid(10)}.part`);
   try {
     await fs.copyFile(srcPath, copy, fsConstants.COPYFILE_EXCL);
-    await fs.rename(copy, destPath);
+    await renameWhenFree(copy, destPath);
   } catch (err) {
     await fs.unlink(copy).catch(() => {});
     throw err;
@@ -61,7 +76,7 @@ export async function moveWithoutOverwrite(srcPath: string, destDir: string, fil
   // Renaming replaces whatever has the name, so an empty file takes the free name first
   const dest = await createWithoutOverwrite(destDir, fileName, async (candidate) => (await fs.open(candidate, 'wx')).close());
   try {
-    await fs.rename(srcPath, dest);
+    await renameWhenFree(srcPath, dest);
   } catch (err) {
     await fs.unlink(dest).catch(() => {});
     throw err;
@@ -126,8 +141,7 @@ export class JsonListFile {
       const tmp = `${this.filePath}.${nanoid(6)}.tmp`;
       try {
         await fs.writeFile(tmp, snapshot, 'utf-8');
-        if (this.closed) await fs.rm(tmp, { force: true });
-        else await fs.rename(tmp, this.filePath);
+        await renameWhenFree(tmp, this.filePath, () => !this.closed);
       } catch (err) {
         await fs.rm(tmp, { force: true }).catch(() => {});
         throw err;
@@ -144,7 +158,14 @@ export class JsonListFile {
     try {
       const tmp = `${this.filePath}.${nanoid(6)}.tmp`;
       writeFileSync(tmp, JSON.stringify(list, null, this.label ? 2 : undefined), 'utf-8');
-      renameSync(tmp, this.filePath);
+      for (let tries = 1; ; tries++) {
+        try {
+          return renameSync(tmp, this.filePath);
+        } catch (err) {
+          if (!inTheWay(err) || tries === 10) throw err;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+        }
+      }
     } catch {}
   }
 }
