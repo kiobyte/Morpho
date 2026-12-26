@@ -59,7 +59,7 @@ import {
 import type { Detection } from './engines/detection.js';
 import { ocrDetection } from './engines/ocrEngine.js';
 import { libreOfficeDetection } from './engines/officeLocator.js';
-import { findHeadlessBrowser } from './engines/docEngine.js';
+import { configureDocumentPrinter, findHeadlessBrowser, type DocumentPrinter } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
 import { batchZip } from './engines/batchZip.js';
 import { PresetStore, PresetValidationError, type CreatePresetInput } from './engines/presetStore.js';
@@ -214,8 +214,11 @@ export async function startMutaboServer(options: {
   authToken?: string;
   managedBinDir?: string;
   userDataDir?: string;
+  /** Prints pages with the browser that the app itself runs in. */
+  printDocument?: DocumentPrinter;
 }): Promise<MutaboServerHandle> {
-  const { projectRoot, port = 3847, anyPortIfTaken = false, serveDist = true, authToken, managedBinDir, userDataDir } = options;
+  const { projectRoot, port = 3847, anyPortIfTaken = false, serveDist = true, authToken, managedBinDir, userDataDir, printDocument } = options;
+  configureDocumentPrinter(printDocument);
   if (managedBinDir) {
     configureFfmpegDirectories({ managedDir: managedBinDir });
     configureSevenZipDirectories({ managedDir: managedBinDir });
@@ -376,7 +379,7 @@ export async function startMutaboServer(options: {
       libreOfficeVersion: lo?.version,
       libreOfficePath: lo?.command,
       hwEncoders: hwEncoderDetection.known ?? [],
-      chromePdfAvailable: Boolean(findHeadlessBrowser()),
+      chromePdfAvailable: Boolean(printDocument ?? findHeadlessBrowser()),
       notices: [presetStore.notice, pipelineEngine.notice, watchManager.notice].filter((n) => n !== undefined),
     };
   }

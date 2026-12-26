@@ -54,7 +54,6 @@ Mutabo 是拉丁语，意思是“我会改变”。界面取自大蓝闪蝶：�
 | FFmpeg | 视频和音频 | 在 Mutabo 里点一下安装 |
 | 7-Zip | 7Z 和 RAR | 在 Mutabo 里点一下安装 |
 | LibreOffice | PPTX、DOC、ODT | 自己安装 |
-| Chrome 或 Edge | 网页和 Markdown 转 PDF 时排版更准 | 自己安装，没有也能转 |
 
 ## 隐私和安全
 

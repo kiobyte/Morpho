@@ -41,7 +41,7 @@ pnpm install
 
 - 不要放开跨域。`createApp.ts` 里的 Host 白名单、来源检查和 `X-Mutabo-Token` 校验要保留。
 - 任务、规则和预设的 ID 要先通过白名单校验。写盘和解压前要确认目标路径没有越出允许的文件夹，也不能借符号链接绕出去。
-- 预览接口要保留 `nosniff` 和 `Content-Security-Policy: sandbox`。HTML 转 PDF 前必须经过清理。
+- 预览接口要保留 `nosniff` 和 `Content-Security-Policy: sandbox`。HTML 转 PDF 前必须经过清理，打印它的隐藏页面（`electron/documentPrinter.ts`）不能联网、运行脚本或读取别的文件。
 
 **文件**
 

@@ -14,6 +14,7 @@ import type {
   QuickOverlayPayload,
   QuickUserPreset,
 } from './quickTypes';
+import { printDocument } from './documentPrinter';
 import {
   WindowsExplorerBridge,
   acceleratorToVKeys,
@@ -123,6 +124,7 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
     authToken?: string;
     managedBinDir?: string;
     userDataDir?: string;
+    printDocument?: typeof printDocument;
   }) => Promise<{
     url: string;
     port: number;
@@ -686,6 +688,7 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
     authToken: internalAuthToken,
     managedBinDir: path.join(app.getPath('userData'), 'bin'),
     userDataDir: app.getPath('userData'),
+    printDocument,
   });
   serverClose = handle.close;
   watchManager = handle.watchManager;
