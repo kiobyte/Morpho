@@ -36,6 +36,15 @@ describe('Printing with the browser of the app', { skip: noScreen && 'Electron n
     assert.doesNotMatch(report.noscript, /JavaScript/);
   });
 
+  it('leaves nothing out of wide tables and long lines', () => {
+    const { 'orders.csv': orders, 'code.md': code, 'table.md': table } = report.onPaper;
+    assert.match(orders[0].text, /column1\b[\s\S]*column24\b[\s\S]*DD202401011000\b[\s\S]*DD202401011023\b/);
+    assert.ok(orders[0].width > orders[0].height, 'many columns need the long side of the paper');
+    assert.match(code[0].text, /end-of-line/);
+    assert.deepEqual(table.map(({ width, height }) => width > height), [false, true, false], 'only the page of the table is turned');
+    assert.match(table[1].text, /column24\b[\s\S]*cell-number-24\b/);
+  });
+
   it('goes on beside a document that is never done, which ends as soon as it is stopped', () => {
     assert.equal(report.besideEndless, 'busy');
     assert.equal(report.endless, 'AbortError');
@@ -79,6 +88,16 @@ describe('When the browser of the app cannot print', () => {
     assert.match(pages[0], /^\uFEFF?<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'/);
     assert.equal((await fs.readFile(output)).subarray(0, 5).toString(), '%PDF-');
     assert.deepEqual(await fs.readdir(work), ['other.pdf']);
+  });
+
+  it('gives up on a document that takes more memory than there is', async () => {
+    let calls = 0;
+    configureDocumentPrinter(async () => {
+      calls++;
+      throw Object.assign(new Error('The page is gone: oom'), { code: 'PAGE_GONE' });
+    });
+    await assert.rejects(renderHtmlToPdf('<p>text</p>', path.join(work, 'large.pdf'), {}, work), /内存不够/);
+    assert.equal(calls, 2);
   });
 
   it('does not start over when the conversion was stopped', async () => {

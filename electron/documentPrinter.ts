@@ -22,7 +22,7 @@ function offlineSession(): Session {
  * Prints a page to PDF with the browser that the app itself runs in. Every document gets a hidden page and a process of its
  * own, so one that crashes or never gets done does not hold up the others.
  */
-export async function printDocument(pageUrl: string, outputPath: string, signal?: AbortSignal): Promise<void> {
+export async function printDocument(pageUrl: string, outputPath: string, signal?: AbortSignal, tagged = true): Promise<void> {
   signal?.throwIfAborted();
   const view = new WebContentsView({
     webPreferences: { session: offlineSession(), sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
@@ -37,11 +37,13 @@ export async function printDocument(pageUrl: string, outputPath: string, signal?
   const stopped = new Promise<never>((_resolve, reject) => (stop = reject));
   const onAbort = () => stop(signal?.reason);
   signal?.addEventListener('abort', onAbort, { once: true });
-  contents.once('render-process-gone', (_event, { reason }) => stop(new Error(`The page is gone: ${reason}`)));
+  contents.once('render-process-gone', (_event, { reason }) => {
+    stop(Object.assign(new Error(`The page is gone: ${reason}`), { code: 'PAGE_GONE' }));
+  });
 
   const print = async () => {
     await contents.loadURL(pageUrl);
-    return contents.printToPDF({ printBackground: true, preferCSSPageSize: true, generateTaggedPDF: true });
+    return contents.printToPDF({ printBackground: true, preferCSSPageSize: true, generateTaggedPDF: tagged });
   };
   try {
     await fs.writeFile(outputPath, await Promise.race([print(), stopped]));
