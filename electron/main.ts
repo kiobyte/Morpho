@@ -843,7 +843,11 @@ async function createMainWindow() {
     clearTimeout(revealFallbackTimer);
     revealMainWindow('ready-to-show');
   });
+  // Chromium remembers the zoom, and the window may have been larger then. When it grows again, so does the page
+  const fitZoom = () => mainWindow && zoomTo(wantedZoom ?? mainWindow.webContents.getZoomLevel());
+  mainWindow.on('resize', fitZoom);
   mainWindow.webContents.once('did-finish-load', () => {
+    fitZoom();
     clearTimeout(revealFallbackTimer);
     revealMainWindow('did-finish-load');
   });
@@ -1213,7 +1217,34 @@ listenToApp('mutabo:quick-overlay-converted', (_ev, data) => {
 /** The menu that Electron comes with is out of sight, but its keys work: Ctrl+R empties the list and Ctrl+W closes the window. */
 function setShortcuts(): void {
   if (process.platform === 'darwin' || !app.isPackaged) return;
-  Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'Mutabo', submenu: [{ role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] }]));
+  const zoom = (by: number, ...keys: string[]) =>
+    keys.map((key) => ({ label: key, accelerator: `Ctrl+${key}`, click: () => zoomTo((wantedZoom = by && mainWindow ? mainWindow.webContents.getZoomLevel() + by : 0)) }));
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: 'Mutabo',
+        submenu: [
+          ...zoom(0, '0', 'num0'),
+          ...zoom(0.5, 'Plus', '=', 'numadd'),
+          ...zoom(-0.5, '-', 'numsub'),
+          { role: 'togglefullscreen' },
+        ],
+      },
+    ])
+  );
+}
+
+/** The narrowest page, in its own pixels, that has room for everything in the top bar. */
+const NARROWEST_PAGE = 800;
+
+/** What the user chose last, which a smaller window may not have room for. */
+let wantedZoom: number | undefined;
+
+/** Makes the page larger or smaller, but never so large that the buttons of the window leave the screen. */
+function zoomTo(level: number): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const largest = Math.log(mainWindow.getContentSize()[0] / NARROWEST_PAGE) / Math.log(1.2);
+  mainWindow.webContents.setZoomLevel(Math.max(-3, Math.min(level, largest)));
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
