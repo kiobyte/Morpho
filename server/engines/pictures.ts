@@ -7,6 +7,7 @@ import { FORMAT_BY_ID } from '../registry/formats.js';
 import { normalizeInputForSharp } from './imageEngine.js';
 import { runFfmpeg } from './mediaEngine.js';
 import { withPdfDocument } from './pdfiumEngine.js';
+import { renameWhenFree } from './safeFiles.js';
 
 /** Longest side in pixels: next to a name, filling the window, and to look at every detail. */
 const SIZES = { small: 1024, wide: 2048, full: 6000 } as const;
@@ -65,7 +66,7 @@ export class PictureStore {
       }
       const picture = sharp(source).rotate().resize(most, most, { fit: 'inside', withoutEnlargement: true }).toColourspace('srgb');
       await (full ? picture.png({ compressionLevel: 3 }) : picture.webp({ quality: 86, effort: 2 })).toFile(part);
-      await fs.rename(part, target);
+      await renameWhenFree(part, target);
       return target;
     } finally {
       for (const leftover of [part, frame, decoded]) if (leftover) await fs.rm(leftover, { force: true });

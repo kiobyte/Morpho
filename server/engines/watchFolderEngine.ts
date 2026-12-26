@@ -426,15 +426,15 @@ export class WatchFolderManager {
     });
   }
 
-  private saveMemoriesSoon(first = false): void {
+  private saveMemoriesSoon(first = false, atLeastMs = 1000): void {
     if (this.disposed || (this.memorySaveTimer && !first)) return;
     if (this.memorySaveTimer) clearTimeout(this.memorySaveTimer);
     let fileCount = 0;
     if (!first) for (const memory of this.memories.values()) fileCount += memory.files.size;
     this.memorySaveTimer = setTimeout(() => {
       this.memorySaveTimer = null;
-      void this.memoryStore.save(this.storedMemories()).catch(() => {});
-    }, Math.min(30_000, 1000 + fileCount / 2)); // huge folders are written less often
+      void this.memoryStore.save(this.storedMemories()).catch(() => this.saveMemoriesSoon(false, 10_000)); // a full disk, for one
+    }, Math.min(30_000, atLeastMs + fileCount / 2)); // huge folders are written less often
     this.memorySaveTimer.unref?.();
   }
 
