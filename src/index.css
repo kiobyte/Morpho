@@ -736,7 +736,7 @@
   }
 }
 
-/* Another theme spreads out from the button: see useTheme */
+/* The dark theme spreads out from the button and draws back into it: see useTheme */
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation: none;
@@ -744,6 +744,9 @@
 }
 ::view-transition-new(root) {
   z-index: 1;
+}
+.dark-on-top::view-transition-old(root) {
+  z-index: 2;
 }
 
 @media (prefers-reduced-motion: reduce) {

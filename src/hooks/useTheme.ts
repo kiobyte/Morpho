@@ -31,19 +31,30 @@ export function useTheme() {
     return () => window.removeEventListener('storage', onStorage);
   }, []);
 
-  /** With a place in the window, the other theme spreads from there. */
+  /** With a place in the window, the dark theme spreads from there, and later draws back into it. */
   const setTheme = (next: ThemeMode, from?: { x: number; y: number }) => {
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (from && next !== theme && !calm && document.startViewTransition) {
       const reach = Math.hypot(Math.max(from.x, window.innerWidth - from.x), Math.max(from.y, window.innerHeight - from.y));
+      const root = document.documentElement;
+      const spreads = next === 'dark';
+      root.classList.toggle('dark-on-top', !spreads);
       const change = document.startViewTransition(() => flushSync(() => setThemeState(next)));
       change.ready
-        .then(() =>
-          document.documentElement.animate(
+        .then(async () => {
+          const circle = root.animate(
             { clipPath: [`circle(0px at ${from.x}px ${from.y}px)`, `circle(${reach}px at ${from.x}px ${from.y}px)`] },
-            { duration: 620, easing: 'cubic-bezier(0.65, 0, 0.2, 1)', pseudoElement: '::view-transition-new(root)' }
-          )
-        )
+            {
+              duration: 620,
+              easing: 'cubic-bezier(0.65, 0, 0.2, 1)',
+              direction: spreads ? 'normal' : 'reverse', // the same movement, backwards
+              fill: 'both',
+              pseudoElement: spreads ? '::view-transition-new(root)' : '::view-transition-old(root)',
+            }
+          );
+          await change.finished;
+          circle.cancel(); // or it would hold the next change in its last state
+        })
         .catch(() => {}); // the theme has changed all the same
     } else {
       setThemeState(next);

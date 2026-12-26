@@ -75,6 +75,23 @@ describe('Adding files', () => {
     assert.deepEqual(await mapAtOnce([], 4, assert.fail), []);
   });
 
+  it('takes the files out of dropped folders, in the order the explorer shows', async () => {
+    const [album] = await write('dropped', ['相册/', '空/', 'single.json']);
+    await write('dropped/相册', ['10.json', '9.json', 'Thumbs.db', '.hidden.json', '~$open.json', '内层/']);
+    await write('dropped/相册/内层', ['deep.json']);
+    await fsp.symlink(path.join(work, 'dropped'), path.join(album, 'circle'), 'junction');
+    const at = (...parts) => path.join(work, 'dropped', ...parts);
+    const opened = await post('/api/open-folders', [at('相册'), at('single.json'), at('空')]);
+    assert.deepEqual(opened.paths, [at('相册', '9.json'), at('相册', '10.json'), at('相册', '内层', 'deep.json'), at('single.json')]);
+    assert.deepEqual(opened.skipped, []);
+
+    useServer();
+    const read = await readFiles({ paths: [at('相册'), at('single.json')], mayBeFolders: true }, () => {});
+    assert.deepEqual(names(read.files), ['9.json', '10.json', 'deep.json', 'single.json']);
+    await assert.rejects(readFiles({ paths: [at('空')], mayBeFolders: true }, () => {}), /文件夹里没有文件/);
+    assert.equal((await post('/api/open-folders', ['relative/folder'])).status, 400);
+  });
+
   for (const url of ['/api/register-paths', '/api/quick-inspect']) {
     it(`${url} looks at several files together and answers in the order asked for`, async () => {
       const dir = url.split('/').pop();

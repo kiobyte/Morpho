@@ -158,6 +158,8 @@ export interface UploadedFileItem {
   nativePath?: string;
   targetFormat: string;
   options: ConversionOptions;
+  /** What had been set for other formats before this one was chosen. */
+  otherOptions?: Record<string, ConversionOptions>;
   status: JobStatus;
   progress: number;
   activeJobId?: string;

@@ -75,7 +75,7 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
         <StageSlot id="start" className="h-[46%] w-full" />
         <div className="rise relative z-10 text-center" style={{ '--d': 2 } as React.CSSProperties}>
           <h1 className="text-[clamp(32px,4vw,52px)] font-black leading-tight tracking-[-0.03em]">{tr('还没有转换过文件', 'Nothing converted yet')}</h1>
-          <p className="mt-3 text-[16px] text-soft">{tr('转换完的结果会按日期排在这里，随时能找回。', 'Results are kept here by date, so you can find them again.')}</p>
+          <p className="mt-3 text-[16px] text-soft">{tr('转换完的结果会按日期排在这里，最近 1000 个随时能找回。', 'The last 1000 results are kept here by date, so you can find them again.')}</p>
           <button type="button" className="btn btn-main mt-7 h-[52px] rounded-full px-8 text-[16px]" onClick={onGoConvert}>
             {tr('去转换文件', 'Convert a file')}
           </button>
