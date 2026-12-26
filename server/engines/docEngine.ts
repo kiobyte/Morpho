@@ -206,6 +206,14 @@ function disableMetaDirectives(html: string): string {
   return html.replace(/<meta(?=[\s/>])/gi, '<meta http-equiv="x-disabled"');
 }
 
+/**
+ * Where scripts are switched off altogether, "please turn on JavaScript" would show up in the PDF. Browsers read <noframes>
+ * just as they read <noscript> while scripts are on: as text that is never shown.
+ */
+function hideNoscript(html: string): string {
+  return html.replace(/<(\/?)noscript(?=[\s/>])/gi, '<$1noframes');
+}
+
 /** The policy comes before anything the document says, so no markup in it can get around the policy. */
 function restrictHtmlForPrinting(html: string, pageSize: ConversionOptions['pageSize']): string {
   const doctype =
@@ -215,7 +223,7 @@ function restrictHtmlForPrinting(html: string, pageSize: ConversionOptions['page
   return (
     `${doctype}<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:" />` +
     `<style>@page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; } iframe, object, embed { display: none !important; }</style>\n` +
-    disableMetaDirectives(rest)
+    hideNoscript(disableMetaDirectives(rest))
   );
 }
 
@@ -268,6 +276,14 @@ function printWithBrowser(browserPath: string, extraArgs: string[], pageUrl: str
   });
 }
 
+export type DocumentPrinter = (pageUrl: string, outputPath: string, signal?: AbortSignal) => Promise<void>;
+let ownPrinter: DocumentPrinter | undefined;
+
+/** The app prints with its own browser. The command line has none, and uses the Chrome or Edge of the computer. */
+export function configureDocumentPrinter(printer: DocumentPrinter | undefined): void {
+  ownPrinter = printer;
+}
+
 export async function renderHtmlToPdf(
   htmlContent: string,
   outputPath: string,
@@ -276,21 +292,31 @@ export async function renderHtmlToPdf(
   signal?: AbortSignal
 ): Promise<string> {
   if (signal?.aborted) throw new ConversionCancelledError();
+  const own = ownPrinter;
   const browserPath = findHeadlessBrowser();
-  if (browserPath) {
+  if (own || browserPath) {
     const tmpHtml = path.join(tempDir, `print-${Date.now()}-${nanoid(6)}.html`);
     // The BOM outranks a <meta charset> left over from a document in another encoding
     await fs.writeFile(tmpHtml, withBom(restrictHtmlForPrinting(htmlContent, options.pageSize)), 'utf-8');
+    const pageUrl = pathToFileURL(tmpHtml).toString();
     // Chrome's sandbox does not work for root, nor on Linux systems that forbid user namespaces
     const sandboxModes = process.platform !== 'linux' ? [[]] : process.getuid?.() === 0 ? [['--no-sandbox']] : [[], ['--no-sandbox']];
-    try {
+    const ways: Array<{ engine: string; print: () => Promise<void> }> = [];
+    // A page can crash, for want of memory for example. It gets another chance before the browser of the computer does
+    if (own) for (let i = 0; i < 2; i++) ways.push({ engine: 'Chromium PDF', print: () => own(pageUrl, outputPath, signal) });
+    if (browserPath) {
       for (const mode of sandboxModes) {
+        ways.push({ engine: 'Chromium Headless PDF', print: () => printWithBrowser(browserPath, mode, pageUrl, outputPath, signal) });
+      }
+    }
+    try {
+      for (const { engine, print } of ways) {
         try {
-          await printWithBrowser(browserPath, mode, pathToFileURL(tmpHtml).toString(), outputPath, signal);
-          return 'Chromium Headless PDF';
+          await print();
+          return engine;
         } catch (err) {
-          if (err instanceof ConversionCancelledError) throw err;
-          // Fall through to the next mode, then to pdf-lib
+          if (signal?.aborted || err instanceof ConversionCancelledError) throw new ConversionCancelledError();
+          // Fall through to the next way, then to pdf-lib
         }
       }
     } finally {

@@ -18,6 +18,8 @@ node dist-server/cli/mutabo.js convert photo.png -t webp
 
 下面把 `node dist-server/cli/mutabo.js` 简写成 `mutabo`。
 
+网页、Markdown 和表格转 PDF 时，命令行会借用电脑上的 Chrome 或 Edge 来排版，没有时只保留文字。桌面应用用自带的内核，不需要它们。
+
 ## 命令
 
 | 命令 | 作用 |
