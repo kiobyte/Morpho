@@ -10,7 +10,7 @@ await fs.writeFile(
   'utf-8'
 );
 
-for (const script of ['explorer-helper.ps1', 'startup-task.ps1']) await fs.copyFile(path.resolve('electron', script), path.join(outDir, script));
+await fs.copyFile(path.resolve('electron', 'explorer-helper.ps1'), path.join(outDir, 'explorer-helper.ps1'));
 
 const icoSrc = path.resolve('assets', 'icon.ico');
 if (existsSync(icoSrc)) {

@@ -69,7 +69,7 @@ public static class Starter {
   }
 }
 '@
-    [Starter]::Start('${installed.PackageFamilyName}!${applicationId}', '--remote-debugging-port=${DEBUG_PORT} --inspect=9341')
+    [Starter]::Start('${installed.PackageFamilyName}!${applicationId}', '--remote-debugging-port=${DEBUG_PORT}')
   `)
 );
 console.log('Process:', pid);
@@ -108,11 +108,10 @@ const states = [
   await run('app.updateBackgroundSettings({ openAtLogin: false })'),
 ].map(login);
 console.log('Opens at login:', states);
-if (!states[0].canOpenAtLogin) await explain();
 const expected = (openAtLogin) => ({ canOpenAtLogin: true, openAtLogin, loginLocked: false });
 assert.deepEqual(states, [expected(false), expected(true), expected(true), expected(false)]);
 
-// The PowerShell helpers, native libraries and programs that are fetched later all have to run from inside the package
+// The PowerShell helper, native libraries and programs that are fetched later all have to run from inside the package
 const caps = await run(`fetch('/api/capabilities').then((r) => r.json())`);
 assert.equal(caps.ocrEngine, 'windows-ocr');
 const { file } = await run(`post('/api/sample/sample-poster-png')`);
@@ -134,33 +133,3 @@ await until('the program to close', () => {
 powershell(`Get-AppxPackage -Name '${identityName}' | Remove-AppxPackage`);
 assert.ok(existsSync(result.savedPath), 'Uninstalling took the results along');
 console.log(`Store package ${installed.Version}: PASSED`);
-
-/** Asks the main process why the startup task is out of reach. */
-async function explain() {
-  const [main] = await fetch('http://127.0.0.1:9341/json/list').then((r) => r.json());
-  const ws = new WebSocket(main.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => Object.assign(ws, { onopen: resolve, onerror: reject }));
-  const inMain = (expression) =>
-    new Promise((resolve) => {
-      ws.onmessage = ({ data }) => resolve(JSON.stringify(JSON.parse(data).result, null, 1));
-      ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true, includeCommandLineAPI: true } }));
-    });
-  const script = path.join(installed.InstallLocation, 'app', 'resources', 'app.asar.unpacked', 'dist-electron', 'startup-task.ps1');
-  console.log('Script there:', existsSync(script));
-  const shell = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
-  const call = (args) => `new Promise((r) => process.mainModule.require('child_process').execFile(${JSON.stringify(shell)}, ${JSON.stringify(args)}, { timeout: 30000 }, (e, out, err) => r({ e: e && e.message, out, err })))`;
-  console.log('Helper:', await inMain(call(['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Mode', 'read'])));
-  console.log('Children:', await inMain(`(() => { const { spawn } = process.mainModule.require('child_process');
-    const a = spawn(${JSON.stringify(shell)}, ['-NoProfile', '-Command', 'Start-Sleep 60']);
-    const b = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
-    return { main: process.pid, powershell: a.pid, own: b.pid }; })()`));
-  await sleep(3000);
-  console.log(powershell(`
-    Add-Type -Namespace N -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr OpenProcess(int a, bool b, int c); [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern int GetPackageFullName(IntPtr h, ref int l, System.Text.StringBuilder s);'
-    Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'Mutabo.exe', 'powershell.exe' } | ForEach-Object {
-      $n = 300; $b = New-Object Text.StringBuilder 300
-      $code = [N.K]::GetPackageFullName([N.K]::OpenProcess(0x1000, $false, $_.ProcessId), [ref]$n, $b)
-      "$($_.ProcessId) parent $($_.ParentProcessId) $($_.Name) code=$code package=$b"
-    }`));
-  ws.close();
-}

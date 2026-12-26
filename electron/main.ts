@@ -358,11 +358,11 @@ function renewLoginItem(): void {
   if (app.getLoginItemSettings(before).openAtLogin) app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: true });
 }
 
-const startupTaskScript = () => path.join(toUnpackedPath(__dirname), 'startup-task.ps1');
+const startupTaskProgram = () => path.join(toUnpackedPath(__dirname), 'startup-task.exe');
 
 async function readBackgroundSettings(change?: 'on' | 'off'): Promise<BackgroundSettings> {
   if (process.windowsStore) {
-    const task = await startupTask(startupTaskScript(), change ?? 'read');
+    const task = await startupTask(startupTaskProgram(), change ?? 'read');
     return { keepWatching: keepWatchingInBackground, canOpenAtLogin: task !== null, openAtLogin: task?.on ?? false, loginLocked: task?.locked ?? false };
   }
   const canOpenAtLogin = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');

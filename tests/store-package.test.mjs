@@ -25,11 +25,11 @@ describe('Microsoft Store package', () => {
 
   it('asks for the startup task that the package declares, which is off at first', async () => {
     const manifest = await fs.readFile(path.join('build', build.appx.customManifestPath), 'utf-8');
-    const script = await fs.readFile('dist-electron/startup-task.ps1', 'utf-8');
+    const source = await fs.readFile('electron/startup-task.cs', 'utf-8');
     const [, declared] = /<uap5:StartupTask TaskId="(\w+)" Enabled="false"/.exec(manifest);
-    assert.ok(script.includes(`GetAsync('${declared}')`));
+    assert.ok(source.includes(`GetAsync("${declared}")`));
     assert.match(manifest, /uap10:Parameters="--hidden"/);
-    assert.ok(build.asarUnpack.includes('dist-electron/startup-task.ps1'), 'PowerShell cannot read inside app.asar');
+    assert.ok(build.asarUnpack.includes('dist-electron/startup-task.exe'), 'Windows cannot start a program inside app.asar');
   });
 
   it('has a picture for every tile', () => {

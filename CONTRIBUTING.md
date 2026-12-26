@@ -79,7 +79,7 @@ pnpm install
 商店版是一个 `.appx` 包，由微软签名，和安装版用同一份代码。包的身份写在 `package.json` 的 `build.appx` 里，必须和合作伙伴中心“产品标识”页一致，不要改。
 
 - 图标变了以后，运行 `node scripts/make-store-images.mjs` 重新生成 `build/appx/` 里的磁贴。
-- 商店版不能用注册表开机启动，用的是 `build/appxmanifest.xml` 里的启动任务，由 `electron/startup-task.ps1` 读取和切换。
+- 商店版不能用注册表开机启动，用的是 `build/appxmanifest.xml` 里的启动任务，由 `electron/startup-task.cs` 读取和切换。
 - GitHub Actions 的 “Microsoft Store Package” 会打包、安装、启动它，再跑一遍微软的认证工具。做好的包在运行结果的 `mutabo-store-package` 里，下载后上传到合作伙伴中心。
 - 每次提交商店，版本号都要比上一次高。
 - 联网或保存数据的方式有变化时，同时更新隐私政策 `PRIVACY.md` 和它的生效日期。
