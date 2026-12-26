@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
-import { AnimatePresence, Reorder, motion } from 'motion/react';
+import { createContext, memo, useContext, useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { flushSync } from 'react-dom';
+import { AnimatePresence, Reorder, motion, useIsPresent, usePresenceData } from 'motion/react';
 import { FilePdf, Plus, Trash, X } from '@phosphor-icons/react';
 import type { PdfImagePageSize, UploadedFileItem } from '../../shared/types';
 import type { Converter, HistoryRecord } from '../hooks/useConverter';
@@ -10,10 +11,13 @@ import { CheckMark, Choice, IconButton, Setting } from '../ui/controls';
 import { Popover } from '../ui/layers';
 import { Digits, EASE, SETTLE } from '../ui/motion';
 import { describeChange, formatBytes } from '../utils/formatUtils';
+import { ROW, firstRow, moveTo, rowsNear } from './rows';
 
 interface FileListProps {
   conv: Converter;
   selected: UploadedFileItem;
+  /** Of the window. The list is never higher. */
+  height: number;
   /** Files are being dragged over the window. */
   reaching: boolean;
   onAdd: () => void;
@@ -27,12 +31,14 @@ export const isBusy = (item: UploadedFileItem) => item.status === 'converting' |
 export const pictureOf = (format: string, category: string, previewUrl: string | undefined): string | null =>
   previewUrl && (category === 'image' || category === 'video' || format === 'pdf') ? previewUrl.replace('/api/preview/', '/api/picture/') : null;
 
-export function FileList({ conv, selected, reaching, onAdd, onMade }: FileListProps) {
-  const { items } = conv;
-  const list = useRef<HTMLUListElement>(null);
-  const ids = items.map((i) => i.id);
+/** What the rows show. It changes with every step of a conversion, the rows themselves do not. */
+const Items = createContext<UploadedFileItem[]>([]);
 
-  const focusRow = (id: string) => requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-file="${id}"]`)?.focus());
+export function FileList({ conv, selected, height, reaching, onAdd, onMade }: FileListProps) {
+  const { items } = conv;
+  // Stays the same array until files come, go or change places
+  const order = useRef<string[]>([]);
+  if (items.length !== order.current.length || items.some((item, i) => item.id !== order.current[i])) order.current = items.map((i) => i.id);
 
   return (
     <div className="panel rise from-left relative z-10 flex max-h-full w-[264px] shrink-0 flex-col self-start">
@@ -46,47 +52,9 @@ export function FileList({ conv, selected, reaching, onAdd, onMade }: FileListPr
           {tr('添加', 'Add')}
         </button>
       </div>
-      <Reorder.Group
-        ref={list}
-        as="ul"
-        axis="y"
-        values={ids}
-        onReorder={conv.reorderItems}
-        role="listbox"
-        aria-label={tr('文件', 'Files')}
-        className="edge-fade relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-2 [scrollbar-width:none]"
-        onKeyDown={(e) => {
-          const at = ids.indexOf(selected.id);
-          const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
-          if (step) {
-            e.preventDefault();
-            const next = at + step;
-            if (next < 0 || next >= ids.length) return;
-            if (e.altKey) {
-              const order = [...ids];
-              [order[at], order[next]] = [order[next], order[at]];
-              conv.reorderItems(order);
-            } else {
-              conv.setSelectedId(ids[next]);
-              focusRow(ids[next]);
-            }
-          } else if (e.key === 'Delete' || e.key === 'Backspace') {
-            e.preventDefault();
-            const next = ids[at + 1] ?? ids[at - 1];
-            conv.removeItem(selected.id);
-            if (next) {
-              conv.setSelectedId(next);
-              focusRow(next);
-            }
-          }
-        }}
-      >
-        <AnimatePresence initial={false} mode="popLayout">
-          {items.map((item, i) => (
-            <FileRow key={item.id} item={item} place={i} selected={item.id === selected.id} movable={items.length > 1} conv={conv} />
-          ))}
-        </AnimatePresence>
-      </Reorder.Group>
+      <Items.Provider value={items}>
+        <Rows ids={order.current} selected={selected.id} height={height} onSelect={conv.setSelectedId} onRemove={conv.removeItem} onReorder={conv.reorderItems} />
+      </Items.Provider>
       <AnimatePresence>
         {reaching && (
           <motion.p
@@ -105,7 +73,155 @@ export function FileList({ conv, selected, reaching, onAdd, onMade }: FileListPr
   );
 }
 
-function FileRow({ item, place, selected, movable, conv }: { item: UploadedFileItem; place: number; selected: boolean; movable: boolean; conv: Converter }) {
+interface RowsProps {
+  ids: string[];
+  selected: string;
+  height: number;
+  onSelect: (id: string) => void;
+  onRemove: (id: string) => void;
+  onReorder: (ids: string[]) => void;
+}
+
+const fileAt = (e: SyntheticEvent) => (e.target as Element).closest<HTMLElement>('[data-file]')?.dataset.file;
+
+/** Only the rows near the visible part are in the page, empty space stands for the others. Short lists are there as a whole. */
+const Rows = memo(function Rows({ ids, selected, height, onSelect, onRemove, onReorder }: RowsProps) {
+  const list = useRef<HTMLUListElement>(null);
+  const [first, setFirst] = useState(0);
+  // The rows that were last pressed and focused are not taken away from under the pointer and the keyboard.
+  // Pressing draws the rows again, which tells Reorder where they are.
+  const [pressed, setPressed] = useState<string>();
+  const focused = useRef<string>(undefined);
+
+  // Files that were here before do not come in again when they are scrolled into view
+  const known = useRef(new Set(ids));
+  useEffect(() => {
+    known.current = new Set(ids);
+  }, [ids]);
+
+  const focusRow = (id: string) => requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-file="${id}"]`)?.focus());
+  const at = ids.indexOf(selected);
+  const inUse = [selected, pressed, focused.current].map((id) => (id === undefined ? -1 : ids.indexOf(id)));
+  const shown = rowsNear(ids.length, first, height, inUse);
+
+  return (
+    <Reorder.Group
+      ref={list}
+      as="ul"
+      axis="y"
+      values={ids}
+      onReorder={(next) => onReorder(pressed === undefined ? next : moveTo(ids, pressed, next.indexOf(pressed)))}
+      role="listbox"
+      aria-label={tr('文件', 'Files')}
+      className="edge-fade relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-2 [scrollbar-width:none]"
+      onPointerDownCapture={(e) => setPressed(fileAt(e))}
+      onFocusCapture={(e) => (focused.current = fileAt(e))}
+      onScroll={(e) => {
+        const now = firstRow(e.currentTarget.scrollTop);
+        if (now !== first) flushSync(() => setFirst(now)); // before the empty part is painted
+      }}
+      onKeyDown={(e) => {
+        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+        if (step) {
+          e.preventDefault();
+          const next = at + step;
+          if (next < 0 || next >= ids.length) return;
+          if (e.altKey) {
+            onReorder(moveTo(ids, selected, next));
+          } else {
+            onSelect(ids[next]);
+            focusRow(ids[next]);
+          }
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          const next = ids[at + 1] ?? ids[at - 1];
+          onRemove(selected);
+          if (next) {
+            onSelect(next);
+            focusRow(next);
+          }
+        }
+      }}
+    >
+      <AnimatePresence initial={false} mode="popLayout" custom={ids}>
+        {shown.map((place, i) => (
+          <FileRow
+            key={ids[place]}
+            id={ids[place]}
+            place={place}
+            of={ids.length}
+            gap={place - 1 - (shown[i - 1] ?? -1)}
+            fresh={!known.current.has(ids[place])}
+            selected={place === at}
+            onSelect={onSelect}
+            onRemove={onRemove}
+          />
+        ))}
+      </AnimatePresence>
+      {/* As high as all rows together. It does not change while scrolling, so the list stays where it is */}
+      {shown.length < ids.length && <li role="presentation" className="pointer-events-none absolute left-0 top-0 w-px" style={{ height: ids.length * ROW + 8 }} />}
+    </Reorder.Group>
+  );
+});
+
+interface FileRowProps extends Pick<RowsProps, 'onSelect' | 'onRemove'> {
+  id: string;
+  place: number;
+  of: number;
+  /** How many rows before this one are not in the page. */
+  gap: number;
+  /** Was just added. */
+  fresh: boolean;
+  selected: boolean;
+}
+
+function FileRow({ id, place, of, gap, fresh, selected, onSelect, onRemove }: FileRowProps) {
+  const present = useIsPresent();
+  const ids = usePresenceData() as string[];
+  // Only files that are removed fade out, not those that are scrolled away
+  if (!present && (gap > 0 || ids.includes(id))) return null;
+  const movable = of > 1;
+
+  return (
+    <Reorder.Item
+      as="li"
+      value={id}
+      drag={movable ? 'y' : false}
+      role="option"
+      aria-selected={selected}
+      aria-setsize={of}
+      aria-posinset={place + 1}
+      tabIndex={selected ? 0 : -1}
+      data-file={id}
+      onPointerDown={() => onSelect(id)}
+      onFocus={(e) => e.target === e.currentTarget && onSelect(id)}
+      title={movable ? tr('拖动可以调整顺序', 'Drag to change the order') : undefined}
+      initial={fresh && { opacity: 0, x: -28 }}
+      animate={{ opacity: 1, x: 0, transition: { duration: 0.42, ease: EASE, delay: Math.min(place, 12) * 0.035 } }}
+      exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.14 } }}
+      whileDrag={{ scale: 1.03, zIndex: 2 }}
+      transition={SETTLE}
+      // Without a transition, which reduced motion gives to everything: it would leave the row in its old place for a moment
+      style={gap > 0 ? { marginTop: gap * ROW } : undefined}
+      className="group relative flex h-[60px] items-center gap-3 rounded-[14px] py-2 pl-2 pr-3 -outline-offset-2 transition-none"
+    >
+      {selected && <motion.span layoutId="chosen file" transition={SETTLE} className="absolute inset-0 rounded-[14px] bg-well" />}
+      <span className="absolute inset-0 rounded-[14px] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-aria-[selected=false]:bg-[color-mix(in_srgb,var(--well)_60%,transparent)]" />
+      <RowOf id={id} place={place} onRemove={onRemove} />
+    </Reorder.Item>
+  );
+}
+
+/** Picks the file out of the list, so that a change to one draws one row. */
+function RowOf({ id, place, onRemove }: { id: string; place: number; onRemove: (id: string) => void }) {
+  const items = useContext(Items);
+  const last = useRef<UploadedFileItem>(null);
+  const item = items[place]?.id === id ? items[place] : (items.find((i) => i.id === id) ?? last.current);
+  last.current = item; // still shown while it fades out
+  return item && <RowContent item={item} onRemove={onRemove} />;
+}
+
+const RowContent = memo(function RowContent({ item, onRemove }: { item: UploadedFileItem; onRemove: (id: string) => void }) {
   const target = { format: item.targetFormat, category: categoryOf(item.targetFormat) };
   const done = item.status === 'done' && !item.paramsDirty;
   const share = done ? 100 : item.status === 'converting' ? item.progress : 0;
@@ -113,26 +229,7 @@ function FileRow({ item, place, selected, movable, conv }: { item: UploadedFileI
   const picture = pictureOf(item.sourceFormat, item.category, item.previewUrl);
 
   return (
-    <Reorder.Item
-      as="li"
-      value={item.id}
-      drag={movable ? 'y' : false}
-      role="option"
-      aria-selected={selected}
-      tabIndex={selected ? 0 : -1}
-      data-file={item.id}
-      onPointerDown={() => conv.setSelectedId(item.id)}
-      onFocus={(e) => e.target === e.currentTarget && conv.setSelectedId(item.id)}
-      title={movable ? tr('拖动可以调整顺序', 'Drag to change the order') : undefined}
-      initial={{ opacity: 0, x: -28 }}
-      animate={{ opacity: 1, x: 0, transition: { duration: 0.42, ease: EASE, delay: Math.min(place, 12) * 0.035 } }}
-      exit={{ opacity: 0, scale: 0.94, transition: { duration: 0.14 } }}
-      whileDrag={{ scale: 1.03, zIndex: 2 }}
-      transition={SETTLE}
-      className="group relative flex items-center gap-3 rounded-[14px] py-2 pl-2 pr-3 -outline-offset-2"
-    >
-      {selected && <motion.span layoutId="chosen file" transition={SETTLE} className="absolute inset-0 rounded-[14px] bg-well" />}
-      <span className="absolute inset-0 rounded-[14px] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-aria-[selected=false]:bg-[color-mix(in_srgb,var(--well)_60%,transparent)]" />
+    <>
       <span className="relative size-11 shrink-0">
         <FormIcon format={item.sourceFormat} category={item.category} size={44} picture={picture} className={share > 0 && share < 100 ? 'opacity-45' : ''} />
         <span
@@ -173,14 +270,14 @@ function FileRow({ item, place, selected, movable, conv }: { item: UploadedFileI
         aria-label={tr(`移除 ${item.originalName}`, `Remove ${item.originalName}`)}
         title={tr('移除', 'Remove')}
         onPointerDown={(e) => e.stopPropagation()}
-        onClick={() => conv.removeItem(item.id)}
+        onClick={() => onRemove(item.id)}
         className="absolute right-2 top-1.5 grid size-6 place-items-center rounded-lg bg-sheet text-soft opacity-0 shadow-[var(--lid-shadow)] transition-[opacity,color,scale] duration-150 hover:text-ink active:scale-90 group-hover:opacity-100"
       >
         <X size={12} weight="bold" />
       </button>
-    </Reorder.Item>
+    </>
   );
-}
+});
 
 /** Several pictures or PDFs can become one PDF. */
 function CombineButton({ conv, onMade }: { conv: Converter; onMade: (record: HistoryRecord) => void }) {
@@ -233,29 +330,17 @@ function CombineButton({ conv, onMade }: { conv: Converter; onMade: (record: His
               onChange={setKind}
             />
           )}
-          <div className="-mx-2 max-h-52 overflow-y-auto">
-            {files.map((f) => (
-              <button
-                key={f.id}
-                type="button"
-                role="checkbox"
-                aria-checked={!left.has(f.id)}
-                className="menu-item min-h-9 py-1.5"
-                onClick={() =>
-                  setLeft((prev) => {
-                    const next = new Set(prev);
-                    if (!next.delete(f.id)) next.add(f.id);
-                    return next;
-                  })
-                }
-              >
-                <span className="tick">
-                  <CheckMark />
-                </span>
-                <span className="min-w-0 truncate">{f.originalName}</span>
-              </button>
-            ))}
-          </div>
+          <Parts
+            files={files}
+            left={left}
+            onToggle={(id) =>
+              setLeft((prev) => {
+                const next = new Set(prev);
+                if (!next.delete(id)) next.add(id);
+                return next;
+              })
+            }
+          />
           {shown === 'image' && (
             <>
               <Setting label={tr('页面', 'Page')}>
@@ -289,6 +374,22 @@ function CombineButton({ conv, onMade }: { conv: Converter; onMade: (record: His
           </button>
         </div>
       </Popover>
+    </div>
+  );
+}
+
+/** By itself, so that a long list is made only while it is open. */
+function Parts({ files, left, onToggle }: { files: UploadedFileItem[]; left: Set<string>; onToggle: (id: string) => void }) {
+  return (
+    <div className="-mx-2 max-h-52 overflow-y-auto">
+      {files.map((f) => (
+        <button key={f.id} type="button" role="checkbox" aria-checked={!left.has(f.id)} className="menu-item min-h-9 py-1.5" onClick={() => onToggle(f.id)}>
+          <span className="tick">
+            <CheckMark />
+          </span>
+          <span className="min-w-0 truncate">{f.originalName}</span>
+        </button>
+      ))}
     </div>
   );
 }
