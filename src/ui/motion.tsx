@@ -33,11 +33,15 @@ export function Digits({ value, className = '' }: { value: string; className?: s
 /** Replaces its content; for a moment both are there, blurred into each other. */
 export function Swap({ id, block, className = '', inner = '', children }: { id: string; block?: boolean; className?: string; inner?: string; children: ReactNode }) {
   const [Outer, Inner] = block ? (['div', motion.div] as const) : (['span', motion.span] as const);
+  // What is there first does not animate in, and Motion keeps to that: coming back while others are still going, it would stay
+  // invisible. So it has a key of its own, and a new one comes instead.
+  const [first, setFirst] = useState<string | null>(id);
+  if (first !== null && first !== id) setFirst(null);
   return (
     <Outer className={`relative ${block ? '' : 'inline-grid'} ${className}`}>
       <AnimatePresence mode="popLayout" initial={false}>
         <Inner
-          key={id}
+          key={id === first ? `first ${id}` : id}
           className={inner || (block ? '' : 'inline-flex items-center gap-[inherit]')}
           initial={{ opacity: 0, y: 8, filter: 'blur(3px)' }}
           animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
