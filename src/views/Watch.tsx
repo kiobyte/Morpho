@@ -11,6 +11,7 @@ import { Choice, IconButton, Switch, SwitchLine, Tick, isComposing } from '../ui
 import { useAccent } from '../ui/accent';
 import { Confirm, Popover } from '../ui/layers';
 import { Digits, SETTLE } from '../ui/motion';
+import { withActivity } from '../../shared/watchActivity';
 import { formatRelativeTime } from '../utils/formatUtils';
 import { listen, runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
@@ -82,7 +83,7 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
       if (!event) return void load(); // what happened before is not told again
       if (event.type !== 'watch') return;
       const { activity } = event;
-      setActivity((prev) => [activity, ...prev.filter((x) => x.id !== activity.id)].slice(0, 60));
+      setActivity((prev) => withActivity(prev, activity, 60));
       if (activity.status === 'done') soundEngine.playComplete();
       // Counts and states of the rules change along with it
       if (activity.status !== 'converting') void load();
@@ -325,10 +326,12 @@ function Rule({
   const shown = busy ? rule.targetFormat : source;
   const problem =
     rule.state === 'folder-missing'
-      ? tr('找不到这个文件夹，可能被移走了，或者磁盘没有连接。它回来以后会自动继续。', 'The folder is not there. It may have been moved, or its drive is not connected. Watching goes on when it is back.')
+      ? tr('打不开这个文件夹：可能被移走了、磁盘没有连接，或者没有权限。恢复以后会自动继续。', 'The folder cannot be opened. It may have been moved, its drive may not be connected, or there is no permission. Watching goes on when it is back.')
       : rule.state === 'preset-missing'
         ? tr('用到的预设已经删掉了，重新选一个要变成的格式。', 'Its preset was deleted. Choose again what files should turn into.')
-        : null;
+        : rule.waiting
+          ? tr(`${rule.waiting.count} 个文件还没转成：${rule.waiting.reason}。`, `${plural(rule.waiting.count, 'file')} not converted yet. ${said(rule.waiting.reason)}.`)
+          : null;
 
   return (
     <div className="group flex items-start gap-4 rounded-[18px] px-4 py-4 transition-colors duration-150 hover:bg-well">
@@ -616,7 +619,7 @@ function Activity({ event, rule }: { event: WatchActivityEvent; rule?: WatchRule
   const format = event.status === 'done' && event.outputName ? (event.outputName.split('.').pop()?.toLowerCase() ?? '') : (rule?.targetFormat ?? 'png');
   const id = rule && event.outputName?.toLowerCase().endsWith(labelOf(rule.targetFormat).toLowerCase()) ? rule.targetFormat : format;
   const text = {
-    detected: tr('写入中，等它写完', 'Being written, waiting for it to finish'),
+    detected: event.error ? said(event.error) : tr('写入中，等它写完', 'Being written, waiting for it to finish'),
     converting: tr('正在转换', 'Converting'),
     done: event.outputName ?? '',
     skipped: event.error ? said(event.error) : tr('跳过了', 'Skipped'),

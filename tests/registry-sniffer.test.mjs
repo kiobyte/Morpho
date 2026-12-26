@@ -167,6 +167,10 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
     await fs.writeFile(txtPath, '普通会议纪要文本。\n第二行内容。', 'utf-8');
     assert.equal((await sniffFileFormat(txtPath, 'notes.txt')).formatId, 'txt');
 
+    const aboutTags = path.join(workDir, 'tags.txt');
+    await fs.writeFile(aboutTags, 'ID3 tags are what music players show.');
+    assert.equal((await sniffFileFormat(aboutTags, 'tags.txt')).formatId, 'txt');
+
     const emptyTxt = path.join(workDir, 'empty.txt');
     await fs.writeFile(emptyTxt, '', 'utf-8');
     assert.equal((await sniffFileFormat(emptyTxt, 'empty.txt')).formatId, 'txt');

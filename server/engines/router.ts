@@ -31,6 +31,7 @@ import {
 import { readTextFile, readTextStart } from './textDecoding.js';
 import { ocrImageToDocument } from './ocrEngine.js';
 import { withPdfDocument } from './pdfiumEngine.js';
+import { renameWhenFree } from './safeFiles.js';
 import { convertEncodingOrUtility } from './encodeEngine.js';
 import {
   compressPdf,
@@ -472,7 +473,7 @@ export class ConversionManager {
       if (returnedFormat && returnedFormat !== targetFormat) {
         actualDef = FORMAT_BY_ID[returnedFormat];
         const renamed = path.join(resolvedOutputsRoot, `${jobId}.${actualDef.ext}`);
-        await fs.rename(outputPath, renamed);
+        await renameWhenFree(outputPath, renamed);
         outputPath = renamed;
       }
 

@@ -1,10 +1,26 @@
 import fs from 'node:fs/promises';
 import { constants as fsConstants, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { nanoid } from 'nanoid';
 
-/** Copies a result into `destDir`, creating it if needed. Never replaces a file: a taken name becomes "name (1).ext". */
-export async function copyWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
+const inTheWay = (err: unknown) => ['EPERM', 'EACCES', 'EBUSY'].includes((err as NodeJS.ErrnoException).code ?? '');
+
+/** Windows lets nobody replace or move a file while a virus scanner, a backup or a search index has it open, which is soon over. */
+export async function renameWhenFree(from: string, to: string, wanted = () => true): Promise<void> {
+  for (let wait = 20; wanted(); wait *= 2) {
+    try {
+      return await fs.rename(from, to);
+    } catch (err) {
+      if (!inTheWay(err) || wait > 640) throw err;
+    }
+    await sleep(wait);
+  }
+  await fs.rm(from, { force: true });
+}
+
+/** Creates a file in `destDir`, which is made if needed. Never replaces one: a taken name becomes "name (1).ext". */
+async function createWithoutOverwrite(destDir: string, fileName: string, create: (candidate: string) => Promise<void>): Promise<string> {
   const root = path.resolve(destDir);
   await fs.mkdir(root, { recursive: true });
   const safeName = path.basename(fileName.replace(/\0/g, '').trim()) || 'mutabo-output';
@@ -16,12 +32,56 @@ export async function copyWithoutOverwrite(srcPath: string, destDir: string, fil
     if (path.dirname(candidate) !== root) throw new Error('非法的目标写入路径');
     try {
       // Exclusive creation: two conversions finishing together must not pick the same free name
-      await fs.copyFile(srcPath, candidate, fsConstants.COPYFILE_EXCL);
+      await create(candidate);
       return candidate;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     }
   }
+}
+
+/** Copying more than this takes long enough to be interrupted. */
+const LARGE_FILE = 4 * 1024 * 1024;
+
+/** Copies a result into `destDir`. It gets its name once it is complete, so that a sudden end leaves no half file that looks like a result. */
+export async function copyWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
+  if ((await fs.stat(srcPath)).size > LARGE_FILE) {
+    await fs.mkdir(destDir, { recursive: true });
+    const copy = path.join(destDir, `.${nanoid(10)}.part`);
+    try {
+      await fs.copyFile(srcPath, copy, fsConstants.COPYFILE_EXCL);
+      return await moveWithoutOverwrite(copy, destDir, fileName);
+    } catch (err) {
+      await fs.unlink(copy).catch(() => {});
+      if (!inTheWay(err)) throw err;
+    }
+  }
+  return createWithoutOverwrite(destDir, fileName, (candidate) => fs.copyFile(srcPath, candidate, fsConstants.COPYFILE_EXCL));
+}
+
+/** Puts a copy of `srcPath` in the place of `destPath`, which stays as it is until the copy is complete. */
+export async function replaceWithCopy(srcPath: string, destPath: string): Promise<void> {
+  const copy = path.join(path.dirname(destPath), `.${nanoid(10)}.part`);
+  try {
+    await fs.copyFile(srcPath, copy, fsConstants.COPYFILE_EXCL);
+    await renameWhenFree(copy, destPath);
+  } catch (err) {
+    await fs.unlink(copy).catch(() => {});
+    throw err;
+  }
+}
+
+/** Moves a file within its disk. It stays where it is when that fails. */
+export async function moveWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
+  // Renaming replaces whatever has the name, so an empty file takes the free name first
+  const dest = await createWithoutOverwrite(destDir, fileName, async (candidate) => (await fs.open(candidate, 'wx')).close());
+  try {
+    await renameWhenFree(srcPath, dest);
+  } catch (err) {
+    await fs.unlink(dest).catch(() => {});
+    throw err;
+  }
+  return dest;
 }
 
 /**
@@ -81,8 +141,7 @@ export class JsonListFile {
       const tmp = `${this.filePath}.${nanoid(6)}.tmp`;
       try {
         await fs.writeFile(tmp, snapshot, 'utf-8');
-        if (this.closed) await fs.rm(tmp, { force: true });
-        else await fs.rename(tmp, this.filePath);
+        await renameWhenFree(tmp, this.filePath, () => !this.closed);
       } catch (err) {
         await fs.rm(tmp, { force: true }).catch(() => {});
         throw err;
@@ -98,8 +157,49 @@ export class JsonListFile {
     if (this.unsavedProblem) return;
     try {
       const tmp = `${this.filePath}.${nanoid(6)}.tmp`;
-      writeFileSync(tmp, JSON.stringify(list), 'utf-8');
-      renameSync(tmp, this.filePath);
+      writeFileSync(tmp, JSON.stringify(list, null, this.label ? 2 : undefined), 'utf-8');
+      for (let tries = 1; ; tries++) {
+        try {
+          return renameSync(tmp, this.filePath);
+        } catch (err) {
+          if (!inTheWay(err) || tries === 10) throw err;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+        }
+      }
     } catch {}
+  }
+}
+
+/** What was added to a list since it was last saved as a whole, a line for each. It is there even if Mutabo is ended a moment later. */
+export class LineFile {
+  private lines: string[] = [];
+  private queue: Promise<void> = Promise.resolve();
+
+  constructor(private readonly filePath: string) {}
+
+  async load(): Promise<unknown[]> {
+    const text = await fs.readFile(this.filePath, 'utf-8').catch(() => '');
+    return text.split('\n').flatMap((line) => {
+      try {
+        return [JSON.parse(line)];
+      } catch {
+        return []; // empty, or cut short by the end
+      }
+    });
+  }
+
+  add(entry: unknown): void {
+    const line = `${JSON.stringify(entry)}\n`;
+    this.lines.push(line);
+    this.queue = this.queue.then(() => fs.appendFile(this.filePath, line)).catch(() => {});
+  }
+
+  /** Call the result once a list with everything up to now has been saved. */
+  mark(): () => void {
+    const covered = this.lines.length;
+    return () => {
+      this.lines.splice(0, covered);
+      this.queue = this.queue.then(() => fs.writeFile(this.filePath, this.lines.join(''))).catch(() => {});
+    };
   }
 }

@@ -369,6 +369,8 @@ export interface WatchRule {
   namingTemplate?: string;
   /** Only present in API responses. */
   state?: WatchRuleState;
+  /** Only present in API responses: files that something stands in the way of, and are tried again by themselves. */
+  waiting?: { count: number; reason: string };
   processedCount: number;
   lastTriggeredAt?: number;
   createdAt: number;

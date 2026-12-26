@@ -312,7 +312,8 @@ export async function sniffFileFormat(
   }
 
   // MP3: ID3 tag or MPEG Layer 3 sync word
-  if (head.length >= 3 && head.subarray(0, 3).toString('ascii') === 'ID3') {
+  // The tag goes on with its version and its size, in bytes that no text has there
+  if (head.length >= 10 && head.subarray(0, 3).toString('ascii') === 'ID3' && head[3] < 0x10 && head[4] < 0x10 && head.subarray(6, 10).every((byte) => byte < 0x80)) {
     return finalize('mp3', 'signature', 'MP3 音频文件头 (ID3)', 'MP3 ID3 header', originalName);
   }
   if (head.length >= 2 && head[0] === 0xff && (head[1] === 0xfb || head[1] === 0xf3 || head[1] === 0xf2 || head[1] === 0xfa)) {
