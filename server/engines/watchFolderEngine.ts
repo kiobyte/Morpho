@@ -980,8 +980,7 @@ export class WatchFolderManager {
     if (this.isInsideOutputDir(absPath, rule)) return;
 
     const key = `${ruleId}::${absPath}`;
-    const existing = this.pendingDebounce.get(key);
-    if (existing) clearTimeout(existing);
+    if (this.pendingDebounce.has(key)) return; // starting anew would put it off for as long as it is found again and again
 
     const timer = setTimeout(() => {
       this.pendingDebounce.delete(key);
