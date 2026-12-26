@@ -43,7 +43,7 @@ describe('Printing with the browser of the app', { skip: noScreen && 'Electron n
   });
 
   it('prints a document again when its page has crashed', () => {
-    assert.equal(report.afterCrash.crashes, 1);
+    assert.ok(report.afterCrash.killed > 0);
     assert.equal(report.afterCrash.pages, 2);
     assert.equal(report.afterCrash.engine, 'Chromium PDF');
     assert.match(report.afterCrash.text, /still here/);

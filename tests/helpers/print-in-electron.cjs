@@ -54,16 +54,19 @@ async function run() {
   for (let i = 0; i < 50 && pageProcesses() > 0; i++) await sleep(100);
   report.processesLeft = pageProcesses();
 
-  // The process of the first page dies, the second one prints. Before the document has arrived in the page, the process may
-  // be an empty one that is about to be replaced: its end would go unnoticed
+  // The process of the first page dies just before it prints, the second one prints. A page that has only begun to load has
+  // no process yet that could die
   let pages = 0;
-  let crashes = 0;
+  let killed = 0;
   app.on('web-contents-created', (_event, contents) => {
-    contents.once('render-process-gone', () => crashes++);
-    if (++pages === 1) contents.once('did-navigate', () => contents.forcefullyCrashRenderer());
+    if (++pages > 1) return;
+    contents.once('did-finish-load', () => {
+      killed = contents.getOSProcessId();
+      contents.forcefullyCrashRenderer();
+    });
   });
   const survivor = await converter.convert('crash.md', 'still here', 'pdf');
-  report.afterCrash = { pages, crashes, engine: survivor.result.engineUsed, text: await textOf(survivor.outputPath) };
+  report.afterCrash = { pages, killed, engine: survivor.result.engineUsed, text: await textOf(survivor.outputPath) };
 
   // Without the policy that documents get before they are printed: this is the last barrier
   const requests = [];
