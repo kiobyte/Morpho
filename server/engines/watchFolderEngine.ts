@@ -572,7 +572,7 @@ export class WatchFolderManager {
     if (!rule || !this.isActive(rule)) return;
     try {
       const folderEvent = { ruleId, ruleName: rule.name, sourcePath: rule.watchDir, fileName: path.basename(rule.watchDir) || rule.watchDir };
-      const available = await this.isAvailable(rule.watchDir);
+      const available = await this.isAvailable(rule);
       if (!this.isActive(rule)) return;
       if (!available) {
         this.closeNativeWatcher(ruleId);
@@ -614,11 +614,12 @@ export class WatchFolderManager {
   }
 
   /** The first call of every poll, and the one that takes long while a share is out of reach. */
-  private isAvailable(dir: string): Promise<boolean> {
+  private isAvailable(rule: WatchRule): Promise<boolean> {
+    const dir = rule.watchDir;
     const drive = process.platform === 'win32' ? pathKey(path.parse(dir).root) : dir;
     let calls = this.driveCalls.get(drive);
     if (!calls) this.driveCalls.set(drive, (calls = new Semaphore(CALLS_PER_FOLDER)));
-    return calls.run(() => this.folderCalls.run(() => isDirectory(dir)));
+    return calls.run(() => this.folderCalls.run(async () => this.isActive(rule) && isDirectory(dir)));
   }
 
   private openNativeWatcher(rule: WatchRule): void {

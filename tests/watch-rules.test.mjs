@@ -219,7 +219,7 @@ describe('Watch rules', { concurrency: true }, () => {
     const before = calls.length;
     wake();
     await sleep(300);
-    assert.ok(calls.length <= before + 3, 'nothing goes on after closing');
+    assert.equal(calls.length, before, 'nothing goes on after closing, also not for the folders that were waiting for their turn');
   });
 
   it('follows a change of the rule while its folder is still being looked at', async () => {
