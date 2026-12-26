@@ -21,6 +21,7 @@ import {
 } from '../../shared/pipeline.js';
 import { formatOutputFilename } from '../../shared/namingTemplate.js';
 import { FORMAT_BY_ID, getCategoryForFormat } from '../registry/formats.js';
+import { reasonOf } from './plainFailure.js';
 import type { ConversionManager } from './router.js';
 import { runImageJob } from './imageJob.js';
 import { compressPdf, imagesToPdf, mergePdfs, splitPdf } from './pdfToolboxEngine.js';
@@ -643,7 +644,7 @@ export class PipelineEngine {
           });
         } catch (err) {
           if (signal.aborted) throw new ConversionCancelledError();
-          const msg = err instanceof Error ? err.message : '流水线步骤失败';
+          const msg = reasonOf(err, '流水线步骤失败');
           emit({ status: 'error', error: msg, message: `${stepLabel} 失败：${msg}` });
           throw err;
         }

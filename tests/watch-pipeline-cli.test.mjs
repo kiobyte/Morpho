@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
@@ -507,5 +508,28 @@ test('Standalone mutabo-cli: formats, info, image convert (crop+target-kb+waterm
     assert.equal(loadedMerged.getPageCount(), 3);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 }).catch(() => {});
+  }
+});
+
+test('Standalone mutabo-cli: stopped in the middle, it leaves neither files nor FFmpeg behind', { skip: process.platform === 'win32' && 'Windows ends a program without telling it' }, async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-cli-stop-'));
+  try {
+    const film = path.join(tmpDir, 'long.mp4');
+    await execFileAsync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=60', '-c:v', 'libx264', '-preset', 'ultrafast', film]);
+    const work = path.join(tmpDir, 'temp');
+    await fs.mkdir(work);
+    const cli = spawn(process.execPath, [path.join(PROJECT_ROOT, 'dist-server', 'cli', 'mutabo.js'), 'convert', film, '--to', 'webm'], { env: { ...process.env, TMPDIR: work } });
+    const ended = once(cli, 'exit');
+    const running = async () => (await execFileAsync('ps', ['-eo', 'stat,args'])).stdout.split('\n').filter((line) => line.includes(film) && !line.startsWith('Z') && /ffmpeg/.test(line)).length;
+    for (let i = 0; i < 100 && !(await running()); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(await running(), 1);
+    cli.kill('SIGTERM');
+    assert.deepEqual(await ended, [143, null]);
+    for (let i = 0; i < 30 && (await running()); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(await running(), 0);
+    assert.deepEqual(await fs.readdir(work), []);
+    assert.deepEqual((await fs.readdir(tmpDir)).sort(), ['long.mp4', 'temp']);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });

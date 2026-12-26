@@ -15,6 +15,8 @@ import { batchZip } from '../dist-server/server/engines/batchZip.js';
 import { imagesToPdf, mergePdfs } from '../dist-server/server/engines/pdfToolboxEngine.js';
 import { detectFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
 import { resolveFfmpegCommand, resolveFfprobeCommand } from '../dist-server/server/engines/ffmpegLocator.js';
+import { reasonOf } from '../dist-server/server/engines/plainFailure.js';
+import { toEnglish } from '../dist-server/shared/messages.js';
 import { createConverter } from './helpers/convert.mjs';
 
 const run = promisify(execFile);
@@ -254,5 +256,17 @@ describe('Sound and films', async () => {
     }
     const stream = await make('s.ts', '-i', path.join(dir, 'flat.mp4'), '-c', 'copy');
     assert.deepEqual((await convert('s.ts', stream, 'png', { frameTime: 0 })).result.warnings ?? [], []);
+  });
+});
+
+describe('What the system says when something fails', () => {
+  it('reaches the user in plain words', async () => {
+    const missing = await fs.readFile(path.join(import.meta.dirname, 'not', 'there')).catch((err) => err);
+    assert.match(reasonOf(missing, ''), /^文件或文件夹不在了/);
+    assert.match(toEnglish(reasonOf(missing, '')), /^The file or folder is gone/);
+    const full = Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+    assert.equal(reasonOf(full, ''), '磁盘空间不足');
+    assert.equal(reasonOf(Object.assign(new Error('D 盘满了'), { code: 'ENOSPC' }), ''), 'D 盘满了', 'words that are plain already stay');
+    assert.equal(reasonOf('?', '没成功'), '没成功');
   });
 });

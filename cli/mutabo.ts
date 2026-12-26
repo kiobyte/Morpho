@@ -193,14 +193,15 @@ async function main(): Promise<void> {
   const run = { info: runInfo, convert: runConvert, pdf: runPdf }[cmd];
   if (!run) throw new Error(`Unknown command: ${cmd} (see mutabo --help)`);
   const workTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-cli-'));
+  const manager = new ConversionManager(workTmp);
   for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]] as const) {
     process.once(signal, () => {
+      void manager.dispose(); // stops FFmpeg and the like at once
       rmSync(workTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       process.exit(code);
     });
   }
   try {
-    const manager = new ConversionManager(workTmp);
     await manager.init();
     await run(args, manager);
   } finally {
