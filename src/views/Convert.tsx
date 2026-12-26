@@ -458,24 +458,24 @@ function Done({
         </div>
       </div>
       <div className="mt-4 flex items-center justify-between gap-6">
-        <div className="-ml-3 flex">
+        <div className="flex shrink-0 gap-2">
           {saved ? (
-            <Also icon={<FolderOpen size={17} />} onClick={() => void conv.revealOutput(result)}>
+            <Also icon={<FolderOpen size={18} weight="bold" />} onClick={() => void conv.revealOutput(result)}>
               {tr('打开所在文件夹', 'Show in folder')}
             </Also>
           ) : (
-            <Also icon={<DownloadSimple size={17} />} onClick={() => void conv.saveOrDownloadResult(result)}>
+            <Also icon={<DownloadSimple size={18} weight="bold" />} onClick={() => void conv.saveOrDownloadResult(result)}>
               {tr('下载', 'Download')}
             </Also>
           )}
-          <Also icon={<Repeat size={17} />} onClick={onAgain}>
+          <Also icon={<Repeat size={18} weight="bold" />} onClick={onAgain}>
             {tr('换个格式再转', 'Another format')}
           </Also>
-          <Also icon={<ArrowClockwise size={17} />} onClick={() => void conv.chainOutputToInput(result.jobId)}>
+          <Also icon={<ArrowClockwise size={18} weight="bold" />} onClick={() => void conv.chainOutputToInput(result.jobId)}>
             {tr('拿结果接着转', 'Convert the result')}
           </Also>
           {finished.length > 1 && (
-            <Also icon={<Package size={17} />} onClick={() => void conv.downloadBatchZip()}>
+            <Also icon={<Package size={18} weight="bold" />} onClick={() => void conv.downloadBatchZip()}>
               {tr('打包成 ZIP', 'Pack into a ZIP')}
             </Also>
           )}
@@ -495,7 +495,7 @@ const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, '');
 
 function Also({ icon, onClick, children }: { icon: ReactNode; onClick: () => void; children: ReactNode }) {
   return (
-    <button type="button" className="btn h-10 rounded-full px-3 font-medium text-soft hover:text-ink" onClick={onClick}>
+    <button type="button" className="btn btn-raised h-10 rounded-full px-4" onClick={onClick}>
       {icon}
       {children}
     </button>
@@ -512,9 +512,9 @@ function AllFormats({ conv, item, groups }: { conv: Converter; item: UploadedFil
   const pdfTools = item.sourceFormat === 'pdf' && groups.some((g) => g.formats.some((f) => f.id === 'pdf'));
   return (
     <>
-      <button ref={button} type="button" aria-expanded={open} className="-my-1 -mr-2 flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] text-soft transition-colors hover:text-ink" onClick={() => setOpen(!open)}>
-        <SquaresFour size={15} />
-        {tr(`全部 ${groups.reduce((n, g) => n + g.formats.length, 0)} 种`, `All ${groups.reduce((n, g) => n + g.formats.length, 0)} formats`)}
+      <button ref={button} type="button" aria-expanded={open} className="btn btn-raised -my-2 shrink-0 rounded-full" onClick={() => setOpen(!open)}>
+        <SquaresFour size={17} weight="fill" />
+        {tr(`全部 ${groups.reduce((n, g) => n + g.formats.length, 0)} 种`, `All ${groups.reduce((n, g) => n + g.formats.length, 0)}`)}
       </button>
       <Popover anchor={button} open={open} side="below" align="end" width={480} label={tr('选择格式', 'Choose a format')} onClose={() => setOpen(false)}>
         <div className="space-y-3 p-2">
