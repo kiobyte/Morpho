@@ -19,6 +19,7 @@ import { parsePdfPageRange } from '../../shared/pdfRange.js';
 import { pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import { compressImagesInPlace } from './pdfImageCompressor.js';
+import { plainFailure } from './plainFailure.js';
 import { PdfPageCollector, dropUnreachableObjects } from './pdfPageCopy.js';
 import { PdfPasswordRequiredError, withPdfDocument } from './pdfiumEngine.js';
 
@@ -267,6 +268,9 @@ export async function imagesToPdf(
           page.drawImage(embedded, { x, y, width: drawW, height: drawH });
         }
       }
+    } catch (err) {
+      const plain = plainFailure(err);
+      throw plain === err ? err : new Error(`「${imgInput.originalName}」已损坏或不完整，打不开`, { cause: err });
     } finally {
       if (decodeTempPath) {
         await fs.unlink(decodeTempPath).catch(() => {});

@@ -9,6 +9,10 @@ export interface MediaStream {
   isCover: boolean;
   isDefault: boolean;
   label: string;
+  /** In seconds, where the container says it for each track */
+  duration?: number;
+  /** Filmed upright: only a note in the file tells players to turn the picture. */
+  isTurned?: boolean;
   /** Of uncompressed and lossless audio; undefined for lossy codecs, which have no such thing. */
   bitDepth?: 16 | 24 | 32;
   isFloat?: boolean;
@@ -48,6 +52,8 @@ export async function probeStreams(filePath: string): Promise<MediaStream[]> {
         isCover: Boolean(s.disposition?.attached_pic),
         isDefault: Boolean(s.disposition?.default),
         label: name ? `${name} (${codecLabel})` : codecLabel,
+        ...(Number(s.duration) > 0 ? { duration: Number(s.duration) } : {}),
+        ...((s.side_data_list ?? []).some((d: Record<string, unknown>) => Number(d.rotation ?? 0) % 360 !== 0) ? { isTurned: true } : {}),
         ...(s.codec_type === 'audio' ? audioDepth(s) : {}),
       };
     });
@@ -80,6 +86,7 @@ export const REMUX_TARGETS = new Set(['mkv', ...Object.keys(COPYABLE)]);
 
 export function canCopyVideo(streams: MediaStream[], target: string): boolean {
   const video = streams.find((s) => s.type === 'video' && !s.isCover);
+  if (video?.isTurned && (target === 'mpegts' || target === 'flv')) return false; // these have no place for that note
   return Boolean(video && (target === 'mkv' || COPYABLE[target]?.video.includes(video.codec)));
 }
 
