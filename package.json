@@ -15,7 +15,7 @@
     "build": "vite build && tsc -p tsconfig.server.json && tsc -p tsconfig.electron.json && node scripts/emit-electron-cjs.mjs",
     "dist": "pnpm run build && electron-builder --win --x64 --dir --publish never",
     "dist:installer": "pnpm run build && electron-builder --win --x64 --publish never",
-    "dist:store": "pnpm run build && electron-builder --win appx --x64 --publish never",
+    "dist:store": "pnpm run build && electron-builder --win appx --x64 --publish never --config.toolsets.winCodeSign=1.1.0",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "pnpm run typecheck && pnpm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "notices": "node scripts/generate-third-party-notices.mjs",
