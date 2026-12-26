@@ -124,9 +124,8 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      - name: Measure memory
-        shell: pwsh
-        run: |
-          node node_modules/electron/install.js
-          & node_modules/electron/dist/electron.exe scripts/memcheck.cjs | Tee-Object -FilePath mem.txt
-          Get-Content mem.txt | Select-String -Pattern 'MB|ERR'
+      - name: Repeat the failed test
+        run: node scripts/flake.mjs 3
+
+      - name: Watch rules again and again
+        run: node --test tests/watch-rules.test.mjs
