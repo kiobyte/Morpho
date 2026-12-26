@@ -135,6 +135,8 @@ interface ProducedFile extends FileFingerprint {
 interface HandledFile {
   fingerprint: string; // "size:mtimeMs"
   output?: PreviousOutput;
+  /** Made by this rule, directly or through others. Only the latest results are in `producedFiles`, this stays. */
+  own?: boolean;
 }
 
 /** The files a rule has dealt with. Survives restarts, so that files added while Mutabo was closed are noticed. */
@@ -151,7 +153,7 @@ interface RuleMemory {
 
 interface StoredRuleMemory extends Omit<RuleMemory, 'files' | 'restored'> {
   ruleId: string;
-  files: Array<[relativePath: string, fingerprint: string, output?: PreviousOutput]>;
+  files: Array<[relativePath: string, fingerprint: string, output?: PreviousOutput | null, own?: boolean]>;
 }
 
 const fingerprintOf = (file: FileFingerprint): string => `${file.size}:${Math.floor(file.mtimeMs)}`;
@@ -280,7 +282,7 @@ export class WatchFolderManager {
         ...rest,
         restored: true,
         files: new Map(
-          files.map(([rel, fingerprint, output]) => [path.resolve(entry.watchDir, rel), { fingerprint, output }])
+          files.map(([rel, fingerprint, output, own]) => [path.resolve(entry.watchDir, rel), { fingerprint, output: output ?? undefined, own }])
         ),
       });
     }
@@ -307,7 +309,8 @@ export class WatchFolderManager {
       for (const [absPath, file] of files) {
         const fingerprint = this.inFlightFiles.has(`${rule.id}::${absPath}`) ? '' : file.fingerprint;
         const relativePath = path.relative(memory.watchDir, absPath);
-        stored.push(file.output ? [relativePath, fingerprint, file.output] : [relativePath, fingerprint]);
+        if (file.own) stored.push([relativePath, fingerprint, file.output ?? null, true]);
+        else stored.push(file.output ? [relativePath, fingerprint, file.output] : [relativePath, fingerprint]);
       }
       return [{ ruleId: rule.id, ...rest, files: stored }];
     });
@@ -328,14 +331,14 @@ export class WatchFolderManager {
     return this.memories.get(ruleId)?.files.get(absPath);
   }
 
-  private markHandled(rule: WatchRule, absPath: string, fingerprint: string): void {
+  private markHandled(rule: WatchRule, absPath: string, fingerprint: string, own = false): void {
     let memory = this.memories.get(rule.id);
     if (!memory) {
       memory = this.newMemory(rule);
       memory.current = false; // "scan existing" on a paused rule
       this.memories.set(rule.id, memory);
     }
-    memory.files.set(absPath, { ...memory.files.get(absPath), fingerprint });
+    memory.files.set(absPath, { fingerprint, output: memory.files.get(absPath)?.output, own });
     this.saveMemoriesSoon();
   }
 
@@ -367,6 +370,13 @@ export class WatchFolderManager {
   private producersOf(absPath: string, fingerprint: FileFingerprint): string[] {
     const produced = this.producedFiles.get(pathKey(absPath));
     return produced && sameFingerprint(produced, fingerprint) ? produced.ruleIds : [];
+  }
+
+  /** Whether the rule made this very file itself, directly or through other rules. */
+  private isOwnResult(ruleId: string, absPath: string, file: FileFingerprint): boolean {
+    const handled = this.handledFile(ruleId, absPath);
+    if (handled?.own && handled.fingerprint === fingerprintOf(file)) return true;
+    return this.producersOf(absPath, file).includes(ruleId);
   }
 
   private rememberProducedFile(absPath: string, fingerprint: FileFingerprint, ruleIds: string[]): void {
@@ -630,10 +640,10 @@ export class WatchFolderManager {
       if (!st) continue;
       const fingerprint = fingerprintOf(st);
       if (!resumes) {
-        fresh.files.set(absPath, { fingerprint, output: known?.output });
+        fresh.files.set(absPath, { fingerprint, output: known?.output, own: this.isOwnResult(rule.id, absPath, st) });
       } else {
         if (known) fresh.files.set(absPath, known);
-        const isNew = known?.fingerprint !== fingerprint && st.size > 0 && !this.producersOf(absPath, st).includes(rule.id);
+        const isNew = known?.fingerprint !== fingerprint && st.size > 0 && !this.isOwnResult(rule.id, absPath, st);
         if (isNew) added++;
       }
     }
@@ -654,7 +664,10 @@ export class WatchFolderManager {
         if (!st.isFile() || st.size === 0) continue;
         if (this.handledFile(rule.id, absPath)?.fingerprint === fingerprintOf(st)) continue;
         if (this.inFlightFiles.has(`${rule.id}::${absPath}`)) continue;
-        if (this.producersOf(absPath, st).includes(rule.id)) continue;
+        if (this.isOwnResult(rule.id, absPath, st)) {
+          this.markHandled(rule, absPath, fingerprintOf(st), true);
+          continue;
+        }
         this.scheduleCandidate(rule.id, absPath);
       } catch {}
     }
@@ -770,12 +783,14 @@ export class WatchFolderManager {
       }
       rule = this.rules.find((r) => r.id === ruleId) ?? rule; // may have been edited while waiting
 
-      const producers = this.producersOf(absPath, stable);
-      if (producers.includes(rule.id)) return null; // our own result, directly or through other rules
-
       const fingerprint = fingerprintOf(stable);
+      if (this.isOwnResult(rule.id, absPath, stable)) {
+        this.markHandled(rule, absPath, fingerprint, true);
+        return null;
+      }
       if (!forceScan && this.handledFile(rule.id, absPath)?.fingerprint === fingerprint) return null;
       this.markHandled(rule, absPath, fingerprint);
+      const producers = this.producersOf(absPath, stable);
       return await this.conversionSlots.run(() => this.convertForRule(rule!, absPath, fileName, stable, producers));
     } catch (err) {
       return this.emitActivity({
