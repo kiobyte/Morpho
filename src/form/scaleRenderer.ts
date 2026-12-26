@@ -37,8 +37,8 @@ export interface Scene extends View {
 }
 
 export interface ScaleRendering {
-  /** Every frame is a lot of work: nothing moves just for the looks. */
-  flat?: boolean;
+  /** Drawn by the processor. Every frame is a lot of work: nothing moves just for the looks. */
+  costly?: boolean;
   setPicture: (content: number, image: ImageBitmap | null) => void;
   resize: (width: number, height: number, density: number) => void;
   /** `data` is null as long as no scale has moved. */
@@ -305,10 +305,10 @@ const PROFILE: Array<[number, number]> = [
   [0, 0.42], [0.22, 0.78], [0.44, 0.98], [0.6, 1], [0.74, 0.92], [0.86, 0.73], [0.95, 0.45], [1, 0.0],
 ];
 
-function leafMesh(): { vertices: Float32Array; indices: Uint16Array } {
+function leafMesh(profile: typeof PROFILE): { vertices: Float32Array; indices: Uint16Array } {
   const vertices: number[] = [];
   const indices: number[] = [];
-  PROFILE.forEach(([t, half], row) => {
+  profile.forEach(([t, half], row) => {
     for (const u of [-1, -0.5, 0, 0.5, 1]) vertices.push(u, t, half);
     if (row === 0) return;
     const [a, b] = [(row - 1) * 5, row * 5];
@@ -323,6 +323,7 @@ type Program = { program: WebGLProgram; at: (name: string) => WebGLUniformLocati
 const COARSE = 12;
 
 export class ScaleRenderer implements ScaleRendering {
+  readonly costly: boolean;
   private readonly gl: WebGL2RenderingContext;
   private readonly scales: Program;
   private readonly leaves: Program;
@@ -340,7 +341,11 @@ export class ScaleRenderer implements ScaleRendering {
 
   /** Throws where WebGL 2 is not available. */
   constructor(private readonly canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: true, depth: true, powerPreference: 'high-performance' });
+    const wanted: WebGLContextAttributes = { alpha: true, premultipliedAlpha: true, antialias: true, depth: true, powerPreference: 'high-performance' };
+    let gl = canvas.getContext('webgl2', { ...wanted, failIfMajorPerformanceCaveat: true });
+    // Without a graphics card the processor does its work, and gets less of it
+    this.costly = !gl;
+    gl ??= canvas.getContext('webgl2', { ...wanted, antialias: false });
     if (!gl) throw new Error('WebGL 2 is not available');
     this.gl = gl;
     this.scales = this.build(VERTEX, FRAGMENT);
@@ -352,7 +357,7 @@ export class ScaleRenderer implements ScaleRendering {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instances);
     gl.bufferData(gl.ARRAY_BUFFER, SCALES * STRIDE * 4, gl.DYNAMIC_DRAW);
 
-    const { vertices, indices } = leafMesh();
+    const { vertices, indices } = leafMesh(this.costly ? PROFILE.filter((_, i) => ![1, 3, 5].includes(i)) : PROFILE);
     this.indexCount = indices.length;
     this.scaleArray = gl.createVertexArray();
     gl.bindVertexArray(this.scaleArray);

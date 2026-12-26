@@ -12,6 +12,7 @@ import { useAccent } from '../ui/accent';
 import { Confirm, Popover } from '../ui/layers';
 import { Digits, SETTLE } from '../ui/motion';
 import { formatRelativeTime } from '../utils/formatUtils';
+import { listen, runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
 import { BackgroundSwitches } from './BackgroundSwitches';
 import { folderName } from './Saving';
@@ -77,20 +78,20 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
 
   useEffect(() => {
     void load();
-    const stream = new EventSource('/api/watch/events');
-    stream.onmessage = (e) => {
-      const event = JSON.parse(e.data) as WatchActivityEvent;
-      setActivity((prev) => [event, ...prev.filter((x) => x.id !== event.id)].slice(0, 60));
-      if (event.status === 'done') soundEngine.playComplete();
+    return listen((event) => {
+      if (!event) return void load(); // what happened before is not told again
+      if (event.type !== 'watch') return;
+      const { activity } = event;
+      setActivity((prev) => [activity, ...prev.filter((x) => x.id !== activity.id)].slice(0, 60));
+      if (activity.status === 'done') soundEngine.playComplete();
       // Counts and states of the rules change along with it
-      if (event.status !== 'converting') void load();
-    };
-    return () => stream.close();
+      if (activity.status !== 'converting') void load();
+    });
   }, [load]);
 
-  const send = async (url: string, method: string, body?: object): Promise<{ rule?: WatchRule; events?: WatchActivityEvent[] } | null> => {
+  const settle = async (request: Promise<Response>): Promise<{ rule?: WatchRule; events?: WatchActivityEvent[] } | null> => {
     try {
-      const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) });
+      const res = await request;
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       await load();
@@ -100,6 +101,7 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
       return null;
     }
   };
+  const send = (url: string, method: string, body?: object) => settle(fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) }));
   const urlOf = (rule: WatchRule) => `/api/watch/rules/${encodeURIComponent(rule.id)}`;
 
   const create = async () => {
@@ -118,7 +120,9 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
     void send(urlOf(rule), 'PUT', body);
   };
   const scan = async (rule: WatchRule) => {
-    const data = await send(`${urlOf(rule)}/scan`, 'POST');
+    // It converts what is in the folder, which can take long
+    const jobId = `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    const data = await settle(runJob(`${urlOf(rule)}/scan`, jobId, { jobId }));
     if (!data) return;
     const done = (data.events ?? []).filter((e) => e.status === 'done').length;
     showToast(done > 0 ? tr(`转换了 ${done} 个文件`, `Converted ${plural(done, 'file')}`) : tr('没有新的文件', 'Nothing new in the folder'), done > 0 ? 'success' : 'info');

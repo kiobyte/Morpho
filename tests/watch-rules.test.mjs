@@ -98,6 +98,41 @@ describe('Watch rules', { concurrency: true }, () => {
     assert.equal(await count(path.dirname(child)), 2);
   });
 
+  it('knows its own results in the watched folder, however many others came after them', async () => {
+    const { watcher, presets, store } = await openManager('own');
+    const dir = await folder('own');
+    const rule = await watcher.create({ name: 'own', watchDir: dir, outputDir: dir, targetFormat: 'webp' });
+    const result = path.join(dir, 'a.webp');
+    await fs.writeFile(path.join(dir, 'a.png'), png);
+    assert.ok(await until(async () => (await count(dir)) === 2));
+    await sleep(3000);
+    const manyMore = (manager) => {
+      for (let i = 0; i < 5000; i++) manager.rememberProducedFile(path.join(dir, 'later', `${i}.webp`), { size: 1, mtimeMs: i }, ['another']);
+    };
+    const untouched = async (when) => assert.deepEqual((await list(dir)).sort(), ['a.png', 'a.webp'], when);
+
+    manyMore(watcher);
+    await sleep(6000);
+    await untouched('while watching');
+    await watcher.scanRuleNow(rule.id);
+    await untouched('when asked to convert what is there');
+    await watcher.update(rule.id, { enabled: false });
+    await watcher.update(rule.id, { enabled: true });
+    await watcher.scanRuleNow(rule.id);
+    await untouched('after a pause');
+
+    watcher.dispose();
+    const reopened = new WatchFolderManager(store, converter.manager, presets);
+    open.push(reopened);
+    await reopened.init();
+    await sleep(6000);
+    await reopened.scanRuleNow(rule.id);
+    await untouched('after a restart');
+
+    await fs.writeFile(result, await sharp(png).resize(20).webp().toBuffer());
+    assert.ok(await until(async () => (await count(dir)) === 3), 'a file that the user put in its place is a new one');
+  });
+
   it('waits for a folder that is missing at startup and picks it up when it appears', async () => {
     const { watcher, presets, store } = await openManager('usb');
     const drive = await folder('usb');

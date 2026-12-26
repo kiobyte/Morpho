@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import http from 'node:http';
 import { nanoid } from 'nanoid';
 import type {
@@ -14,6 +15,7 @@ import type {
   PdfImageEncoding,
   PdfImagePageSize,
   PdfSplitMode,
+  SoughtTool,
 } from '../shared/types.js';
 import {
   CONVERSION_MAP,
@@ -36,6 +38,8 @@ import {
   ConversionCancelledError,
   detectFfmpeg,
   detectHardwareEncoders,
+  ffmpegDetection,
+  hwEncoderDetection,
   resetFfmpegCache,
 } from './engines/mediaEngine.js';
 import { MissingToolError } from './engines/missingTool.js';
@@ -50,12 +54,14 @@ import {
   getSevenZipInstallState,
   installManagedSevenZip,
   resetSevenZipCache,
+  sevenZipDetection,
 } from './engines/sevenZipLocator.js';
-import { detectOcrCapabilities } from './engines/ocrEngine.js';
-import { detectLibreOffice } from './engines/officeLocator.js';
+import type { Detection } from './engines/detection.js';
+import { ocrDetection } from './engines/ocrEngine.js';
+import { libreOfficeDetection } from './engines/officeLocator.js';
 import { findHeadlessBrowser } from './engines/docEngine.js';
 import { generateSampleFile } from './engines/sampleFactory.js';
-import { buildBatchZip } from './engines/archiveEngine.js';
+import { batchZip } from './engines/batchZip.js';
 import { PresetStore, PresetValidationError, type CreatePresetInput } from './engines/presetStore.js';
 import {
   WatchFolderManager,
@@ -64,6 +70,9 @@ import {
 } from './engines/watchFolderEngine.js';
 import { PipelineEngine, PipelineValidationError } from './engines/pipelineEngine.js';
 import { copyWithoutOverwrite } from './engines/safeFiles.js';
+import { mapAtOnce } from './engines/mapAtOnce.js';
+import { describeSkipped, type SkippedFile } from '../shared/skippedFiles.js';
+import { LiveEvents, openEventStream } from './liveEvents.js';
 import type { PipelineStep, PipelineStepEvent, WatchActivityEvent } from '../shared/types.js';
 
 export interface MutaboServerHandle {
@@ -91,26 +100,17 @@ function decodeUploadedFilename(raw: string): string {
   }
 }
 
-interface SkippedFile {
-  name: string;
-  reason: string;
-}
-
 async function sniffOrSkip(filePath: string, name: string, skipped: SkippedFile[], mimeType?: string) {
   try {
     return await sniffFileFormat(filePath, name, mimeType);
   } catch (err) {
     if (err instanceof UnsupportedFileError) skipped.push({ name, reason: err.message });
-    else skipped.push({ name, reason: `无法读取（${describeWriteError(err)}）` });
+    else skipped.push(unreadable(name, err));
     return null;
   }
 }
 
-function describeSkipped(skipped: SkippedFile[]): string | undefined {
-  if (skipped.length === 0) return undefined;
-  const more = skipped.length > 1 ? `（另有 ${skipped.length - 1} 个文件也无法使用）` : '';
-  return `${skipped[0].name}：${skipped[0].reason}${more}`;
-}
+const unreadable = (name: string, err: unknown): SkippedFile => ({ name, reason: `无法读取（${describeWriteError(err)}）` });
 
 /** Why a folder could not be written to, in the user's words. */
 function describeWriteError(err: unknown): string {
@@ -175,6 +175,9 @@ const APP_CONTENT_POLICY = [
   "frame-ancestors 'none'",
 ].join('; ');
 
+/** Looking into a video or a sound takes a process of its own. More of them at once are hardly faster and hold up everything else. */
+const FILES_READ_AT_ONCE = 8;
+
 const TEMP_FILE_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 interface RequestError extends Error {
@@ -193,6 +196,15 @@ function describeRequestError(err: RequestError): { status: number; error: strin
   return { status, error: status === 404 ? '内容不存在' : status < 500 ? '请求无效' : '本地引擎内部错误' };
 }
 
+/** What Mutabo uses if this computer has it. */
+const SOUGHT: Record<SoughtTool, Pick<Detection<unknown>, 'known' | 'open' | 'get'>> = {
+  ffmpeg: ffmpegDetection,
+  gpu: hwEncoderDetection,
+  '7zip': sevenZipDetection,
+  ocr: ocrDetection,
+  libreoffice: libreOfficeDetection,
+};
+
 export async function startMutaboServer(options: {
   projectRoot: string;
   port?: number;
@@ -210,6 +222,8 @@ export async function startMutaboServer(options: {
     resetFfmpegCache();
     resetSevenZipCache();
   }
+  // Now, while there is no window yet: starting programs would hold up its first picture
+  for (const tool of Object.values(SOUGHT)) void tool.get();
   const app = express();
   let activePort = port;
 
@@ -317,41 +331,90 @@ export async function startMutaboServer(options: {
     };
   }
 
-  // 1. Capabilities (FFmpeg + GPU, 7-Zip, Native/Offline OCR, LibreOffice Bridge, Headless PDF)
-  app.get('/api/capabilities', async (_req, res) => {
-    const [ff, sz, ocr, lo] = await Promise.all([
-      detectFfmpeg(),
-      detectSevenZip(),
-      detectOcrCapabilities(),
-      detectLibreOffice(),
-    ]);
-    const hwEncoders = ff.available ? await detectHardwareEncoders() : [];
-    const chromePdf = Boolean(findHeadlessBrowser());
-    const totalPaths = Object.values(CONVERSION_MAP).reduce((acc, list) => acc + list.length, 0);
+  /** Takes in files where they are. What can be used and what cannot are both in the order of `paths`. */
+  async function registerPaths(paths: string[]) {
+    const read = await mapAtOnce(paths, FILES_READ_AT_ONCE, async (filePath) => {
+      const skipped: SkippedFile[] = [];
+      const st = filePath ? await fs.stat(filePath).catch(() => null) : null;
+      if (!st?.isFile()) return { skipped };
+      const name = path.basename(filePath);
+      const sniffed = await sniffOrSkip(filePath, name, skipped);
+      if (!sniffed) return { skipped };
+      const mime = FORMAT_BY_ID[sniffed.formatId]?.mimeTypes[0] || 'application/octet-stream';
+      try {
+        const record = await manager.registerUpload(filePath, name, sniffed.formatId, mime, sniffed.detection);
+        nativeSourcePaths.set(record.id, filePath);
+        return { record, skipped };
+      } catch (err) {
+        // Gone since it was looked at: the other files are still there
+        return { skipped: [unreadable(name, err)] };
+      }
+    });
+    return { records: read.flatMap((r) => r.record ?? []), skipped: read.flatMap((r) => r.skipped) };
+  }
 
+  // 1. Capabilities (FFmpeg + GPU, 7-Zip, Native/Offline OCR, LibreOffice Bridge, Headless PDF)
+  /** What is known by now about the programs on this computer. */
+  function foundSoFar() {
+    const ff = ffmpegDetection.known;
+    const sz = sevenZipDetection.known;
+    const ocr = ocrDetection.known;
+    const lo = libreOfficeDetection.known;
+    return {
+      ffmpegAvailable: ff?.available ?? false,
+      ffmpegVersion: ff?.version,
+      ffmpegSource: ff?.source,
+      ffmpegPath: ff?.ffmpegPath,
+      sevenZipAvailable: sz?.available ?? false,
+      sevenZipVersion: sz?.version,
+      sevenZipSource: sz?.source,
+      sevenZipPath: sz?.available ? sz.command : undefined,
+      ocrAvailable: ocr?.available ?? false,
+      ocrEngine: ocr?.engine,
+      ocrLanguages: ocr?.languages,
+      libreOfficeAvailable: lo?.available ?? false,
+      libreOfficeVersion: lo?.version,
+      libreOfficePath: lo?.command,
+      hwEncoders: hwEncoderDetection.known ?? [],
+      chromePdfAvailable: Boolean(findHeadlessBrowser()),
+      notices: [presetStore.notice, pipelineEngine.notice, watchManager.notice].filter((n) => n !== undefined),
+    };
+  }
+
+  let windows = 0;
+  /**
+   * Waits until every program has been looked for. The window does not want to: with an empty `waiting` it gets at once
+   * what is known, and with the names of programs in it, what changed as soon as one of them is known.
+   */
+  app.get('/api/capabilities', async (req, res) => {
+    const { waiting } = req.query;
+    const all = Object.values(SOUGHT);
+    if (waiting === undefined) {
+      do {
+        await Promise.all(all.map((tool) => tool.get()));
+      } while (all.some((tool) => tool.known === undefined)); // one was installed meanwhile
+    } else if (waiting === '') {
+      // Later windows look again for what was missing
+      if (windows++ > 0) for (const tool of all) void tool.get();
+    } else {
+      const names = String(waiting).split(',');
+      const named = Object.entries(SOUGHT).flatMap(([name, tool]) => (names.includes(name) ? [tool] : []));
+      if (named.length > 0 && named.every((tool) => tool.open)) await Promise.race(named.map((tool) => tool.get()));
+    }
+
+    const looking = (Object.keys(SOUGHT) as SoughtTool[]).filter((name) => SOUGHT[name].open);
+    const found = { ...foundSoFar(), looking: waiting === undefined ? undefined : looking };
+    if (waiting) {
+      res.json(found);
+      return;
+    }
     const payload: EngineCapabilities = {
-      ffmpegAvailable: ff.available,
-      ffmpegVersion: ff.version,
-      ffmpegSource: ff.source,
-      ffmpegPath: ff.ffmpegPath,
-      sevenZipAvailable: sz.available,
-      sevenZipVersion: sz.version,
-      sevenZipSource: sz.source,
-      sevenZipPath: sz.available ? sz.command : undefined,
-      ocrAvailable: ocr.available,
-      ocrEngine: ocr.engine,
-      ocrLanguages: ocr.languages,
-      libreOfficeAvailable: lo.available,
-      libreOfficeVersion: lo.version,
-      libreOfficePath: lo.command,
-      hwEncoders,
-      chromePdfAvailable: chromePdf,
+      ...found,
       totalFormats: FORMAT_REGISTRY.length,
-      totalPaths,
+      totalPaths: Object.values(CONVERSION_MAP).reduce((acc, list) => acc + list.length, 0),
       formats: FORMAT_REGISTRY,
       conversionMap: CONVERSION_MAP,
       samples: SAMPLE_PRESETS,
-      notices: [presetStore.notice, pipelineEngine.notice, watchManager.notice].filter((n) => n !== undefined),
     };
     res.json(payload);
   });
@@ -410,26 +473,12 @@ export async function startMutaboServer(options: {
         res.status(400).json({ error: '未选择任何本地文件路径' });
         return;
       }
-      const results = [];
-      const skipped: SkippedFile[] = [];
-      for (const rawPath of paths) {
-        if (!rawPath || !existsSync(rawPath)) continue;
-        const st = await fs.stat(rawPath);
-        if (!st.isFile()) continue;
-        const cleanName = path.basename(rawPath);
-        const sniffed = await sniffOrSkip(rawPath, cleanName, skipped);
-        if (!sniffed) continue;
-        const sourceFormat = sniffed.formatId;
-        const mime = FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream';
-        const record = await manager.registerUpload(rawPath, cleanName, sourceFormat, mime, sniffed.detection);
-        nativeSourcePaths.set(record.id, rawPath);
-        results.push(serializeUpload(record, rawPath));
-      }
-      if (results.length === 0) {
-        res.status(400).json({ error: describeSkipped(skipped) ?? '所选路径中不包含可读取的文件' });
+      const { records, skipped } = await registerPaths(paths);
+      if (records.length === 0) {
+        res.status(400).json({ error: describeSkipped(skipped) ?? '所选路径中不包含可读取的文件', skipped });
         return;
       }
-      res.json({ files: results, skipped });
+      res.json({ files: records.map((record) => serializeUpload(record, record.filePath)), skipped });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '本地路径装载失败' });
     }
@@ -444,36 +493,18 @@ export async function startMutaboServer(options: {
         return;
       }
 
-      const skipped: SkippedFile[] = [];
-      const inspect = async (rawPath: string) => {
-        const st = rawPath ? await fs.stat(rawPath).catch(() => null) : null;
-        if (!st?.isFile()) return null;
-        const cleanName = path.basename(rawPath);
-        const sniffed = await sniffOrSkip(rawPath, cleanName, skipped);
-        if (!sniffed) return null;
-        const sourceFormat = sniffed.formatId;
-        const fmtDef = FORMAT_BY_ID[sourceFormat];
-        const mime = fmtDef?.mimeTypes[0] || 'application/octet-stream';
-        const record = await manager.registerUpload(rawPath, cleanName, sourceFormat, mime, sniffed.detection);
-        nativeSourcePaths.set(record.id, rawPath);
-        return {
-          uploadId: record.id,
-          nativePath: rawPath,
-          originalName: cleanName,
-          sourceFormat,
-          sourceLabel: fmtDef?.label || sourceFormat.toUpperCase(),
-          category: getCategoryForFormat(sourceFormat),
-          size: record.size,
-          detection: record.detection,
-          folderPath: path.dirname(rawPath),
-        };
-      };
-      // Someone is waiting for the wheel, so not one after the other
-      const inspected: Array<NonNullable<Awaited<ReturnType<typeof inspect>>>> = [];
-      for (let i = 0; i < paths.length; i += 16) {
-        const some = await Promise.all(paths.slice(i, i + 16).map(inspect));
-        inspected.push(...some.filter((file) => file !== null));
-      }
+      const { records, skipped } = await registerPaths(paths);
+      const inspected = records.map(({ id, filePath, originalName, sourceFormat, size, detection }) => ({
+        uploadId: id,
+        nativePath: filePath,
+        originalName,
+        sourceFormat,
+        sourceLabel: FORMAT_BY_ID[sourceFormat]?.label || sourceFormat.toUpperCase(),
+        category: getCategoryForFormat(sourceFormat),
+        size,
+        detection,
+        folderPath: path.dirname(filePath),
+      }));
 
       if (inspected.length === 0) {
         res.status(400).json({ error: describeSkipped(skipped) ?? '所选路径中不包含可读取的文件' });
@@ -669,13 +700,16 @@ export async function startMutaboServer(options: {
     }
   });
 
-  // 7. SSE Progress Stream
+  // 7. Everything that goes on in one stream, and the answers of jobs that did not wait for them
+  const live = new LiveEvents();
+  watchManager.events.on('activity', (activity: WatchActivityEvent) => live.send({ type: 'watch', activity }));
+  app.get('/api/events', live.stream);
+  app.get('/api/answers/:jobId', live.answer);
+
+  // 7b. SSE Progress Stream of a single job
   app.get('/api/progress/:jobId', (req, res) => {
     const { jobId } = req.params;
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+    const send = openEventStream(res);
 
     const existing = manager.outputs.get(jobId);
     if (existing) {
@@ -686,13 +720,13 @@ export async function startMutaboServer(options: {
         status: 'done',
         result: existing.result,
       };
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      send(ev);
       res.end();
       return;
     }
 
     const listener = (ev: ProgressEvent) => {
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      send(ev);
       if (ev.status === 'done' || ev.status === 'error') {
         manager.events.off(jobId, listener);
         res.end();
@@ -765,7 +799,7 @@ export async function startMutaboServer(options: {
   }
 
   // 8. Convert + Automatic Native Desktop Disk Save!
-  app.post('/api/convert', async (req, res) => {
+  app.post('/api/convert', live.job(manager.events), async (req, res) => {
     try {
       const {
         uploadId,
@@ -917,7 +951,7 @@ export async function startMutaboServer(options: {
   });
 
   // 8e. PDF Toolbox — Split / extract pages by range expression (PDF or ZIP)
-  app.post('/api/pdf/split', async (req, res) => {
+  app.post('/api/pdf/split', live.job(manager.events), async (req, res) => {
     try {
       const {
         uploadId,
@@ -966,7 +1000,7 @@ export async function startMutaboServer(options: {
   });
 
   // 8f. PDF Toolbox — Compress PDF via PDFium resampling + MozJPEG / structural deflate
-  app.post('/api/pdf/compress', async (req, res) => {
+  app.post('/api/pdf/compress', live.job(manager.events), async (req, res) => {
     try {
       const {
         uploadId,
@@ -1162,11 +1196,21 @@ export async function startMutaboServer(options: {
         res.status(404).json({ error: '没有可打包的有效文件' });
         return;
       }
-      const zipBuf = await buildBatchZip(items);
+      const gone = new AbortController();
+      res.on('close', () => gone.abort());
+      const zip = batchZip(items, gone.signal);
+      // Taken before anything is sent, so that a failure at the start can still be told
+      const start = await zip.next();
       res.setHeader('Content-Type', 'application/zip');
       res.setHeader('Content-Disposition', `attachment; filename="mutabo-batch-${items.length}-files.zip"`);
-      res.send(zipBuf);
+      res.write(start.value);
+      await pipeline(zip, res);
     } catch (err) {
+      if (res.headersSent) {
+        // Only a broken connection tells that the rest is missing; a proper end would make half an archive look complete
+        res.destroy();
+        return;
+      }
       res.status(500).json({ error: err instanceof Error ? err.message : '批量打包失败' });
     }
   });
@@ -1215,7 +1259,7 @@ export async function startMutaboServer(options: {
     }
   });
 
-  app.post('/api/watch/rules/:id/scan', async (req, res) => {
+  app.post('/api/watch/rules/:id/scan', live.job<{ id: string }>(), async (req, res) => {
     try {
       const events = await watchManager.scanRuleNow(req.params.id);
       res.json({ events });
@@ -1226,25 +1270,10 @@ export async function startMutaboServer(options: {
   });
 
   app.get('/api/watch/events', (req, res) => {
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+    const send = openEventStream(res);
 
-    const listener = (ev: WatchActivityEvent) => {
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
-    };
-    watchManager.events.on('activity', listener);
-
-    const heartbeat = setInterval(() => {
-      res.write(': ping\n\n');
-    }, 20_000);
-    heartbeat.unref?.();
-
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      watchManager.events.off('activity', listener);
-    });
+    watchManager.events.on('activity', send);
+    req.on('close', () => watchManager.events.off('activity', send));
   });
 
   // 14. Visual Multi-Step Pipeline REST + SSE API
@@ -1310,13 +1339,10 @@ export async function startMutaboServer(options: {
 
   app.get('/api/pipelines/progress/:runId', (req, res) => {
     const { runId } = req.params;
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+    const send = openEventStream(res);
 
     const listener = (ev: PipelineStepEvent) => {
-      res.write(`data: ${JSON.stringify(ev)}\n\n`);
+      send(ev);
       if (ev.status === 'error' || (ev.status !== 'running' && ev.stepIndex >= ev.totalSteps - 1)) {
         pipelineEngine.events.off(runId, listener);
         res.end();
@@ -1326,7 +1352,7 @@ export async function startMutaboServer(options: {
     req.on('close', () => pipelineEngine.events.off(runId, listener));
   });
 
-  app.post('/api/pipelines/run', async (req, res) => {
+  app.post('/api/pipelines/run', live.job(pipelineEngine.events), async (req, res) => {
     try {
       const {
         uploadIds,
