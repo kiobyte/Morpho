@@ -4,7 +4,7 @@ export function BrandMark({ size = 30 }: { size?: number }) {
   return (
     <img
       src={appIconUrl}
-      alt="Morpho"
+      alt="Mutabo"
       width={size}
       height={size}
       draggable={false}

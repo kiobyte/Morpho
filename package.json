@@ -1,12 +1,12 @@
 {
-  "name": "morpho-converter-factory",
-  "version": "2.2.0",
+  "name": "mutabo",
+  "version": "2.3.0",
   "private": true,
   "license": "MIT",
   "type": "module",
   "main": "dist-electron/main.js",
   "bin": {
-    "morpho": "./dist-server/cli/morpho.js"
+    "mutabo": "./dist-server/cli/mutabo.js"
   },
   "description": "Convert files on your own computer: pictures, video, audio, documents, spreadsheets and archives",
   "scripts": {
@@ -22,7 +22,7 @@
   },
   "build": {
     "appId": "com.morpho.desktop",
-    "productName": "Morpho",
+    "productName": "Mutabo",
     "icon": "assets/icon.ico",
     "asar": true,
     "asarUnpack": [
@@ -66,7 +66,7 @@
     ],
     "win": {
       "icon": "assets/icon.ico",
-      "artifactName": "Morpho-Portable-${version}-win-x64.${ext}",
+      "artifactName": "Mutabo-Portable-${version}-win-x64.${ext}",
       "target": [
         {
           "target": "nsis",
@@ -94,11 +94,11 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "Morpho",
-      "artifactName": "Morpho-Setup-${version}-win-x64.${ext}"
+      "shortcutName": "Mutabo",
+      "artifactName": "Mutabo-Setup-${version}-win-x64.${ext}"
     },
     "portable": {
-      "artifactName": "Morpho-Portable-${version}-win-x64.${ext}"
+      "artifactName": "Mutabo-Portable-${version}-win-x64.${ext}"
     }
   },
   "dependencies": {

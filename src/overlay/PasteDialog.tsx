@@ -10,8 +10,8 @@ interface PasteDialogProps {
 }
 
 const EXAMPLES: Array<[string, string, () => string]> = [
-  ['JSON', 'json', () => `{\n  "name": "Morpho",\n  "tags": ["blue", "wing"],\n  "size": { "width": 1920, "height": 1080 }\n}\n`],
-  ['YAML', 'yaml', () => `name: Morpho\ntags:\n  - blue\n  - wing\nsize:\n  width: 1920\n  height: 1080\n`],
+  ['JSON', 'json', () => `{\n  "name": "Mutabo",\n  "tags": ["blue", "wing"],\n  "size": { "width": 1920, "height": 1080 }\n}\n`],
+  ['YAML', 'yaml', () => `name: Mutabo\ntags:\n  - blue\n  - wing\nsize:\n  width: 1920\n  height: 1080\n`],
   ['CSV', 'csv', () => tr(`品名,数量,单价\n铅笔,12,1.5\n笔记本,3,8\n`, `item,count,price\npencil,12,1.5\nnotebook,3,8\n`)],
   ['Markdown', 'md', () => tr(`# 会议记录\n\n- 时间：周三下午\n- 结论：**按原计划进行**\n`, `# Meeting notes\n\n- When: Wednesday afternoon\n- Outcome: **as planned**\n`)],
 ];

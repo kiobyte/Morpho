@@ -3,7 +3,7 @@ import { flushSync } from 'react-dom';
 
 export type ThemeMode = 'light' | 'dark';
 
-const STORAGE_KEY = 'morpho-theme-v5';
+const STORAGE_KEY = 'mutabo-theme-v5';
 
 function read(): ThemeMode {
   try {

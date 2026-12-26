@@ -10,7 +10,7 @@ import sharp from 'sharp';
 import * as tar from 'tar';
 import * as XLSX from 'xlsx';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { packSingleFileToArchive } from '../dist-server/server/engines/archiveEngine.js';
 import { runFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
 import { probeStreams } from '../dist-server/server/engines/mediaStreams.js';
@@ -76,7 +76,7 @@ describe('File detection', () => {
   });
 
   it('adds the usable files of a selection and names the others', async () => {
-    const server = await startMorphoServer({ projectRoot: c.work, port: 0, serveDist: false, userDataDir: path.join(c.work, 'user') });
+    const server = await startMutaboServer({ projectRoot: c.work, port: 0, serveDist: false, userDataDir: path.join(c.work, 'user') });
     try {
       const post = async (...files) => {
         const form = new FormData();
@@ -272,7 +272,7 @@ describe('Data and code', () => {
     const types = await convert('t.json', JSON.stringify(data), 'ts');
     assert.match(types, /id: number \| string;/);
     assert.match(types, /interface Addr \{\n  city: string;\n\}/);
-    assert.match(types, /interface MorphoRootAddr \{\n  street: string;\n\}/);
+    assert.match(types, /interface MutaboRootAddr \{\n  street: string;\n\}/);
     assert.match(types, /名称: string;\n  "a-b": unknown\[\];/);
     assert.match(await convert('t.json', '[{"a":1},{"a":null,"b":true}]', 'ts'), /a: number \| null;\n  b\?: boolean;/);
   });

@@ -510,7 +510,7 @@ export class PipelineEngine {
             );
           } else if (step.type === 'archive-pack') {
             const archFmt = step.archiveFormat || 'zip';
-            const archBase = (step.archiveName || 'morpho-results').replace(/[<>:"/\\|?*]/g, '_');
+            const archBase = (step.archiveName || 'mutabo-results').replace(/[<>:"/\\|?*]/g, '_');
             const archExt = archFmt === 'targz' ? 'tar.gz' : archFmt;
 
             // Prepare uniquely named files for archive entries
@@ -689,7 +689,7 @@ export class PipelineEngine {
           sourceSize: refSourceSize,
           sizeDeltaPercent,
           durationMs: totalDurationMs,
-          engineUsed: `Morpho Pipeline (${steps.length} steps · ${art.engineUsed})`,
+          engineUsed: `Mutabo Pipeline (${steps.length} steps · ${art.engineUsed})`,
           downloadUrl: `/api/download/${jobId}`,
           previewUrl: `/api/preview/output/${jobId}`,
           mimeType,

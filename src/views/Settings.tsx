@@ -35,7 +35,7 @@ interface SettingsProps {
 type Part = 'saving' | 'quick' | 'presets' | 'looks' | 'background' | 'tools' | 'about';
 
 export function Settings(props: SettingsProps) {
-  const desktop = Boolean(window.morphoDesktop);
+  const desktop = Boolean(window.mutaboDesktop);
   const [part, setPart] = useState<Part>('saving');
   const parts: Array<[Part, string, ReactNode]> = [
     ['saving', tr('保存和命名', 'Saving and naming'), <Saving key="saving" conv={props.conv} />],
@@ -98,14 +98,14 @@ function Block({ title, hint, children }: { title: string; hint?: ReactNode; chi
 function Saving({ conv }: { conv: Converter }) {
   return (
     <>
-      {window.morphoDesktop && (
-        <Block title={tr('转好的文件放在哪', 'Where results go')} hint={tr('粘贴进来的内容没有原位置，会放进 Morpho 文件夹。', 'Pasted content has no place of its own and goes to the Morpho folder.')}>
+      {window.mutaboDesktop && (
+        <Block title={tr('转好的文件放在哪', 'Where results go')} hint={tr('粘贴进来的内容没有原位置，会放进 Mutabo 文件夹。', 'Pasted content has no place of its own and goes to the Mutabo folder.')}>
           <div className="-mx-2.5">
             <SaveChoice conv={conv} />
           </div>
           <button type="button" className="btn btn-plain mt-3" onClick={() => void conv.openOutputDirectory()}>
             <FolderOpen size={16} />
-            {tr('打开 Morpho 文件夹', 'Open the Morpho folder')}
+            {tr('打开 Mutabo 文件夹', 'Open the Mutabo folder')}
           </button>
         </Block>
       )}
@@ -129,7 +129,7 @@ function shortcutOf(e: KeyboardEvent): string | null {
 }
 
 function Quick({ quick, onQuick }: SettingsProps) {
-  const desktop = window.morphoDesktop;
+  const desktop = window.mutaboDesktop;
   const [recording, setRecording] = useState(false);
   useEscape(recording, () => setRecording(false));
   const latest = useRef(onQuick);
@@ -164,7 +164,7 @@ function Quick({ quick, onQuick }: SettingsProps) {
           <p className="text-[17px] leading-relaxed">
             {tr('在文件夹里选中文件，按住 ', 'Select files in a folder, hold ')}
             <kbd className="text-[15px]">{quick.shortcut}</kbd>
-            {tr('，朝想要的格式点一下。结果就放在旁边，不用打开 Morpho。', ' and click towards the format you want. The result appears next to them without opening Morpho.')}
+            {tr('，朝想要的格式点一下。结果就放在旁边，不用打开 Mutabo。', ' and click towards the format you want. The result appears next to them without opening Mutabo.')}
           </p>
           {desktop ? (
             <button type="button" className="btn btn-plain mt-4" onClick={() => void desktop.testQuickOverlay()}>
@@ -239,7 +239,7 @@ function Presets({ presets, quick }: SettingsProps) {
     try {
       const data = JSON.parse(await chosen.text());
       const found = Array.isArray(data) ? data : data?.presets;
-      if (!Array.isArray(found)) throw new Error(tr('这不是 Morpho 的预设文件', 'This is not a file of Morpho presets'));
+      if (!Array.isArray(found)) throw new Error(tr('这不是 Mutabo 的预设文件', 'This is not a file of Mutabo presets'));
       const count = await presets.importPresets(found);
       setMessage({ text: tr(`导入了 ${count} 个预设`, `${plural(count, 'preset')} imported`) });
     } catch (err) {
@@ -250,7 +250,7 @@ function Presets({ presets, quick }: SettingsProps) {
     const url = URL.createObjectURL(new Blob([JSON.stringify({ presets: list }, null, 2)], { type: 'application/json' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = `morpho-presets-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `mutabo-presets-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -387,7 +387,7 @@ const LANGUAGES: Array<[RegExp, string, string]> = [
 function Tools({ conv }: { conv: Converter }) {
   const caps = conv.capabilities!;
   const source = (s?: string) =>
-    s === 'managed' ? tr('Morpho 下载的', 'downloaded by Morpho') : s === 'bundled' ? tr('随 Morpho 安装的', 'came with Morpho') : s === 'system' ? tr('电脑上原有的', 'already on this computer') : '';
+    s === 'managed' ? tr('Mutabo 下载的', 'downloaded by Mutabo') : s === 'bundled' ? tr('随 Mutabo 安装的', 'came with Mutabo') : s === 'system' ? tr('电脑上原有的', 'already on this computer') : '';
   const version = /version\s+(\S+?)(-|\s|$)/i.exec(caps.ffmpegVersion ?? '')?.[1];
   const languages = [...new Set((caps.ocrLanguages ?? []).filter((l) => l !== 'osd').map((l) => LANGUAGES.find(([re]) => re.test(l))).map((l, i) => (l ? tr(l[1], l[2]) : caps.ocrLanguages![i])))];
   const readsChinese = (caps.ocrLanguages ?? []).some((l) => /^(zh|chi_)/i.test(l));
@@ -443,7 +443,7 @@ function Tools({ conv }: { conv: Converter }) {
                 {!t.ok && !t.install && (
                   <p className="mt-1 text-[13px] text-warn">
                     {t.optional
-                      ? tr('没有装。需要这些格式的话，装上 LibreOffice 再打开 Morpho 就行。', 'Not installed. If you need these formats, install LibreOffice and open Morpho again.')
+                      ? tr('没有装。需要这些格式的话，装上 LibreOffice 再打开 Mutabo 就行。', 'Not installed. If you need these formats, install LibreOffice and open Mutabo again.')
                       : tr('这台电脑上没有', 'Not on this computer')}
                   </p>
                 )}
@@ -468,21 +468,21 @@ function Tools({ conv }: { conv: Converter }) {
 function About({ conv }: { conv: Converter }) {
   const [version, setVersion] = useState('');
   useEffect(() => {
-    void window.morphoDesktop?.getInfo().then((info) => setVersion(info.appVersion));
+    void window.mutaboDesktop?.getInfo().then((info) => setVersion(info.appVersion));
   }, []);
   const caps = conv.capabilities!;
   return (
     <div className="flex h-full flex-col items-center pb-6 text-center">
       <StageSlot id="start" className="min-h-0 w-full flex-1" />
       <p className="name relative -z-10 -mt-[3vh] text-[clamp(56px,8.6vw,132px)] leading-none" style={{ fontStretch: '125%', fontWeight: 900 }}>
-        Morpho
+        Mutabo
       </p>
       {version && <p className="copyable relative z-10 mt-3 text-soft">{tr(`版本 ${version}`, `Version ${version}`)}</p>}
       <div className="rise relative z-10 mt-5 max-w-[60ch] space-y-3" style={{ '--d': 2 } as React.CSSProperties}>
         <p>
           {tr(
-            `名字来自大蓝闪蝶。它的翅膀没有蓝色素，颜色来自鳞片的结构。同一份内容，换个结构就是另一种样子，这里有 ${caps.totalFormats} 种。`,
-            `Named after the blue morpho butterfly. Its wings hold no blue pigment: the colour comes from the structure of the scales. The same content in another structure looks like something else, here in ${caps.totalFormats} ways.`
+            `Mutabo 是拉丁语，意思是“我会改变”。翅膀来自大蓝闪蝶：它没有蓝色素，颜色来自鳞片的结构。同一份内容，换个结构就是另一种样子，这里有 ${caps.totalFormats} 种。`,
+            `Mutabo is Latin for "I will change". The wing is that of a blue morpho butterfly. It holds no blue pigment: the colour comes from the structure of the scales. The same content in another structure looks like something else, here in ${caps.totalFormats} ways.`
           )}
         </p>
         <p className="text-soft">{tr('文件只在这台电脑上处理，不会上传。以 MIT 许可证开源，用到的第三方软件写在安装目录的 THIRD_PARTY_NOTICES.txt 里。', 'Files are worked on here and never uploaded. Open source under the MIT licence. Third-party software is listed in THIRD_PARTY_NOTICES.txt in the installation folder.')}</p>

@@ -3,7 +3,7 @@ dist/
 dist-server/
 dist-electron/
 release/
-morpho-runtime-tmp/
-.morpho-temp/
+mutabo-runtime-tmp/
+.mutabo-temp/
 *.log
 .DS_Store

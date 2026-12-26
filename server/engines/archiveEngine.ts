@@ -556,7 +556,7 @@ export async function convertArchive(
       onProgress?.(100, '归档清单导出完成');
       return {
         outputPath,
-        engineUsed: sourceFormat === '7z' || sourceFormat === 'rar' ? '7-Zip + Morpho Inspector' : 'Morpho Archive Inspector',
+        engineUsed: sourceFormat === '7z' || sourceFormat === 'rar' ? '7-Zip + Mutabo Inspector' : 'Mutabo Archive Inspector',
         metadata: { entries: entries.length, format: 'JSON' },
         textPreview: manifest.slice(0, 10000),
         archiveEntries: entries,

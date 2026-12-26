@@ -6,7 +6,7 @@ import { sniffFileFormat } from '../../dist-server/server/registry/fileSniffer.j
 
 /** Runs files through the same steps as the app: recognize the format, register, convert. */
 export async function createConverter(label) {
-  const work = await fs.mkdtemp(path.join(os.tmpdir(), `morpho-${label}-`));
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), `mutabo-${label}-`));
   const manager = new ConversionManager(path.join(work, 'temp'));
   await manager.init();
   let counter = 0;

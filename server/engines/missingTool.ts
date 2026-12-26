@@ -2,7 +2,7 @@ import type { InstallableTool } from '../../shared/types.js';
 
 const NAMES: Record<InstallableTool, string> = { ffmpeg: 'FFmpeg', '7zip': '7-Zip' };
 
-/** The conversion needs a program this computer does not have, and Morpho can install it. */
+/** The conversion needs a program this computer does not have, and Mutabo can install it. */
 export class MissingToolError extends Error {
   public readonly statusCode = 424;
   constructor(public readonly tool: InstallableTool) {

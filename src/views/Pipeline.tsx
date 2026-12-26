@@ -518,7 +518,7 @@ function Output({ out, conv, onInspect }: { out: ConversionResult; conv: Convert
       <IconButton label={tr('查看', 'View')} onClick={onInspect}>
         <ArrowsHorizontal size={18} />
       </IconButton>
-      {window.morphoDesktop && out.savedPath ? (
+      {window.mutaboDesktop && out.savedPath ? (
         <IconButton label={tr('打开所在文件夹', 'Show in folder')} onClick={() => void conv.revealOutput(out)}>
           <FolderOpen size={18} />
         </IconButton>

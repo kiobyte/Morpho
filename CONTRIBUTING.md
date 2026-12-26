@@ -39,7 +39,7 @@ pnpm install
 
 **安全**
 
-- 不要放开跨域。`createApp.ts` 里的 Host 白名单、来源检查和 `X-Morpho-Token` 校验要保留。
+- 不要放开跨域。`createApp.ts` 里的 Host 白名单、来源检查和 `X-Mutabo-Token` 校验要保留。
 - 任务、规则和预设的 ID 要先通过白名单校验。写盘和解压前要确认目标路径没有越出允许的文件夹，也不能借符号链接绕出去。
 - 预览接口要保留 `nosniff` 和 `Content-Security-Policy: sandbox`。HTML 转 PDF 前必须经过清理。
 
@@ -49,6 +49,11 @@ pnpm install
 - 临时文件名要带随机部分，只用时间戳会在并发时撞名。
 - 编号、长数字、前导零和文本编码要原样保留。
 
+**升级**
+
+- 不要改 `package.json` 里的 `appId`，安装程序靠它找到要替换的旧版本。它还是改名前的 `com.morpho.desktop`，用户看不到。
+- 界面的设置和记录跟着本机端口走，`electron/main.ts` 里的 `ENGINE_PORT` 也不要改。
+
 **界面**
 
 - 动画要能随时打断；系统开启“减少动态效果”时直接显示最后的样子。
@@ -56,7 +61,7 @@ pnpm install
 
 **依赖**
 
-- Morpho 使用 MIT 许可证，打包进应用的依赖不能是 GPL 或 AGPL。
+- Mutabo 使用 MIT 许可证，打包进应用的依赖不能是 GPL 或 AGPL。
 
 ## 测试
 
@@ -65,5 +70,5 @@ pnpm install
 ## 发布
 
 1. 改 `package.json` 里的 `version` 和 `scripts/generate-release-notes.mjs` 里的更新内容。
-2. 推送标签，例如 `v2.2.0`。
-3. GitHub Actions 会跑测试、打包、实际启动一次打包好的程序，然后发布安装包和校验值。
+2. 推送标签，例如 `v2.3.0`。
+3. GitHub Actions 会跑测试、打包、实际启动一次打包好的程序，再装上一个版本、用新安装包升级，确认设置都还在，然后发布安装包和校验值。

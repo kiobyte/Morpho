@@ -9,10 +9,10 @@ import sharp from 'sharp';
 import mammoth from 'mammoth';
 import { PDFDocument } from 'pdf-lib';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { sniffFileFormat } from '../dist-server/server/registry/fileSniffer.js';
 
-async function createTextCardPng(text = 'MORPHO OFFLINE OCR 2026') {
+async function createTextCardPng(text = 'MUTABO OFFLINE OCR 2026') {
   const svg = Buffer.from(
     `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="240" viewBox="0 0 900 240">` +
       `<rect width="900" height="240" fill="#ffffff" />` +
@@ -40,7 +40,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
   const AUTH_TOKEN = 'archive7z-ocr-test-token-77889900';
 
   const authHeaders = (extra = {}) => ({
-    'X-Morpho-Token': AUTH_TOKEN,
+    'X-Mutabo-Token': AUTH_TOKEN,
     ...extra,
   });
 
@@ -58,13 +58,13 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
   }
 
   before(async () => {
-    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-test-7z-ocr-'));
+    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-test-7z-ocr-'));
     customOut = path.join(workBase, 'custom-out');
     fixtures = path.join(workBase, 'fixtures');
     await fs.mkdir(customOut, { recursive: true });
     await fs.mkdir(fixtures, { recursive: true });
 
-    handle = await startMorphoServer({
+    handle = await startMutaboServer({
       projectRoot: workBase,
       port: 0,
       serveDist: false,
@@ -119,7 +119,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
 
     // Build nested multi-file ZIP fixture
     const zip = new JSZip();
-    zip.file('readme.txt', 'Morpho 7-Zip Roundtrip Payload');
+    zip.file('readme.txt', 'Mutabo 7-Zip Roundtrip Payload');
     zip.file('nested/data.json', JSON.stringify({ engine: '7-Zip', task: '1.2-D' }));
     const zipBuf = await zip.generateAsync({ type: 'nodebuffer' });
     const zipItem = await registerFixture('bundle.zip', zipBuf);
@@ -168,7 +168,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
     assert.equal(backZipResp.status, 200);
     const backZip = (await backZipResp.json()).result;
     const loadedZip = await JSZip.loadAsync(await fs.readFile(backZip.savedPath));
-    assert.equal(await loadedZip.file('readme.txt')?.async('string'), 'Morpho 7-Zip Roundtrip Payload');
+    assert.equal(await loadedZip.file('readme.txt')?.async('string'), 'Mutabo 7-Zip Roundtrip Payload');
     assert.equal(
       JSON.parse(await loadedZip.file('nested/data.json')?.async('string')).task,
       '1.2-D'
@@ -208,7 +208,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
 
   it('extracts text from images (TXT/MD/DOCX) and auto-detects scanned image-only PDFs via offline OCR', async () => {
     const caps = await (await fetch(`${baseUrl}/api/capabilities`, { headers: authHeaders() })).json();
-    const pngBuf = await createTextCardPng('MORPHO OFFLINE OCR 2026');
+    const pngBuf = await createTextCardPng('MUTABO OFFLINE OCR 2026');
     const imgItem = await registerFixture('ocr-card.png', pngBuf);
 
     if (!caps.ocrAvailable) {
@@ -246,7 +246,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
     assert.equal(txtResp.status, 200);
     const txtResult = (await txtResp.json()).result;
     const extractedTxt = (await fs.readFile(txtResult.savedPath, 'utf-8')).toUpperCase();
-    assert.ok(extractedTxt.includes('MORPHO'), `Expected OCR TXT to contain MORPHO, got: ${extractedTxt}`);
+    assert.ok(extractedTxt.includes('MUTABO'), `Expected OCR TXT to contain MUTABO, got: ${extractedTxt}`);
     assert.ok(extractedTxt.includes('2026'), `Expected OCR TXT to contain 2026, got: ${extractedTxt}`);
 
     // 2) Image -> MD
@@ -264,7 +264,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
     assert.equal(mdResp.status, 200);
     const mdContent = await fs.readFile((await mdResp.json()).result.savedPath, 'utf-8');
     assert.ok(mdContent.startsWith('# OCR'));
-    assert.ok(mdContent.toUpperCase().includes('MORPHO'));
+    assert.ok(mdContent.toUpperCase().includes('MUTABO'));
 
     // 3) Image -> DOCX (verify real readable Word document via Mammoth)
     const docxResp = await fetch(`${baseUrl}/api/convert`, {
@@ -281,7 +281,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
     assert.equal(docxResp.status, 200);
     const docxPath = (await docxResp.json()).result.savedPath;
     const docxText = (await mammoth.extractRawText({ path: docxPath })).value.toUpperCase();
-    assert.ok(docxText.includes('MORPHO'), `Expected OCR DOCX to contain MORPHO, got: ${docxText}`);
+    assert.ok(docxText.includes('MUTABO'), `Expected OCR DOCX to contain MUTABO, got: ${docxText}`);
 
     // 4) Scanned image-only PDF -> TXT (auto-detects zero text layer & invokes PDFium + Offline OCR)
     const scannedPdfBuf = await createScannedPdfFromPng(pngBuf);
@@ -301,7 +301,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
     const pdfOcrRes = (await pdfOcrResp.json()).result;
     assert.ok(pdfOcrRes.engineUsed.includes('PDFium'), `Expected PDFium + OCR engine, got ${pdfOcrRes.engineUsed}`);
     const pdfTxt = (await fs.readFile(pdfOcrRes.savedPath, 'utf-8')).toUpperCase();
-    assert.ok(pdfTxt.includes('MORPHO'), `Expected scanned PDF OCR text to contain MORPHO, got: ${pdfTxt}`);
+    assert.ok(pdfTxt.includes('MUTABO'), `Expected scanned PDF OCR text to contain MUTABO, got: ${pdfTxt}`);
     assert.ok(pdfTxt.includes('2026'), `Expected scanned PDF OCR text to contain 2026, got: ${pdfTxt}`);
   });
 });

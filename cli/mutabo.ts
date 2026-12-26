@@ -11,18 +11,18 @@ import { ConversionManager } from '../server/engines/router.js';
 
 function printHelp(): void {
   console.log(`
-Morpho CLI — 100% Local Universal Format Converter
+Mutabo CLI — 100% Local Universal Format Converter
 
 Usage:
-  morpho info <file> [--json]
-  morpho formats [--category <cat>] [--json]
-  morpho convert <input> -t <format> [options]     (or just -o <name.ext>)
-  morpho pdf merge <in1.pdf> <in2.pdf> [...] -o <out.pdf>
-  morpho pdf split <in.pdf> -r <range> [-m extract|burst|ranges] [-o <out>]
-  morpho pdf compress <in.pdf> [-p screen|ebook|balanced|print] [-o <out.pdf>]
-  morpho pdf images <img1> [img2...] -o <out.pdf> [--page-size original|A4|Letter] [-q <1-100>]
+  mutabo info <file> [--json]
+  mutabo formats [--category <cat>] [--json]
+  mutabo convert <input> -t <format> [options]     (or just -o <name.ext>)
+  mutabo pdf merge <in1.pdf> <in2.pdf> [...] -o <out.pdf>
+  mutabo pdf split <in.pdf> -r <range> [-m extract|burst|ranges] [-o <out>]
+  mutabo pdf compress <in.pdf> [-p screen|ebook|balanced|print] [-o <out.pdf>]
+  mutabo pdf images <img1> [img2...] -o <out.pdf> [--page-size original|A4|Letter] [-q <1-100>]
                     [--encoding auto|jpeg|png]
-  morpho --version
+  mutabo --version
 
 Existing files are never overwritten: without -o the output is numbered ("photo (1).jpg"), and an
 explicit -o path that already exists is an error unless --force is given. Input files are always safe.
@@ -182,7 +182,7 @@ async function main(): Promise<void> {
     if (values.json) {
       console.log(JSON.stringify({ total: list.length, formats: list }, null, 2));
     } else {
-      console.log(`Morpho Supported Formats (${list.length}):`);
+      console.log(`Mutabo Supported Formats (${list.length}):`);
       for (const f of list) {
         console.log(`  ${f.id.padEnd(10)} ${f.category.padEnd(10)} ${f.canInput ? 'IN' : '  '}/${f.canOutput ? 'OUT' : '   '}  ${f.descriptionZh}`);
       }
@@ -191,8 +191,8 @@ async function main(): Promise<void> {
   }
 
   const run = { info: runInfo, convert: runConvert, pdf: runPdf }[cmd];
-  if (!run) throw new Error(`Unknown command: ${cmd} (see morpho --help)`);
-  const workTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-cli-'));
+  if (!run) throw new Error(`Unknown command: ${cmd} (see mutabo --help)`);
+  const workTmp = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-cli-'));
   try {
     const manager = new ConversionManager(workTmp);
     await manager.init();
@@ -252,7 +252,7 @@ async function runConvert(args: string[], manager: ConversionManager): Promise<v
   const wanted = values.to ?? (values.out && !isDirectoryPath(values.out) ? extensionOf(values.out) : '');
   if (!wanted) throw new Error('Missing target format (-t / --to)');
   const target = findOutputFormat(wanted);
-  if (!target) throw new Error(`Unknown target format: ${wanted} (see morpho formats)`);
+  if (!target) throw new Error(`Unknown target format: ${wanted} (see mutabo formats)`);
   assertNameFits(values.out, target);
 
   const { crop } = values;
@@ -304,7 +304,7 @@ async function runPdf([sub, ...args]: string[], manager: ConversionManager): Pro
   if (sub === 'merge') {
     const { values, positionals } = readArgs(args, {});
     if (values.help) return printHelp();
-    if (positionals.length < 2 || !values.out) throw new Error('Usage: morpho pdf merge <in1.pdf> <in2.pdf> [...] -o <out.pdf>');
+    if (positionals.length < 2 || !values.out) throw new Error('Usage: mutabo pdf merge <in1.pdf> <in2.pdf> [...] -o <out.pdf>');
     assertNameFits(values.out, PDF);
     const inputs = positionals.map(requireFile);
     const ids: string[] = [];
@@ -315,7 +315,7 @@ async function runPdf([sub, ...args]: string[], manager: ConversionManager): Pro
   } else if (sub === 'split') {
     const { values, positionals } = readArgs(args, { range: { ...TEXT, short: 'r' }, mode: { ...TEXT, short: 'm' } });
     if (values.help) return printHelp();
-    if (positionals.length !== 1) throw new Error('Usage: morpho pdf split <in.pdf> -r <range> [-m extract|burst|ranges] [-o <out>]');
+    if (positionals.length !== 1) throw new Error('Usage: mutabo pdf split <in.pdf> -r <range> [-m extract|burst|ranges] [-o <out>]');
     const splitMode = oneOf(values.mode, ['extract', 'burst', 'ranges'], '--mode', 'extract');
     assertNameFits(values.out, splitMode === 'extract' ? PDF : FORMAT_BY_ID.zip);
     const input = requireFile(positionals[0]);
@@ -325,7 +325,7 @@ async function runPdf([sub, ...args]: string[], manager: ConversionManager): Pro
   } else if (sub === 'compress') {
     const { values, positionals } = readArgs(args, { preset: { ...TEXT, short: 'p' } });
     if (values.help) return printHelp();
-    if (positionals.length !== 1) throw new Error('Usage: morpho pdf compress <in.pdf> [-p screen|ebook|balanced|print] [-o <out.pdf>]');
+    if (positionals.length !== 1) throw new Error('Usage: mutabo pdf compress <in.pdf> [-p screen|ebook|balanced|print] [-o <out.pdf>]');
     const preset = oneOf(values.preset, ['screen', 'ebook', 'balanced', 'print'], '--preset', 'balanced');
     assertNameFits(values.out, PDF);
     const input = requireFile(positionals[0]);
@@ -335,7 +335,7 @@ async function runPdf([sub, ...args]: string[], manager: ConversionManager): Pro
   } else if (sub === 'images') {
     const { values, positionals } = readArgs(args, { 'page-size': TEXT, encoding: TEXT, quality: { ...TEXT, short: 'q' } });
     if (values.help) return printHelp();
-    if (positionals.length < 1 || !values.out) throw new Error('Usage: morpho pdf images <img1> [img2...] -o <out.pdf>');
+    if (positionals.length < 1 || !values.out) throw new Error('Usage: mutabo pdf images <img1> [img2...] -o <out.pdf>');
     const pageSize = oneOf(values['page-size'], ['original', 'A4', 'Letter'], '--page-size', 'A4');
     const imageEncoding = oneOf(values.encoding, ['auto', 'jpeg', 'png'], '--encoding', 'auto');
     const quality = wholeNumber(values.quality, '--quality', 100) ?? 85;

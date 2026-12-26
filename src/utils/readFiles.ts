@@ -26,8 +26,8 @@ export type Only = Pick<FormatDefinition, 'label' | 'ext' | 'aliases'>;
 /** Opens the system's file dialog; null if it was closed without choosing. */
 export async function pickFiles(only?: Only): Promise<Picked | null> {
   const extensions = only && [only.ext, ...(only.aliases ?? [])];
-  if (window.morphoDesktop) {
-    const paths = await window.morphoDesktop.openFiles(extensions && [{ name: only!.label, extensions }]);
+  if (window.mutaboDesktop) {
+    const paths = await window.mutaboDesktop.openFiles(extensions && [{ name: only!.label, extensions }]);
     return paths.length > 0 ? { paths } : null;
   }
   return new Promise((resolve) => {
@@ -43,7 +43,7 @@ export async function pickFiles(only?: Only): Promise<Picked | null> {
 
 /** Files that were dropped or pasted. In the app most of them have a path, so nothing has to be copied. */
 export function fromFiles(files: File[]): Picked {
-  const paths = window.morphoDesktop ? files.map((f) => window.morphoDesktop!.getPathForFile(f)).filter(Boolean) : [];
+  const paths = window.mutaboDesktop ? files.map((f) => window.mutaboDesktop!.getPathForFile(f)).filter(Boolean) : [];
   return files.length > 0 && paths.length === files.length ? { paths } : { files };
 }
 

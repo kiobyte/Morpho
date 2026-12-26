@@ -196,7 +196,7 @@ export class WindowsExplorerBridge {
 
       child.stderr.on('data', (d) => {
         const text = d.toString().trim();
-        if (text) console.warn('[Morpho ExplorerBridge stderr]', text);
+        if (text) console.warn('[Mutabo ExplorerBridge stderr]', text);
       });
 
       child.on('exit', () => {

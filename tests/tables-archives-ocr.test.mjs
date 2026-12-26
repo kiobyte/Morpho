@@ -238,7 +238,7 @@ describe('Text recognition', () => {
     converter = await createConverter('ocr');
     card = await sharp(
       Buffer.from(
-        '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="200"><rect width="900" height="200" fill="#fff"/><text x="30" y="120" font-size="60" font-family="Arial, Helvetica, DejaVu Sans, sans-serif" font-weight="bold">MORPHO OFFLINE 2026</text></svg>'
+        '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="200"><rect width="900" height="200" fill="#fff"/><text x="30" y="120" font-size="60" font-family="Arial, Helvetica, DejaVu Sans, sans-serif" font-weight="bold">MUTABO OFFLINE 2026</text></svg>'
       )
     )
       .flatten({ background: '#fff' })
@@ -289,7 +289,7 @@ describe('Text recognition', () => {
     tga[17] = 0x20;
     const files = { 'c.ppm': Buffer.concat([Buffer.from(`P6\n${info.width} ${info.height}\n255\n`), data]), 'c.tga': Buffer.concat([tga, bgr]) };
     for (const [name, bytes] of Object.entries(files)) {
-      assert.match((await converter.convert(name, bytes, 'txt', { ocrLanguage: 'en' })).text, /MORPHO/, name);
+      assert.match((await converter.convert(name, bytes, 'txt', { ocrLanguage: 'en' })).text, /MUTABO/, name);
     }
     const blank = await sharp({ create: { width: 800, height: 400, channels: 3, background: '#fff' } }).png().toBuffer();
     assert.match((await converter.convert('blank.png', blank, 'txt', { ocrLanguage: 'en' })).warnings.join(), /没有识别到任何文字/);

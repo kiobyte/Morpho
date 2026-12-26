@@ -201,7 +201,7 @@ function Row({
                 <ArrowsHorizontal size={18} />
               </IconButton>
             )}
-            {window.morphoDesktop && result.savedPath ? (
+            {window.mutaboDesktop && result.savedPath ? (
               <IconButton label={tr('打开所在文件夹', 'Show in folder')} onClick={() => void conv.revealOutput(result)}>
                 <FolderOpen size={18} />
               </IconButton>

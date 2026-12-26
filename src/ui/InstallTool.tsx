@@ -6,7 +6,7 @@ import { soundEngine } from '../utils/soundEngine';
 
 export const TOOL_NAMES: Record<InstallableTool, string> = { ffmpeg: 'FFmpeg', '7zip': '7-Zip' };
 
-/** A button that fetches a program Morpho needs, with its progress on it and what went wrong below it. */
+/** A button that fetches a program Mutabo needs, with its progress on it and what went wrong below it. */
 export function InstallTool({ tool, onDone }: { tool: InstallableTool; onDone: () => Promise<unknown> }) {
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState('');

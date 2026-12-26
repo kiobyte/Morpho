@@ -248,7 +248,7 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
                   <li className="px-2.5 pb-2 text-soft">{tr('还没有动静。新文件写完整以后才会开始转，不会碰到下载了一半的文件。', 'Nothing yet. A new file is converted once it is written completely, so half a download is never touched.')}</li>
                 )}
               </ul>
-              {window.morphoDesktop && (
+              {window.mutaboDesktop && (
                 <div className="shrink-0 border-t border-line px-5 py-5">
                   <BackgroundSwitches />
                 </div>
@@ -374,8 +374,8 @@ function Rule({
           <ArrowsClockwise size={17} />
           {tr('现在就看一遍文件夹', 'Look through the folder now')}
         </button>
-        {window.morphoDesktop && (
-          <button type="button" className="menu-item" onClick={() => void window.morphoDesktop!.openPath(rule.outputDir ?? `${rule.watchDir}/Morpho Output`).then(() => setOpen(false))}>
+        {window.mutaboDesktop && (
+          <button type="button" className="menu-item" onClick={() => void window.mutaboDesktop!.openPath(rule.outputDir ?? `${rule.watchDir}/Mutabo Output`).then(() => setOpen(false))}>
             <FolderOpen size={17} />
             {tr('打开放结果的文件夹', 'Open the folder with the results')}
           </button>
@@ -438,8 +438,8 @@ function FolderField({ label, value, placeholder, onChange }: { label: string; v
   return (
     <div className="flex gap-1.5">
       <Typed aria-label={label} className="font-mono text-[13px]" value={value} placeholder={placeholder} onCommit={onChange} />
-      {window.morphoDesktop && (
-        <button type="button" className="btn btn-plain" onClick={() => void window.morphoDesktop!.openFolder().then((path) => path && onChange(path))}>
+      {window.mutaboDesktop && (
+        <button type="button" className="btn btn-plain" onClick={() => void window.mutaboDesktop!.openFolder().then((path) => path && onChange(path))}>
           <FolderOpen size={16} />
           {tr('选择', 'Choose')}
         </button>
@@ -533,14 +533,14 @@ function Sentence({ rule, caps, presets, big, onChange }: { rule: Draft; caps: E
     </Slot>
   );
   const out = (
-    <Slot label={tr('放结果的文件夹', 'Folder for the results')} width={400} title={rule.outputDir ?? (rule.watchDir ? `${rule.watchDir}/Morpho Output` : undefined)} value={rule.outputDir ? folderName(rule.outputDir) : 'Morpho Output'}>
+    <Slot label={tr('放结果的文件夹', 'Folder for the results')} width={400} title={rule.outputDir ?? (rule.watchDir ? `${rule.watchDir}/Mutabo Output` : undefined)} value={rule.outputDir ? folderName(rule.outputDir) : 'Mutabo Output'}>
       {() => (
         <div className="space-y-4 p-2.5">
           <div className="space-y-2">
             <button type="button" role="radio" aria-checked={!rule.outputDir} className="menu-item -mx-1 w-[calc(100%+8px)]" onClick={() => onChange({ outputDir: undefined })}>
               <Check size={16} weight="bold" className={rule.outputDir ? 'invisible' : 'text-hue-ink'} />
               <span>
-                <span className="block font-medium">Morpho Output</span>
+                <span className="block font-medium">Mutabo Output</span>
                 <span className="block text-[13px] text-soft">{tr('在被监控的文件夹里新建一个', 'A new folder inside the watched one')}</span>
               </span>
             </button>
@@ -608,7 +608,7 @@ function Targets({ rule, caps, presets, onFormat, onPreset }: { rule: Draft; cap
 }
 
 function Activity({ event, rule }: { event: WatchActivityEvent; rule?: WatchRule }) {
-  const reveal = window.morphoDesktop && event.savedPath ? () => void window.morphoDesktop!.revealInFolder(event.savedPath!) : undefined;
+  const reveal = window.mutaboDesktop && event.savedPath ? () => void window.mutaboDesktop!.revealInFolder(event.savedPath!) : undefined;
   const format = event.status === 'done' && event.outputName ? (event.outputName.split('.').pop()?.toLowerCase() ?? '') : (rule?.targetFormat ?? 'png');
   const id = rule && event.outputName?.toLowerCase().endsWith(labelOf(rule.targetFormat).toLowerCase()) ? rule.targetFormat : format;
   const text = {

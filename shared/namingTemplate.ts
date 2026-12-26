@@ -34,7 +34,7 @@ export function stripOriginalExtension(originalName: string): string {
     .replace(/\.checksum\.json$/i, '')
     // "report v1.2" and "Dr. Smith" have no extension
     .replace(/(?<=.)\.(7z|3gp|3g2|[a-z][a-z0-9_+-]{0,14})$/i, '');
-  return stem || 'morpho-output';
+  return stem || 'mutabo-output';
 }
 
 function pad2(n: number): string {
@@ -64,7 +64,7 @@ function sanitizeStem(raw: string): string {
     .join('')
     .replace(/[.\s]+$/, '')
     .replace(RESERVED_ON_WINDOWS, '$1_');
-  return cleaned || 'morpho-output';
+  return cleaned || 'mutabo-output';
 }
 
 /** Stands for a token without a value until the separators around it are tidied up. */

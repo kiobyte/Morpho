@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { summarizePresetOptions, doesPresetMatchSources } from '../dist-server/shared/presets.js';
 
 describe('User Custom Presets & Alt+Q QuickOverlay Sync', () => {
@@ -19,12 +19,12 @@ describe('User Custom Presets & Alt+Q QuickOverlay Sync', () => {
   const AUTH_TOKEN = 'presets-overlay-test-token-22334455';
 
   const authHeaders = (extra = {}) => ({
-    'X-Morpho-Token': AUTH_TOKEN,
+    'X-Mutabo-Token': AUTH_TOKEN,
     ...extra,
   });
 
   before(async () => {
-    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-test-presets-'));
+    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-test-presets-'));
     userDataDir = path.join(workBase, 'userdata');
     customOut = path.join(workBase, 'custom-out');
     fixtures = path.join(workBase, 'fixtures');
@@ -32,7 +32,7 @@ describe('User Custom Presets & Alt+Q QuickOverlay Sync', () => {
     await fs.mkdir(customOut, { recursive: true });
     await fs.mkdir(fixtures, { recursive: true });
 
-    handle = await startMorphoServer({
+    handle = await startMutaboServer({
       projectRoot: workBase,
       userDataDir,
       port: 0,
@@ -51,7 +51,7 @@ describe('User Custom Presets & Alt+Q QuickOverlay Sync', () => {
     const summary = summarizePresetOptions(
       {
         targetFormat: 'webp',
-        options: { targetSizeKB: 200, cropAspect: '1:1', stripMetadata: true, watermarkText: 'Morpho' },
+        options: { targetSizeKB: 200, cropAspect: '1:1', stripMetadata: true, watermarkText: 'Mutabo' },
         namingTemplate: '{name}_{width}x{height}',
       },
       'zh'
@@ -146,7 +146,7 @@ describe('User Custom Presets & Alt+Q QuickOverlay Sync', () => {
 
     // 6) Restart server with same userDataDir -> preset persists on disk!
     await handle.close();
-    handle = await startMorphoServer({
+    handle = await startMutaboServer({
       projectRoot: workBase,
       userDataDir,
       port: 0,

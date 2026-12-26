@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { PresetStore } from '../dist-server/server/engines/presetStore.js';
 import { WatchFolderManager } from '../dist-server/server/engines/watchFolderEngine.js';
 import { copyWithoutOverwrite, JsonListFile } from '../dist-server/server/engines/safeFiles.js';
@@ -25,13 +25,29 @@ describe('Saving files and settings', { concurrency: true }, () => {
   let png;
   let converter;
   before(async () => {
-    work = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-files-'));
+    work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-files-'));
     converter = await createConverter('files');
     png = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#36c' } }).png().toBuffer();
   });
   after(async () => {
     await converter.dispose();
     await fs.rm(work, { recursive: true, force: true });
+  });
+
+  it('keeps its address, and still starts when another program has it', async () => {
+    const start = (port) => startMutaboServer({ projectRoot: work, port, anyPortIfTaken: true, serveDist: false, userDataDir: path.join(work, 'address') });
+    const first = await start(0);
+    const { port } = first;
+    const second = await start(port);
+    assert.notEqual(second.port, port);
+    assert.equal((await fetch(`${second.url}/api/capabilities`)).status, 200);
+    await Promise.all([first.close(), second.close()]);
+    const again = await start(port);
+    assert.equal(again.port, port);
+    await again.close();
+    const blocked = await start(port);
+    await assert.rejects(startMutaboServer({ projectRoot: work, port, serveDist: false, userDataDir: path.join(work, 'address') }), /EADDRINUSE/);
+    await blocked.close();
   });
 
   it('gives simultaneous results with the same name a file each', async () => {
@@ -92,7 +108,7 @@ describe('Saving files and settings', { concurrency: true }, () => {
     const userDataDir = path.join(work, 'server');
     const blocker = path.join(work, 'not-a-folder');
     await fs.writeFile(blocker, 'x');
-    const handle = await startMorphoServer({ projectRoot: work, port: 0, serveDist: false, userDataDir });
+    const handle = await startMutaboServer({ projectRoot: work, port: 0, serveDist: false, userDataDir });
     const post = (route, body) =>
       fetch(`${handle.url}${route}`, {
         method: 'POST',
@@ -160,7 +176,7 @@ describe('Saving files and settings', { concurrency: true }, () => {
       await watcher.init();
       return watcher;
     };
-    const out = path.join(dir, 'Morpho Output');
+    const out = path.join(dir, 'Mutabo Output');
 
     let watcher = await start();
     const rule = await watcher.create({ name: 'in', watchDir: dir, includeSubdirs: true, targetFormat: 'webp' });

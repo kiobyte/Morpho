@@ -3,7 +3,7 @@ import type { FormatCategory } from '../../shared/types';
 
 export type Lang = 'zh' | 'en';
 
-const STORAGE_KEY = 'morpho-lang';
+const STORAGE_KEY = 'mutabo-lang';
 
 export function readLang(): Lang {
   try {
@@ -25,7 +25,7 @@ let told: Lang | undefined;
 export function applyLang(lang: Lang): void {
   current = lang;
   document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-  if (told !== lang) window.morphoDesktop?.setLanguage?.(lang);
+  if (told !== lang) window.mutaboDesktop?.setLanguage?.(lang);
   told = lang;
 }
 

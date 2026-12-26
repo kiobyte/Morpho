@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       build_dist:
-        description: 'Also build unpacked Windows Electron directory package (pnpm run dist)'
+        description: 'Also build the installers and test an upgrade from the latest release'
         required: false
         default: false
         type: boolean
@@ -24,10 +24,13 @@ jobs:
   windows-test:
     name: Windows Build & Full Test Suite
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     env:
       CI: true
       FORCE_COLOR: '1'
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
+      npm_config_node_linker: hoisted
 
     steps:
       - name: Checkout repository
@@ -48,13 +51,13 @@ jobs:
         id: cache-ffmpeg
         uses: actions/cache@v4
         with:
-          path: C:\morpho-ci-ffmpeg
+          path: C:\mutabo-ci-ffmpeg
           key: win-ffmpeg-essentials-9.1
 
       - name: Install FFmpeg (Gyan essentials) if not cached
         shell: pwsh
         run: |
-          $binDir = 'C:\morpho-ci-ffmpeg'
+          $binDir = 'C:\mutabo-ci-ffmpeg'
           $ffmpegExe = Join-Path $binDir 'ffmpeg.exe'
           $ffprobeExe = Join-Path $binDir 'ffprobe.exe'
           if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffprobeExe)) {
@@ -121,14 +124,21 @@ jobs:
       - name: Run typecheck, build, and full test suite (including Windows Explorer Bridge)
         run: pnpm test
 
-      - name: Package Windows desktop directory build (optional manual dispatch)
+      - name: Build Windows installers (optional manual dispatch)
         if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
-        run: pnpm run dist
+        run: pnpm run dist:installer
+
+      - name: Upgrade test — latest release, then this installer over it (optional manual dispatch)
+        if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: node scripts/test-upgrade.mjs (Get-Item 'release\Mutabo-Setup-*.exe').FullName
 
       - name: Upload Windows package artifact (optional manual dispatch)
         if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
         uses: actions/upload-artifact@v4
         with:
-          name: morpho-win-unpacked
+          name: mutabo-win-unpacked
           path: release/win-unpacked
           retention-days: 7

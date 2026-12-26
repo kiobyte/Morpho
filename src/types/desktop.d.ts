@@ -11,7 +11,7 @@ export interface BackgroundSettings {
   canOpenAtLogin: boolean;
 }
 
-export interface MorphoDesktopAPI {
+export interface MutaboDesktopAPI {
   getInfo: () => Promise<{
     isElectron: boolean;
     platform: string;
@@ -57,6 +57,6 @@ export interface MorphoDesktopAPI {
 
 declare global {
   interface Window {
-    morphoDesktop?: MorphoDesktopAPI;
+    mutaboDesktop?: MutaboDesktopAPI;
   }
 }

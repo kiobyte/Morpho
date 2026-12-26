@@ -302,10 +302,10 @@ function Side({ item, conv, live, onClose, onGoConvert }: { item: Done; conv: Co
       <div className="flex shrink-0 flex-col gap-1.5 border-t border-line p-3">
         <button type="button" className="btn btn-main h-12 rounded-full text-[15px]" onClick={() => void conv.saveOrDownloadResult(result)}>
           <DownloadSimple size={17} />
-          {window.morphoDesktop ? tr('另存一份', 'Save a copy') : tr('下载', 'Download')}
+          {window.mutaboDesktop ? tr('另存一份', 'Save a copy') : tr('下载', 'Download')}
         </button>
         <div className="flex gap-1">
-          {window.morphoDesktop && result.savedPath && (
+          {window.mutaboDesktop && result.savedPath && (
             <button type="button" className="btn btn-quiet flex-1 px-2" onClick={() => void conv.revealOutput(result)}>
               <FolderOpen size={17} />
               {tr('打开文件夹', 'Show in folder')}

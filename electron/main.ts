@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, screen, session, shell, Tray } from 'electron';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { existsSync, renameSync } from 'node:fs';
+import { existsSync, renameSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,23 +24,48 @@ import { placeWheel, type Box } from './wheelPlacement';
 // Ensure local engine traffic never routes through system HTTP proxies / VPNs
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>');
 if (process.platform === 'win32') {
+  // The same as appId in package.json. Both stay as they were before the app got its new name: this is how the installer finds
+  // the version to replace, and Windows the entry that opens the app at login
   app.setAppUserModelId('com.morpho.desktop');
 }
 
+// The app goes online only when asked to. The spell checker fetches its word lists as soon as there is a session, even when it is
+// switched off; without a language there is nothing to fetch
+app.on('session-created', (created) => {
+  created.setSpellCheckerLanguages([]);
+  created.setSpellCheckerEnabled(false);
+});
+
+const QUICK_SETTINGS_FILE = 'quick-settings.json';
+const BACKGROUND_SETTINGS_FILE = 'background-settings.json';
+
 /**
- * Settings, presets and the startup log are kept in a folder named after the app. Up to 2.0.1 it was named after the package,
- * where nobody would look for them. While an older Morpho is still running, its folder stays where it is.
+ * Theme, language, history and more are kept by the page, and belong to its address. With another port on every start they
+ * would be forgotten each time. Below the range Windows hands out by itself.
+ */
+const ENGINE_PORT = 38471;
+
+/**
+ * Settings, presets and the startup log are kept in a folder named after the app. It moves along when the app gets another
+ * name: up to 2.2.0 it was Morpho, and up to 2.0.1 the folder had the name of the package. While an older version is still
+ * running, its folder stays where it is.
  */
 function useNamedDataFolder(): void {
-  const folder = path.join(app.getPath('appData'), 'Morpho');
-  const old = path.join(app.getPath('appData'), 'morpho-converter-factory');
-  if (!existsSync(folder) && existsSync(old)) {
+  const named = (name: string) => path.join(app.getPath('appData'), name);
+  const folder = named('Mutabo');
+  const old = ['Morpho', 'morpho-converter-factory'].map(named).find((dir) => existsSync(dir));
+  if (old && !existsSync(folder)) {
     try {
       renameSync(old, folder);
     } catch {
       app.setPath('userData', old);
       return;
     }
+    for (const name of [QUICK_SETTINGS_FILE, BACKGROUND_SETTINGS_FILE]) {
+      const before = path.join(folder, `morpho-${name}`);
+      if (existsSync(before)) renameSync(before, path.join(folder, name));
+    }
+    for (const name of ['morpho-runtime-tmp', 'morpho-startup.log']) rmSync(path.join(folder, name), { recursive: true, force: true });
   }
   app.setPath('userData', folder);
 }
@@ -51,7 +76,7 @@ let language: 'zh' | 'en' = 'en';
 const say = (zh: string, en: string): string => (language === 'zh' ? zh : en);
 
 type Placement = ReturnType<typeof placeWheel>;
-const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
+const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Mutabo Output');
 
 let mainWindow: BrowserWindow | null = null;
 let overlayWindow: BrowserWindow | null = null;
@@ -90,9 +115,10 @@ let releaseGraceTimer: NodeJS.Timeout | null = null;
 
 // Preserve native ESM dynamic import() when compiled to CommonJS
 const nativeImport = new Function('specifier', 'return import(specifier)') as (specifier: string) => Promise<{
-  startMorphoServer: (opts: {
+  startMutaboServer: (opts: {
     projectRoot: string;
     port: number;
+    anyPortIfTaken: boolean;
     serveDist: boolean;
     authToken?: string;
     managedBinDir?: string;
@@ -105,7 +131,7 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
   }>;
 }>;
 
-/** Login items start Morpho with this flag: only the tray icon shows up. */
+/** Login items start Mutabo with this flag: only the tray icon shows up. */
 const HIDDEN_START_FLAG = '--hidden';
 let isQuitting = false;
 let keepWatchingInBackground = true;
@@ -115,7 +141,7 @@ function toUnpackedPath(p: string): string {
   return p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 }
 
-const startupLogPath = () => path.join(app.getPath('userData'), 'morpho-startup.log');
+const startupLogPath = () => path.join(app.getPath('userData'), 'startup.log');
 
 function logStartup(message: string): void {
   const line = `[${new Date().toISOString()}] ${message}\n`;
@@ -175,10 +201,10 @@ function showAndFocusMainWindow(): void {
 function refreshTrayMenu(): void {
   if (!appTray || appTray.isDestroyed()) return;
   const shortcut = quickSettings.enabled ? quickSettings.shortcut : null;
-  appTray.setToolTip(shortcut ? say(`Morpho，按 ${shortcut} 打开快转盘`, `Morpho, ${shortcut} opens the quick wheel`) : 'Morpho');
+  appTray.setToolTip(shortcut ? say(`Mutabo，按 ${shortcut} 打开快转盘`, `Mutabo, ${shortcut} opens the quick wheel`) : 'Mutabo');
   const menu = Menu.buildFromTemplate([
     {
-      label: say('打开 Morpho', 'Open Morpho'),
+      label: say('打开 Mutabo', 'Open Mutabo'),
       click: () => showAndFocusMainWindow(),
     },
     {
@@ -198,7 +224,7 @@ function refreshTrayMenu(): void {
     },
     { type: 'separator' },
     {
-      label: say('退出 Morpho', 'Quit Morpho'),
+      label: say('退出 Mutabo', 'Quit Mutabo'),
       click: () => {
         isQuitting = true;
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -232,7 +258,7 @@ function createAppTray(): void {
     });
     refreshTrayMenu();
   } catch (err) {
-    console.warn('[Morpho] Failed to create system tray:', err);
+    console.warn('[Mutabo] Failed to create system tray:', err);
   }
 }
 
@@ -244,7 +270,7 @@ function destroyAppTray(): void {
 }
 
 function getQuickSettingsPath(): string {
-  return path.join(app.getPath('userData'), 'morpho-quick-settings.json');
+  return path.join(app.getPath('userData'), QUICK_SETTINGS_FILE);
 }
 
 async function loadQuickSettings(): Promise<void> {
@@ -285,7 +311,7 @@ async function saveQuickSettings(): Promise<void> {
 }
 
 function getBackgroundSettingsPath(): string {
-  return path.join(app.getPath('userData'), 'morpho-background-settings.json');
+  return path.join(app.getPath('userData'), BACKGROUND_SETTINGS_FILE);
 }
 
 async function loadBackgroundSettings(): Promise<void> {
@@ -313,6 +339,13 @@ function loginItemQuery(): { path: string; args: string[] } {
   return { path: process.env.PORTABLE_EXECUTABLE_FILE || process.execPath, args: [HIDDEN_START_FLAG] };
 }
 
+/** Opening at login was set up for Morpho.exe, which an update has replaced with Mutabo.exe. */
+function renewLoginItem(): void {
+  if (!app.isPackaged || process.platform !== 'win32') return;
+  const before = { ...loginItemQuery(), path: path.join(path.dirname(process.execPath), 'Morpho.exe') };
+  if (app.getLoginItemSettings(before).openAtLogin) app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: true });
+}
+
 function readBackgroundSettings(): BackgroundSettings {
   const canOpenAtLogin = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');
   return {
@@ -337,8 +370,8 @@ function hideToTray(): void {
   explainedBackgroundMode = true;
   void saveBackgroundSettings();
   new Notification({
-    title: say('Morpho 还在监控文件夹', 'Morpho keeps watching your folders'),
-    body: say('点托盘图标可以重新打开。要完全退出，右键点它，选“退出 Morpho”。', 'Click the tray icon to open it again. To quit for good, right-click it and choose “Quit Morpho”.'),
+    title: say('Mutabo 还在监控文件夹', 'Mutabo keeps watching your folders'),
+    body: say('点托盘图标可以重新打开。要完全退出，右键点它，选“退出 Mutabo”。', 'Click the tray icon to open it again. To quit for good, right-click it and choose “Quit Mutabo”.'),
   }).show();
 }
 
@@ -364,7 +397,7 @@ function hideOverlay(cancelled = false): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   // Nothing left to click on while it shrinks away. An empty window also means that the old wheel cannot flash up next time
   overlayWindow.setIgnoreMouseEvents(true);
-  overlayWindow.webContents.send('morpho:quick-overlay-data', null, cancelled);
+  overlayWindow.webContents.send('mutabo:quick-overlay-data', null, cancelled);
   hideTimer = setTimeout(() => {
     if (!overlayVisible && overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.hide();
   }, 150);
@@ -439,7 +472,7 @@ function presentOverlay(
   overlayWindow.setBounds(bounds);
 
   if (overlayRendererReady) {
-    overlayWindow.webContents.send('morpho:quick-overlay-data', payload);
+    overlayWindow.webContents.send('mutabo:quick-overlay-data', payload);
   } else {
     pendingOverlayPayload = payload;
   }
@@ -476,7 +509,7 @@ async function buildPayloadFromPaths(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(internalAuthToken ? { 'X-Morpho-Token': internalAuthToken } : {}),
+      ...(internalAuthToken ? { 'X-Mutabo-Token': internalAuthToken } : {}),
     },
     body: JSON.stringify({ paths }),
   });
@@ -613,7 +646,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
     );
     presentOverlay(payload, placement, payload.status === 'ready');
   } catch (err) {
-    console.error('[Morpho QuickConvert] trigger error:', err);
+    console.error('[Mutabo QuickConvert] trigger error:', err);
   } finally {
     triggeringQuick = false;
   }
@@ -641,13 +674,14 @@ function registerQuickShortcut(): boolean {
 
 async function bootLocalEngine(): Promise<{ url: string; port: number }> {
   const projectRoot = resolveProjectRoot();
-  const isDev = Boolean(process.env.MORPHO_DEV_URL);
+  const isDev = Boolean(process.env.MUTABO_DEV_URL);
   const serverModulePath = path.join(projectRoot, 'dist-server', 'server', 'createApp.js');
   const mod = await nativeImport(pathToFileURL(serverModulePath).href);
   internalAuthToken = crypto.randomBytes(24).toString('hex');
-  const handle = await mod.startMorphoServer({
+  const handle = await mod.startMutaboServer({
     projectRoot,
-    port: isDev ? 3847 : 0,
+    port: isDev ? 3847 : ENGINE_PORT,
+    anyPortIfTaken: !isDev,
     serveDist: !isDev,
     authToken: internalAuthToken,
     managedBinDir: path.join(app.getPath('userData'), 'bin'),
@@ -666,7 +700,7 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
   session.defaultSession.webRequest.onBeforeSendHeaders(
     { urls: localOrigins },
     (details, callback) => {
-      details.requestHeaders['X-Morpho-Token'] = internalAuthToken;
+      details.requestHeaders['X-Mutabo-Token'] = internalAuthToken;
       callback({ requestHeaders: details.requestHeaders });
     }
   );
@@ -708,7 +742,6 @@ async function createOverlayWindow(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      spellcheck: false,
       // Otherwise it stands still while hidden, and comes back with what was shrinking away the last time
       backgroundThrottling: false,
     },
@@ -736,7 +769,7 @@ async function createMainWindow() {
   logStartup('bootLocalEngine() starting');
   const engine = await bootLocalEngine();
   logStartup(`bootLocalEngine() ready at ${engine.url}`);
-  baseLoadUrl = process.env.MORPHO_DEV_URL || engine.url;
+  baseLoadUrl = process.env.MUTABO_DEV_URL || engine.url;
 
   const appIconPath = resolveAppIconPath();
   mainWindow = new BrowserWindow({
@@ -754,8 +787,6 @@ async function createMainWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // It would fetch its word lists from the internet, unasked
-      spellcheck: false,
     },
   });
 
@@ -780,10 +811,10 @@ async function createMainWindow() {
     if (color && mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(color);
   });
   mainWindow.on('maximize', () => {
-    mainWindow?.webContents.send('morpho:maximize-changed', true);
+    mainWindow?.webContents.send('mutabo:maximize-changed', true);
   });
   mainWindow.on('unmaximize', () => {
-    mainWindow?.webContents.send('morpho:maximize-changed', false);
+    mainWindow?.webContents.send('mutabo:maximize-changed', false);
   });
   mainWindow.once('ready-to-show', () => {
     clearTimeout(revealFallbackTimer);
@@ -801,10 +832,10 @@ async function createMainWindow() {
   mainWindow.webContents.on('render-process-gone', (_ev, details) => {
     logStartup(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`);
     dialog.showErrorBox(
-      say('Morpho 的窗口意外关闭了', 'The Morpho window stopped unexpectedly'),
+      say('Mutabo 的窗口意外关闭了', 'The Mutabo window stopped unexpectedly'),
       say(
-        `原因：${details.reason}（${details.exitCode}）。\n请重新打开 Morpho。如果一再出现，日志在这里：${startupLogPath()}`,
-        `Reason: ${details.reason} (${details.exitCode}).\nPlease open Morpho again. If it keeps happening, the log is here: ${startupLogPath()}`
+        `原因：${details.reason}（${details.exitCode}）。\n请重新打开 Mutabo。如果一再出现，日志在这里：${startupLogPath()}`,
+        `Reason: ${details.reason} (${details.exitCode}).\nPlease open Mutabo again. If it keeps happening, the log is here: ${startupLogPath()}`
       )
     );
   });
@@ -831,8 +862,8 @@ async function createMainWindow() {
   await mainWindow.loadURL(baseLoadUrl);
   revealMainWindow('post-loadURL');
 
-  // Optional CI packaged-GUI smoke hook (only active when MORPHO_SMOKE_PING_FILE env var is explicitly set)
-  const smokePingFile = process.env.MORPHO_SMOKE_PING_FILE;
+  // Optional CI packaged-GUI smoke hook (only active when MUTABO_SMOKE_PING_FILE env var is explicitly set)
+  const smokePingFile = process.env.MUTABO_SMOKE_PING_FILE;
   if (smokePingFile && mainWindow && !mainWindow.isDestroyed()) {
     try {
       const probe = (await mainWindow.webContents.executeJavaScript(`
@@ -849,7 +880,7 @@ async function createMainWindow() {
           let webpSize = 0;
           let pdfSize = 0;
           if (smp && smp.file && smp.file.id) {
-            const outDir = ${JSON.stringify(path.join(os.tmpdir(), 'morpho-gui-smoke-out'))};
+            const outDir = ${JSON.stringify(path.join(os.tmpdir(), 'mutabo-gui-smoke-out'))};
             const convResp = await fetch('/api/convert', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -898,7 +929,7 @@ async function createMainWindow() {
       };
       await fs.writeFile(smokePingFile, JSON.stringify(payload, null, 2), 'utf-8');
       logStartup(`smoke ping written to ${smokePingFile}: ${JSON.stringify(payload)}`);
-      if (process.env.MORPHO_SMOKE_AUTO_QUIT === '1') {
+      if (process.env.MUTABO_SMOKE_AUTO_QUIT === '1') {
         setTimeout(() => {
           mainWindow?.close();
         }, 250);
@@ -911,10 +942,10 @@ async function createMainWindow() {
 
   // Pre-warm transparent Explorer Quick-Convert overlay + resident Win32 bridge in background
   void createOverlayWindow().catch((err) => {
-    console.warn('[Morpho] Overlay pre-warm failed:', err);
+    console.warn('[Mutabo] Overlay pre-warm failed:', err);
   });
   void explorerBridge.start().catch((err) => {
-    console.warn('[Morpho] Explorer bridge pre-warm failed:', err);
+    console.warn('[Mutabo] Explorer bridge pre-warm failed:', err);
   });
 }
 
@@ -925,7 +956,7 @@ function handleFromApp<Args extends unknown[]>(
   handler: (ev: Electron.IpcMainInvokeEvent, ...args: Args) => unknown
 ): void {
   ipcMain.handle(channel, (ev, ...args) => {
-    if (!isTrustedCaller(ev.senderFrame, baseLoadUrl)) throw new Error(`${channel} is only available to Morpho's own page`);
+    if (!isTrustedCaller(ev.senderFrame, baseLoadUrl)) throw new Error(`${channel} is only available to Mutabo's own page`);
     return handler(ev, ...(args as Args));
   });
 }
@@ -936,18 +967,18 @@ function listenToApp<Args extends unknown[]>(channel: string, listener: (ev: Ele
   });
 }
 
-handleFromApp('morpho:get-info', () => ({
+handleFromApp('mutabo:get-info', () => ({
   isElectron: true,
   platform: process.platform,
   defaultOutputDir,
   appVersion: app.getVersion(),
 }));
 
-handleFromApp('morpho:window-minimize', () => {
+handleFromApp('mutabo:window-minimize', () => {
   mainWindow?.minimize();
 });
 
-handleFromApp('morpho:window-toggle-maximize', () => {
+handleFromApp('mutabo:window-toggle-maximize', () => {
   if (!mainWindow) return false;
   if (mainWindow.isMaximized()) {
     mainWindow.unmaximize();
@@ -957,13 +988,13 @@ handleFromApp('morpho:window-toggle-maximize', () => {
   return true;
 });
 
-handleFromApp('morpho:window-is-maximized', () => mainWindow?.isMaximized() ?? false);
+handleFromApp('mutabo:window-is-maximized', () => mainWindow?.isMaximized() ?? false);
 
-handleFromApp('morpho:window-close', () => {
+handleFromApp('mutabo:window-close', () => {
   mainWindow?.close();
 });
 
-handleFromApp('morpho:open-files', async (_ev, filters?: Array<{ name: string; extensions: string[] }>) => {
+handleFromApp('mutabo:open-files', async (_ev, filters?: Array<{ name: string; extensions: string[] }>) => {
   if (!mainWindow) return [];
   const res = await dialog.showOpenDialog(mainWindow, {
     title: say('选择要转换的文件', 'Choose files to convert'),
@@ -973,7 +1004,7 @@ handleFromApp('morpho:open-files', async (_ev, filters?: Array<{ name: string; e
   return res.canceled ? [] : res.filePaths;
 });
 
-handleFromApp('morpho:open-folder', async () => {
+handleFromApp('mutabo:open-folder', async () => {
   if (!mainWindow) return null;
   const res = await dialog.showOpenDialog(mainWindow, {
     title: say('选择文件夹', 'Choose a folder'),
@@ -982,14 +1013,14 @@ handleFromApp('morpho:open-folder', async () => {
   return res.canceled ? null : res.filePaths[0] || null;
 });
 
-handleFromApp('morpho:reveal-in-folder', async (_ev, filePath: string) => {
+handleFromApp('mutabo:reveal-in-folder', async (_ev, filePath: string) => {
   if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || !existsSync(filePath)) return false;
   shell.showItemInFolder(path.resolve(filePath));
   return true;
 });
 
 /** Opens folders only: anything else handed to the system could start a program. */
-handleFromApp('morpho:open-path', async (_ev, targetPath: string) => {
+handleFromApp('mutabo:open-path', async (_ev, targetPath: string) => {
   if (typeof targetPath !== 'string' || !isPlainFolderName(targetPath)) return false;
   const folder = path.resolve(targetPath);
   if ([defaultOutputDir, ...(watchManager?.outputFolders() ?? [])].includes(folder)) {
@@ -1000,7 +1031,7 @@ handleFromApp('morpho:open-path', async (_ev, targetPath: string) => {
   return isFolder && (await shell.openPath(folder.endsWith(path.sep) ? folder : folder + path.sep)) === '';
 });
 
-handleFromApp('morpho:save-as', async (_ev, jobId: string, suggestedName: string) => {
+handleFromApp('mutabo:save-as', async (_ev, jobId: string, suggestedName: string) => {
   if (!mainWindow || !internalApiUrl) return null;
   const res = await dialog.showSaveDialog(mainWindow, {
     title: say('另存为', 'Save as'),
@@ -1009,7 +1040,7 @@ handleFromApp('morpho:save-as', async (_ev, jobId: string, suggestedName: string
   if (res.canceled || !res.filePath) return null;
 
   const infoResp = await fetch(`${internalApiUrl}/api/output-path/${encodeURIComponent(jobId)}`, {
-    headers: internalAuthToken ? { 'X-Morpho-Token': internalAuthToken } : undefined,
+    headers: internalAuthToken ? { 'X-Mutabo-Token': internalAuthToken } : undefined,
   });
   if (!infoResp.ok) return null;
   const info = (await infoResp.json()) as { filePath: string };
@@ -1017,15 +1048,15 @@ handleFromApp('morpho:save-as', async (_ev, jobId: string, suggestedName: string
   return res.filePath;
 });
 
-listenToApp('morpho:set-language', (_ev, next: unknown) => {
+listenToApp('mutabo:set-language', (_ev, next: unknown) => {
   if ((next !== 'zh' && next !== 'en') || next === language) return;
   language = next;
   refreshTrayMenu();
 });
 
-handleFromApp('morpho:background-get-settings', () => readBackgroundSettings());
+handleFromApp('mutabo:background-get-settings', () => readBackgroundSettings());
 
-handleFromApp('morpho:background-update-settings', async (_ev, patch: Partial<BackgroundSettings>) => {
+handleFromApp('mutabo:background-update-settings', async (_ev, patch: Partial<BackgroundSettings>) => {
   if (typeof patch?.keepWatching === 'boolean') {
     keepWatchingInBackground = patch.keepWatching;
     await saveBackgroundSettings();
@@ -1038,9 +1069,9 @@ handleFromApp('morpho:background-update-settings', async (_ev, patch: Partial<Ba
 
 // ==================== Explorer Quick-Convert IPC Handlers ====================
 
-handleFromApp('morpho:quick-get-settings', () => ({ ...quickSettings }));
+handleFromApp('mutabo:quick-get-settings', () => ({ ...quickSettings }));
 
-handleFromApp('morpho:quick-update-settings', async (_ev, patch: Partial<QuickConvertSettings>) => {
+handleFromApp('mutabo:quick-update-settings', async (_ev, patch: Partial<QuickConvertSettings>) => {
   if (typeof patch.enabled === 'boolean') quickSettings.enabled = patch.enabled;
   if (typeof patch.shortcut === 'string' && patch.shortcut.trim()) {
     quickSettings.shortcut = patch.shortcut.trim();
@@ -1063,11 +1094,11 @@ async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boole
   let targetPaths = Array.isArray(customPaths) ? customPaths.filter((p) => p && existsSync(p)) : [];
   if (targetPaths.length === 0) {
     await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
-    const demoPath = path.join(defaultOutputDir, 'Morpho-快捷转盘演示.md');
+    const demoPath = path.join(defaultOutputDir, 'Mutabo-快捷转盘演示.md');
     if (!existsSync(demoPath)) {
       await fs.writeFile(
         demoPath,
-        '# Morpho 资源管理器快捷转盘演示\n\n点击任意目标格式，转换结果会直接保存在同一文件夹下。\n',
+        '# Mutabo 资源管理器快捷转盘演示\n\n点击任意目标格式，转换结果会直接保存在同一文件夹下。\n',
         'utf-8'
       );
     }
@@ -1094,41 +1125,41 @@ async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boole
   return true;
 }
 
-handleFromApp('morpho:quick-test-overlay', async (_ev, customPaths?: string[]) => {
+handleFromApp('mutabo:quick-test-overlay', async (_ev, customPaths?: string[]) => {
   return triggerPreviewQuickOverlay(customPaths);
 });
 
-listenToApp('morpho:quick-overlay-ready', () => {
+listenToApp('mutabo:quick-overlay-ready', () => {
   overlayRendererReady = true;
   if (pendingOverlayPayload && overlayWindow && !overlayWindow.isDestroyed()) {
-    overlayWindow.webContents.send('morpho:quick-overlay-data', pendingOverlayPayload);
+    overlayWindow.webContents.send('mutabo:quick-overlay-data', pendingOverlayPayload);
     pendingOverlayPayload = null;
   }
 });
 
-listenToApp('morpho:quick-overlay-dismiss', () => {
+listenToApp('mutabo:quick-overlay-dismiss', () => {
   hideOverlay();
 });
 
-listenToApp('morpho:quick-overlay-keep', () => {
+listenToApp('mutabo:quick-overlay-keep', () => {
   overlayKept = true;
 });
 
-listenToApp('morpho:quick-overlay-open-in-main', (_ev, paths: string[]) => {
+listenToApp('mutabo:quick-overlay-open-in-main', (_ev, paths: string[]) => {
   hideOverlay();
   if (mainWindow && !mainWindow.isDestroyed()) {
     if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
     if (Array.isArray(paths) && paths.length > 0) {
-      mainWindow.webContents.send('morpho:load-native-paths', paths);
+      mainWindow.webContents.send('mutabo:load-native-paths', paths);
     }
   }
 });
 
-listenToApp('morpho:quick-overlay-converted', (_ev, data) => {
+listenToApp('mutabo:quick-overlay-converted', (_ev, data) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('morpho:quick-converted', data);
+    mainWindow.webContents.send('mutabo:quick-converted', data);
   }
 });
 
@@ -1150,6 +1181,7 @@ if (!gotSingleInstanceLock) {
       await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
       await loadQuickSettings();
       await loadBackgroundSettings();
+      renewLoginItem();
       await createMainWindow();
       registerQuickShortcut();
       createAppTray();
@@ -1158,7 +1190,7 @@ if (!gotSingleInstanceLock) {
       app.on('activate', () => {
         if (BrowserWindow.getAllWindows().length === 0) {
           createMainWindow().catch((err) => {
-            console.error('[Morpho Main] Failed to recreate window:', err);
+            console.error('[Mutabo Main] Failed to recreate window:', err);
           });
         }
       });
@@ -1166,11 +1198,11 @@ if (!gotSingleInstanceLock) {
     .catch((err) => {
       const detail = err instanceof Error ? err.stack || err.message : String(err);
       logStartup(`FATAL startup error: ${detail}`);
-      console.error('[Morpho Main] Fatal startup error:', err);
-      if (!process.env.MORPHO_SMOKE_PING_FILE) {
+      console.error('[Mutabo Main] Fatal startup error:', err);
+      if (!process.env.MUTABO_SMOKE_PING_FILE) {
         try {
           dialog.showErrorBox(
-            say('Morpho 没能启动', 'Morpho could not start'),
+            say('Mutabo 没能启动', 'Mutabo could not start'),
             `${err instanceof Error ? err.message : String(err)}\n\n${say('日志在这里：', 'The log is here: ')}${startupLogPath()}`
           );
         } catch {

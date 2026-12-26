@@ -181,7 +181,7 @@ export function StepOptions({ step, onStep, onOptions }: StepOptionsProps) {
             />
           </Setting>
           <Setting label={tr('压缩包名字', 'Name of the archive')}>
-            <input className="field" aria-label={tr('压缩包名字', 'Name of the archive')} value={step.archiveName ?? ''} placeholder="morpho-results" onChange={(e) => onStep({ archiveName: e.target.value })} />
+            <input className="field" aria-label={tr('压缩包名字', 'Name of the archive')} value={step.archiveName ?? ''} placeholder="mutabo-results" onChange={(e) => onStep({ archiveName: e.target.value })} />
           </Setting>
           <Ruler label={tr('压缩力度', 'Compression')} value={o.compressionLevel ?? 6} min={1} max={9} onChange={(compressionLevel) => onOptions({ compressionLevel })} />
         </>

@@ -29,8 +29,8 @@ const WIN_FFMPEG: PinnedDownload = {
 };
 
 let managedBinDir =
-  process.env.MORPHO_BIN_DIR ||
-  path.join(os.homedir(), '.morpho', 'bin');
+  process.env.MUTABO_BIN_DIR ||
+  path.join(os.homedir(), '.mutabo', 'bin');
 
 let bundledBinDir: string | null = null;
 
@@ -88,11 +88,11 @@ async function extractBinariesFromZipWindows(zipPath: string, targetDir: string)
   await fs.mkdir(targetDir, { recursive: true });
   const psScript = [
     'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-    '$zip = [System.IO.Compression.ZipFile]::OpenRead($env:MORPHO_ZIP_PATH)',
+    '$zip = [System.IO.Compression.ZipFile]::OpenRead($env:MUTABO_ZIP_PATH)',
     'try {',
     '  foreach ($entry in $zip.Entries) {',
     '    if ($entry.Name -ieq "ffmpeg.exe" -or $entry.Name -ieq "ffprobe.exe") {',
-    '      $dest = Join-Path $env:MORPHO_TARGET_DIR $entry.Name',
+    '      $dest = Join-Path $env:MUTABO_TARGET_DIR $entry.Name',
     '      [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)',
     '    }',
     '  }',
@@ -109,8 +109,8 @@ async function extractBinariesFromZipWindows(zipPath: string, targetDir: string)
         windowsHide: true,
         env: {
           ...process.env,
-          MORPHO_ZIP_PATH: zipPath,
-          MORPHO_TARGET_DIR: targetDir,
+          MUTABO_ZIP_PATH: zipPath,
+          MUTABO_TARGET_DIR: targetDir,
         },
       }
     );
@@ -137,7 +137,7 @@ export function getFfmpegInstallState(): FfmpegInstallProgress {
 
 /**
  * On-demand self-contained FFmpeg installer for Windows machines that do not have FFmpeg in PATH.
- * Downloads official static essentials build, extracts ffmpeg.exe + ffprobe.exe into Morpho's managed bin dir.
+ * Downloads official static essentials build, extracts ffmpeg.exe + ffprobe.exe into Mutabo's managed bin dir.
  */
 export async function installManagedFfmpeg(
   onProgress?: (state: FfmpegInstallProgress) => void

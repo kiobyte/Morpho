@@ -144,7 +144,7 @@ export const PIPELINE_STEP_CATALOG: PipelineStepMeta[] = [
       type: 'archive-pack',
       enabled: true,
       archiveFormat: 'zip',
-      archiveName: 'morpho-results',
+      archiveName: 'mutabo-results',
       options: { compressionLevel: 6 },
     },
   },

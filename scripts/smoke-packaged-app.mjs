@@ -13,7 +13,7 @@ if (!rawAppDir) {
 }
 
 const appDir = path.resolve(rawAppDir);
-console.log(`[Morpho Smoke] Verifying packaged app at: ${appDir}`);
+console.log(`[Mutabo Smoke] Verifying packaged app at: ${appDir}`);
 
 const requiredFiles = [
   'package.json',
@@ -24,7 +24,7 @@ const requiredFiles = [
   'dist-electron/explorer-helper.ps1',
   'dist-server/server/createApp.js',
   'dist-server/server/engines/win-ocr.ps1',
-  'dist-server/cli/morpho.js',
+  'dist-server/cli/mutabo.js',
   'assets/icon.ico',
 ];
 
@@ -71,15 +71,15 @@ for (const dep of expectedRuntimeDeps) {
     `Runtime dependency "${dep}" resolved outside packaged appDir: ${resolved}`
   );
 }
-console.log(`[Morpho Smoke] Verified ${expectedRuntimeDeps.length} bundled runtime dependencies inside resources/app/node_modules`);
+console.log(`[Mutabo Smoke] Verified ${expectedRuntimeDeps.length} bundled runtime dependencies inside resources/app/node_modules`);
 
 // Boot the packaged Express/API server using a separate writable userDataDir (simulates read-only Program Files install)
-const tmpUserData = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-pkg-smoke-'));
+const tmpUserData = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-pkg-smoke-'));
 const modUrl = pathToFileURL(path.join(appDir, 'dist-server', 'server', 'createApp.js')).href;
-const { startMorphoServer } = await import(modUrl);
+const { startMutaboServer } = await import(modUrl);
 
-const token = 'morpho-packaged-smoke-token';
-const handle = await startMorphoServer({
+const token = 'mutabo-packaged-smoke-token';
+const handle = await startMutaboServer({
   projectRoot: appDir,
   port: 0,
   serveDist: true,
@@ -93,11 +93,11 @@ try {
   const htmlRes = await fetch(handle.url);
   assert.equal(htmlRes.status, 200, 'Packaged root HTML should return 200');
   const html = await htmlRes.text();
-  assert.ok(html.includes('Morpho'), 'Packaged index.html should contain Morpho title');
+  assert.ok(html.includes('Mutabo'), 'Packaged index.html should contain Mutabo title');
 
   // 2. Capabilities API reports full format matrix
   const capRes = await fetch(`${handle.url}/api/capabilities`, {
-    headers: { 'X-Morpho-Token': token },
+    headers: { 'X-Mutabo-Token': token },
   });
   assert.equal(capRes.status, 200, '/api/capabilities should return 200');
   const caps = await capRes.json();
@@ -106,7 +106,7 @@ try {
   // 3. Real sharp native conversion inside packaged bundle (PNG -> WebP)
   const smpRes = await fetch(`${handle.url}/api/sample/sample-poster-png`, {
     method: 'POST',
-    headers: { 'X-Morpho-Token': token },
+    headers: { 'X-Mutabo-Token': token },
   });
   assert.equal(smpRes.status, 200, 'Sample PNG generation should succeed');
   const { file } = await smpRes.json();
@@ -114,7 +114,7 @@ try {
   const outDir = path.join(tmpUserData, 'out');
   const convRes = await fetch(`${handle.url}/api/convert`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+    headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
     body: JSON.stringify({
       uploadId: file.id,
       targetFormat: 'webp',
@@ -130,7 +130,7 @@ try {
   // 4. Real PDF + PDFium check (PNG -> PDF -> PNG rasterized via PDFium WASM)
   const pdfConvRes = await fetch(`${handle.url}/api/convert`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+    headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
     body: JSON.stringify({
       uploadId: file.id,
       targetFormat: 'pdf',
@@ -145,7 +145,7 @@ try {
 
   const regPdfRes = await fetch(`${handle.url}/api/register-paths`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+    headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
     body: JSON.stringify({ paths: [pdfResult.savedPath] }),
   });
   assert.equal(regPdfRes.status, 200, 'Packaged PDF registration should succeed');
@@ -153,14 +153,14 @@ try {
   assert.equal(pdfFile.metadata?.pages, 1, 'PDFium should read the page count inside the package');
   const rasterRes = await fetch(`${handle.url}/api/convert`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+    headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
     body: JSON.stringify({ uploadId: pdfFile.id, targetFormat: 'png', outputMode: 'custom', customOutputDir: outDir }),
   });
   assert.equal(rasterRes.status, 200, 'Packaged PDF -> PNG rasterization should succeed');
   assert.equal((await rasterRes.json()).result.outputFormat, 'png');
 
   console.log(
-    `[Morpho Smoke] PASS! formats=${caps.totalFormats}, sharp WebP=${webpResult.outputSize}B, pdf-lib PDF=${pdfResult.outputSize}B`
+    `[Mutabo Smoke] PASS! formats=${caps.totalFormats}, sharp WebP=${webpResult.outputSize}B, pdf-lib PDF=${pdfResult.outputSize}B`
   );
 } finally {
   await handle.close();

@@ -7,7 +7,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 import {
   formatOutputFilename,
   stripOriginalExtension,
@@ -65,7 +65,7 @@ async function createSimplePdf() {
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const page = doc.addPage([595.28, 841.89]);
-  page.drawText('Morpho Naming Test PDF', {
+  page.drawText('Mutabo Naming Test PDF', {
     x: 48,
     y: 760,
     size: 16,
@@ -84,7 +84,7 @@ describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates', ()
   const AUTH_TOKEN = 'image-pro-naming-test-token-44556677';
 
   const authHeaders = (extra = {}) => ({
-    'X-Morpho-Token': AUTH_TOKEN,
+    'X-Mutabo-Token': AUTH_TOKEN,
     ...extra,
   });
 
@@ -119,13 +119,13 @@ describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates', ()
   }
 
   before(async () => {
-    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-test-imgpro-'));
+    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-test-imgpro-'));
     customOut = path.join(workBase, 'custom-out');
     fixtures = path.join(workBase, 'fixtures');
     await fs.mkdir(customOut, { recursive: true });
     await fs.mkdir(fixtures, { recursive: true });
 
-    handle = await startMorphoServer({
+    handle = await startMutaboServer({
       projectRoot: workBase,
       port: 0,
       serveDist: false,
@@ -377,7 +377,7 @@ describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates', ()
 
     // 1) Bottom-right watermark: bright pixels appear in bottom-right, zero in top-left
     const brRes = await convertViaApi(canvasFile.id, 'png', {
-      watermarkText: 'MORPHO STUDIO 2026',
+      watermarkText: 'MUTABO STUDIO 2026',
       watermarkPosition: 'bottom-right',
       watermarkOpacity: 0.9,
       watermarkSize: 6,
@@ -395,7 +395,7 @@ describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates', ()
 
     // 2) Tiled watermark with XML special characters (&, <, >, ") -> must escape safely & cover multiple quadrants
     const tileRes = await convertViaApi(canvasFile.id, 'png', {
-      watermarkText: '<Morpho & "Draft">',
+      watermarkText: '<Mutabo & "Draft">',
       watermarkPosition: 'tile',
       watermarkOpacity: 0.85,
       watermarkSize: 5,

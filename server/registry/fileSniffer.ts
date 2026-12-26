@@ -18,7 +18,7 @@ export interface SniffResult {
   detection: FormatDetectionInfo;
 }
 
-/** The file is something Morpho cannot convert; the message says so in words for the user. */
+/** The file is something Mutabo cannot convert; the message says so in words for the user. */
 export class UnsupportedFileError extends Error {
   readonly statusCode = 415;
 }

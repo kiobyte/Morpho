@@ -21,7 +21,7 @@ interface TitleBarProps {
 }
 
 export function TitleBar({ page, pages, counts, dark, near, onGo, onSearch, onToggleTheme }: TitleBarProps) {
-  const desktop = window.morphoDesktop;
+  const desktop = window.mutaboDesktop;
   const [maximized, setMaximized] = useState(false);
   useEffect(() => {
     if (!desktop) return;

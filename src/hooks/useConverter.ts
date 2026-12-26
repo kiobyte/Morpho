@@ -16,8 +16,8 @@ import { readFiles, type Picked, type SkippedFile } from '../utils/readFiles';
 import { soundEngine } from '../utils/soundEngine';
 
 const HISTORY_LIMIT = 200;
-const HISTORY_STORAGE_KEY = 'morpho-history-v1';
-const PREFS_STORAGE_KEY = 'morpho-prefs-v1';
+const HISTORY_STORAGE_KEY = 'mutabo-history-v1';
+const PREFS_STORAGE_KEY = 'mutabo-prefs-v1';
 
 function loadPersistedPrefs(): { outputMode: OutputMode; customOutputDir: string; namingTemplate: string } {
   try {
@@ -195,7 +195,7 @@ export function useConverter() {
   useEffect(() => {
     void refreshCapabilities();
 
-    window.morphoDesktop?.getInfo().then((info) => {
+    window.mutaboDesktop?.getInfo().then((info) => {
       if (info.defaultOutputDir) setDefaultOutputDir(info.defaultOutputDir);
     });
   }, [refreshCapabilities]);
@@ -269,8 +269,8 @@ export function useConverter() {
   );
 
   const pickOutputFolder = useCallback(async () => {
-    if (!window.morphoDesktop) return;
-    const folder = await window.morphoDesktop.openFolder();
+    if (!window.mutaboDesktop) return;
+    const folder = await window.mutaboDesktop.openFolder();
     if (folder) {
       setCustomOutputDir(folder);
       setOutputMode('custom');
@@ -817,8 +817,8 @@ export function useConverter() {
 
   const saveOrDownloadResult = useCallback(
     async (result: ConversionResult) => {
-      if (window.morphoDesktop) {
-        const dest = await window.morphoDesktop.saveAs(result.jobId, result.outputName);
+      if (window.mutaboDesktop) {
+        const dest = await window.mutaboDesktop.saveAs(result.jobId, result.outputName);
         if (dest) {
           soundEngine.playSnap();
           showToast(tr(`已另存到 ${dest}`, `Saved to ${dest}`), 'success');
@@ -835,8 +835,8 @@ export function useConverter() {
 
   const revealOutput = useCallback(
     async (result: ConversionResult) => {
-      if (window.morphoDesktop && result.savedPath) {
-        const ok = await window.morphoDesktop.revealInFolder(result.savedPath);
+      if (window.mutaboDesktop && result.savedPath) {
+        const ok = await window.mutaboDesktop.revealInFolder(result.savedPath);
         if (ok) return;
       }
       await saveOrDownloadResult(result);
@@ -846,8 +846,8 @@ export function useConverter() {
 
   const openOutputDirectory = useCallback(async () => {
     const target = outputMode === 'custom' && customOutputDir ? customOutputDir : defaultOutputDir;
-    if (window.morphoDesktop && target) {
-      const opened = await window.morphoDesktop.openPath(target);
+    if (window.mutaboDesktop && target) {
+      const opened = await window.mutaboDesktop.openPath(target);
       if (!opened) showToast(tr(`打不开文件夹，可能已被移动或删除：${target}`, `Could not open the folder. It may have been moved or deleted: ${target}`), 'error');
     }
   }, [customOutputDir, defaultOutputDir, outputMode, showToast]);
@@ -869,7 +869,7 @@ export function useConverter() {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `morpho-batch-${ids.length}-files.zip`;
+        a.download = `mutabo-batch-${ids.length}-files.zip`;
         a.click();
         URL.revokeObjectURL(url);
         soundEngine.playSnap();

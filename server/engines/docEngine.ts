@@ -643,7 +643,7 @@ export async function convertDocument(
     onProgress?.(100, `字幕转换完成 (${cues.length} 条时间轴)`);
     return {
       outputPath,
-      engineUsed: 'Morpho Subtitle AST',
+      engineUsed: 'Mutabo Subtitle AST',
       metadata: { records: cues.length, lines: outText.split(/\r?\n/).length, format: targetFormat.toUpperCase() },
       textPreview: outText.slice(0, 10000),
       warnings: unreadable > 0 ? [`有 ${unreadable} 条字幕的时间码无法识别，已跳过`] : undefined,
@@ -770,7 +770,7 @@ export async function convertDocument(
     mdText = htmlToMarkdown(htmlBody);
     plainText = htmlToPlainText(htmlBody);
   } else if (sourceFormat === 'rtf') {
-    // Prefer LibreOffice for PDF/DOCX if installed, otherwise use Morpho's built-in pure-TS RTF parser!
+    // Prefer LibreOffice for PDF/DOCX if installed, otherwise use Mutabo's built-in pure-TS RTF parser!
     if (targetFormat === 'pdf' || targetFormat === 'docx') {
       const lo = await detectLibreOffice();
       if (lo.available) {
@@ -863,7 +863,7 @@ export async function convertDocument(
     onProgress?.(100, '独立样式 HTML 生成完成');
     return {
       outputPath,
-      engineUsed: 'Marked / Morpho HTML',
+      engineUsed: 'Marked / Mutabo HTML',
       metadata: { lines: fullHtml.split(/\r?\n/).length, chars: fullHtml.length, format: 'HTML' },
       textPreview: fullHtml.slice(0, 10000),
       warnings,
@@ -901,7 +901,7 @@ export async function convertDocument(
     onProgress?.(100, '结构化 JSON 文本导出完成');
     return {
       outputPath,
-      engineUsed: 'Morpho Doc Extractor',
+      engineUsed: 'Mutabo Doc Extractor',
       metadata: { pages: pageCount, chars: plainText.length, format: 'JSON' },
       textPreview: jsonDoc.slice(0, 10000),
       warnings,
@@ -914,7 +914,7 @@ export async function convertDocument(
   onProgress?.(100, '纯文本提取完成');
   return {
     outputPath,
-    engineUsed: sourceFormat === 'pdf' ? 'PDFium WASM' : 'Morpho Text Engine',
+    engineUsed: sourceFormat === 'pdf' ? 'PDFium WASM' : 'Mutabo Text Engine',
     metadata: { pages: pageCount, lines: plainText.split(/\r?\n/).length, chars: plainText.length, format: 'TXT' },
     textPreview: plainText.slice(0, 10000),
     warnings,

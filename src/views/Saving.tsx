@@ -15,7 +15,7 @@ export function SaveChoice({ conv, onDone }: { conv: Converter; onDone?: () => v
   const { outputMode, customOutputDir, defaultOutputDir } = conv;
   const choices: Array<[OutputMode, string, string]> = [
     ['source', tr('原文件旁边', 'Next to the original'), tr('每个结果放在它自己的原文件旁', 'Each result goes where its original is')],
-    ['default', tr('Morpho 文件夹', 'The Morpho folder'), defaultOutputDir],
+    ['default', tr('Mutabo 文件夹', 'The Mutabo folder'), defaultOutputDir],
   ];
   if (customOutputDir) choices.push(['custom', folderName(customOutputDir), customOutputDir]);
   return (
@@ -142,11 +142,11 @@ export function SavingRows({ conv, sample, naming = true, plain }: { conv: Conve
       ? tr('原文件旁边', 'Next to the original')
       : conv.outputMode === 'custom'
         ? folderName(conv.customOutputDir)
-        : tr('Morpho 文件夹', 'Morpho folder');
-  if (!window.morphoDesktop && !naming) return null;
+        : tr('Mutabo 文件夹', 'Mutabo folder');
+  if (!window.mutaboDesktop && !naming) return null;
   return (
     <div className={plain ? '' : 'shrink-0 border-t border-line p-2.5'}>
-      {window.morphoDesktop && (
+      {window.mutaboDesktop && (
         <Row plain={plain} label={tr('保存到', 'Save to')} value={where} width={320}>
           {(close) => <SaveChoice conv={conv} onDone={close} />}
         </Row>

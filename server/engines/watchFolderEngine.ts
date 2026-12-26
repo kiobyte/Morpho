@@ -120,7 +120,7 @@ interface FileFingerprint {
 
 const sameFingerprint = (a: FileFingerprint, b: FileFingerprint): boolean => a.size === b.size && a.mtimeMs === b.mtimeMs;
 
-/** What Morpho last wrote for a source file, so that a newer version of the source replaces it. */
+/** What Mutabo last wrote for a source file, so that a newer version of the source replaces it. */
 interface PreviousOutput extends FileFingerprint {
   savedPath: string;
   outputName: string;
@@ -137,7 +137,7 @@ interface HandledFile {
   output?: PreviousOutput;
 }
 
-/** The files a rule has dealt with. Survives restarts, so that files added while Morpho was closed are noticed. */
+/** The files a rule has dealt with. Survives restarts, so that files added while Mutabo was closed are noticed. */
 interface RuleMemory {
   watchDir: string;
   includeSubdirs: boolean;
@@ -264,7 +264,7 @@ export class WatchFolderManager {
       return typeof id === 'string' && typeof watchDir === 'string';
     });
     if (valid.length < stored.length) await this.rulesFile.setAside(`里有 ${stored.length - valid.length} 条无法识别`);
-    this.rules = valid.map((r) => {
+    const rules = valid.map((r) => {
       // Rules saved up to v2.0.1 hold a frozen copy of their preset, which would hide later edits of the preset
       if (!r.presetId || r.followsPreset) return r;
       return { ...r, followsPreset: true, options: {}, namingTemplate: undefined };
@@ -284,6 +284,12 @@ export class WatchFolderManager {
         ),
       });
     }
+    // Up to 2.2.0 the folder for the results had another name. The rule keeps it: under a new one, the results in the old
+    // folder would look like files to convert
+    this.rules = rules.map((r) => {
+      const before = path.resolve(r.watchDir, 'Morpho Output');
+      return !r.outputDir && this.memories.get(r.id)?.outputDir === before ? { ...r, outputDir: before } : r;
+    });
     return this.rules;
   }
 
@@ -291,7 +297,7 @@ export class WatchFolderManager {
     return this.rulesFile.save(this.rules);
   }
 
-  /** Files still being worked on lose their fingerprint: if Morpho closes before they are done, they are new next time. */
+  /** Files still being worked on lose their fingerprint: if Mutabo closes before they are done, they are new next time. */
   private storedMemories(): StoredRuleMemory[] {
     return this.rules.flatMap((rule) => {
       const memory = this.memories.get(rule.id);
@@ -386,7 +392,7 @@ export class WatchFolderManager {
     if (rule.outputDir && rule.outputDir.trim()) {
       return path.resolve(rule.outputDir.trim());
     }
-    return path.resolve(rule.watchDir, 'Morpho Output');
+    return path.resolve(rule.watchDir, 'Mutabo Output');
   }
 
   /**
@@ -546,12 +552,12 @@ export class WatchFolderManager {
         return;
       }
       // Only NEW arrivals are converted: whatever is there the first time the folder is seen counts as existing.
-      // Files that came while Morpho was closed are new as well
+      // Files that came while Mutabo was closed are new as well
       if (!this.seededRules.has(ruleId)) {
         const missed = await this.compareWithMemory(rule);
         this.seededRules.add(ruleId);
         if (missed > 0) {
-          this.emitActivity({ ...folderEvent, status: 'detected', error: `Morpho 关闭期间有 ${missed} 个新文件，开始处理` });
+          this.emitActivity({ ...folderEvent, status: 'detected', error: `Mutabo 关闭期间有 ${missed} 个新文件，开始处理` });
         }
       }
       if (this.disposed || !this.rules.includes(rule) || !rule.enabled) return;
@@ -602,7 +608,7 @@ export class WatchFolderManager {
     return { files, complete };
   }
 
-  /** Brings the memory in line with the folder. Returns how many files were added while Morpho was closed. */
+  /** Brings the memory in line with the folder. Returns how many files were added while Mutabo was closed. */
   private async compareWithMemory(rule: WatchRule): Promise<number> {
     const { files, complete } = await this.collectFiles(rule);
     const previous = this.memories.get(rule.id);
@@ -871,7 +877,7 @@ export class WatchFolderManager {
       jobId = result.jobId;
       const outRec = this.conversionManager.outputs.get(jobId);
       if (!outRec) throw new Error('找不到转换产物');
-      if (this.disposed) return null; // the file counts as new when Morpho starts again
+      if (this.disposed) return null; // the file counts as new when Mutabo starts again
 
       // The writer resumed while we were converting: drop this artifact, polling picks the file up again
       const after = await fs.stat(absPath).catch(() => null);

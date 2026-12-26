@@ -221,7 +221,7 @@ class Stage {
       this.renderer = flat ? new FlatRenderer(canvas) : new ScaleRenderer(canvas);
     } catch (err) {
       if (flat) return;
-      console.info('[Morpho] drawing without WebGL:', err);
+      console.info('[Mutabo] drawing without WebGL:', err);
       this.start(true);
       return;
     }

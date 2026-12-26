@@ -51,8 +51,8 @@ const WIN_7ZIP_SETUP: PinnedDownload = {
 };
 
 let managedBinDir =
-  process.env.MORPHO_BIN_DIR ||
-  path.join(os.homedir(), '.morpho', 'bin');
+  process.env.MUTABO_BIN_DIR ||
+  path.join(os.homedir(), '.mutabo', 'bin');
 
 let bundledBinDir: string | null = null;
 let cachedDetection: SevenZipDetection | null = null;
@@ -90,7 +90,7 @@ function getCandidates(): SevenZipCandidate[] {
       ]
     : [];
 
-  const envPath = process.env.MORPHO_7Z_PATH;
+  const envPath = process.env.MUTABO_7Z_PATH;
   const explicit: SevenZipCandidate[] = envPath && existsSync(envPath) ? [{ command: envPath, source: 'managed' }] : [];
   const discovered: SevenZipCandidate[] = [
     ...inDir(managedBinDir, 'managed'),
@@ -141,7 +141,7 @@ async function probeSevenZipCommand(cmd: string): Promise<{ ok: boolean; version
 }
 
 export async function detectSevenZip(forceRefresh = false): Promise<SevenZipDetection> {
-  // A negative result is never cached: the user may install 7-Zip while Morpho is running
+  // A negative result is never cached: the user may install 7-Zip while Mutabo is running
   if (cachedDetection?.available && !forceRefresh) return cachedDetection;
 
   const tried = new Set<string>();

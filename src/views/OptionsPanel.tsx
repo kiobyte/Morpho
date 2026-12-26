@@ -608,13 +608,13 @@ function DataOptions({ item, target, opts, set }: GroupProps) {
         </Setting>
       )}
       {target === 'sql' && (
-        <Setting label={tr('表名', 'Table name')} now={opts.sqlTableName ?? 'morpho_records'}>
-          <input className="field" aria-label={tr('表名', 'Table name')} value={opts.sqlTableName ?? 'morpho_records'} onChange={(e) => set({ sqlTableName: e.target.value })} />
+        <Setting label={tr('表名', 'Table name')} now={opts.sqlTableName ?? 'mutabo_records'}>
+          <input className="field" aria-label={tr('表名', 'Table name')} value={opts.sqlTableName ?? 'mutabo_records'} onChange={(e) => set({ sqlTableName: e.target.value })} />
         </Setting>
       )}
       {target === 'ts' && (
-        <Setting label={tr('最外层类型的名字', 'Name of the outer type')} now={opts.tsInterfaceName ?? 'MorphoRoot'}>
-          <input className="field" aria-label={tr('类型名', 'Type name')} value={opts.tsInterfaceName ?? 'MorphoRoot'} onChange={(e) => set({ tsInterfaceName: e.target.value })} />
+        <Setting label={tr('最外层类型的名字', 'Name of the outer type')} now={opts.tsInterfaceName ?? 'MutaboRoot'}>
+          <input className="field" aria-label={tr('类型名', 'Type name')} value={opts.tsInterfaceName ?? 'MutaboRoot'} onChange={(e) => set({ tsInterfaceName: e.target.value })} />
         </Setting>
       )}
       {item.category === 'data' && <SwitchLine label={tr('按名字排序', 'Sort by name')} checked={Boolean(opts.sortKeys)} onChange={(sortKeys) => set({ sortKeys })} />}

@@ -177,7 +177,7 @@ export function App() {
 
   // What the quick-convert window did
   useEffect(() => {
-    const desktop = window.morphoDesktop;
+    const desktop = window.mutaboDesktop;
     if (!desktop) return;
     desktop.getQuickSettings().then(setQuick).catch(() => {});
     const stopPaths = desktop.onLoadNativePaths((paths) => {
@@ -250,7 +250,7 @@ export function App() {
             onSound={changeSound}
             quick={quick}
             onQuick={async (patch) => {
-              const updated = await window.morphoDesktop?.updateQuickSettings(patch);
+              const updated = await window.mutaboDesktop?.updateQuickSettings(patch);
               if (!updated) return;
               setQuick(updated);
               if (updated.enabled && updated.registered === false) {

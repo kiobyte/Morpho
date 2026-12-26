@@ -17,7 +17,7 @@ const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
-const { startMorphoServer } = await import('../dist-server/server/createApp.js');
+const { startMutaboServer } = await import('../dist-server/server/createApp.js');
 const { sniffFileFormat } = await import('../dist-server/server/registry/fileSniffer.js');
 
 async function makeSamplePngBuffer(width = 640, height = 400, seedColor = { r: 28, g: 98, b: 224 }) {
@@ -37,7 +37,7 @@ async function makeSimplePdfBuffer(pageCount = 1) {
   const doc = await PDFDocument.create();
   for (let i = 0; i < pageCount; i++) {
     const page = doc.addPage([400, 300]);
-    page.drawText(`Morpho v2 Test Page ${i + 1}`, { x: 40, y: 150, size: 18 });
+    page.drawText(`Mutabo v2 Test Page ${i + 1}`, { x: 40, y: 150, size: 18 });
   }
   return Buffer.from(await doc.save());
 }
@@ -47,7 +47,7 @@ async function uploadBuffer(baseUrl, token, buf, filename, mimeType) {
   form.append('files', new Blob([buf], { type: mimeType }), filename);
   const res = await fetch(`${baseUrl}/api/upload`, {
     method: 'POST',
-    headers: { 'X-Morpho-Token': token },
+    headers: { 'X-Mutabo-Token': token },
     body: form,
   });
   assert.equal(res.status, 200, `Upload failed for ${filename}`);
@@ -73,7 +73,7 @@ async function waitForFileMatch(dir, predicate, timeoutMs = 12000) {
 }
 
 test('Watch Folder: auth guard, preset binding, persistence across restart, live auto-convert & anti-loop', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-watch-'));
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-watch-'));
   const userDataDir = path.join(tmpDir, 'userdata');
   const watchDir = path.join(tmpDir, 'watch-in');
   const outputDir = path.join(tmpDir, 'watch-out');
@@ -81,7 +81,7 @@ test('Watch Folder: auth guard, preset binding, persistence across restart, live
   await fs.mkdir(outputDir, { recursive: true });
 
   const token = 'watch-secret-token';
-  let handle = await startMorphoServer({
+  let handle = await startMutaboServer({
     projectRoot: PROJECT_ROOT,
     port: 0,
     serveDist: false,
@@ -97,7 +97,7 @@ test('Watch Folder: auth guard, preset binding, persistence across restart, live
     // 2. Reject invalid watch directory
     const badRes = await fetch(`${handle.url}/api/watch/rules`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
       body: JSON.stringify({
         name: 'Invalid Dir',
         watchDir: path.join(tmpDir, 'does-not-exist'),
@@ -109,7 +109,7 @@ test('Watch Folder: auth guard, preset binding, persistence across restart, live
     // 3. Create a User Preset (WebP <= 100KB + custom naming template)
     const presetRes = await fetch(`${handle.url}/api/presets`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
       body: JSON.stringify({
         name: 'Watch WebP Slim',
         sourceCategories: ['image'],
@@ -125,7 +125,7 @@ test('Watch Folder: auth guard, preset binding, persistence across restart, live
     // 4. Create Watch Rule bound to the preset
     const createRes = await fetch(`${handle.url}/api/watch/rules`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
       body: JSON.stringify({
         name: 'Auto Slim Screenshots',
         watchDir,
@@ -143,7 +143,7 @@ test('Watch Folder: auth guard, preset binding, persistence across restart, live
 
     // 5. Verify persistence across server restart
     await handle.close();
-    handle = await startMorphoServer({
+    handle = await startMutaboServer({
       projectRoot: PROJECT_ROOT,
       port: 0,
       serveDist: false,
@@ -152,7 +152,7 @@ test('Watch Folder: auth guard, preset binding, persistence across restart, live
     });
 
     const listAfterRestart = await fetch(`${handle.url}/api/watch/rules`, {
-      headers: { 'X-Morpho-Token': token },
+      headers: { 'X-Mutabo-Token': token },
     }).then((r) => r.json());
     assert.equal(listAfterRestart.rules.length, 1);
     assert.equal(listAfterRestart.rules[0].id, rule.id);
@@ -182,7 +182,7 @@ test('Watch Folder: auth guard, preset binding, persistence across restart, live
     // 8. Manual scan endpoint works cleanly
     const scanRes = await fetch(`${handle.url}/api/watch/rules/${rule.id}/scan`, {
       method: 'POST',
-      headers: { 'X-Morpho-Token': token },
+      headers: { 'X-Mutabo-Token': token },
     });
     assert.equal(scanRes.status, 200);
     const scanData = await scanRes.json();
@@ -191,7 +191,7 @@ test('Watch Folder: auth guard, preset binding, persistence across restart, live
     // 9. Delete rule
     const delRes = await fetch(`${handle.url}/api/watch/rules/${rule.id}`, {
       method: 'DELETE',
-      headers: { 'X-Morpho-Token': token },
+      headers: { 'X-Mutabo-Token': token },
     });
     assert.equal(delRes.status, 200);
   } finally {
@@ -201,13 +201,13 @@ test('Watch Folder: auth guard, preset binding, persistence across restart, live
 });
 
 test('Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> WebP<=120KB -> ZIP) & PDF Flow', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-pipe-'));
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-pipe-'));
   const userDataDir = path.join(tmpDir, 'userdata');
   const outDir = path.join(tmpDir, 'out');
   await fs.mkdir(outDir, { recursive: true });
 
   const token = 'pipe-secret-token';
-  const handle = await startMorphoServer({
+  const handle = await startMutaboServer({
     projectRoot: PROJECT_ROOT,
     port: 0,
     serveDist: false,
@@ -218,7 +218,7 @@ test('Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> We
   try {
     // 1. GET /api/pipelines exposes built-in templates
     const listRes = await fetch(`${handle.url}/api/pipelines`, {
-      headers: { 'X-Morpho-Token': token },
+      headers: { 'X-Mutabo-Token': token },
     });
     assert.equal(listRes.status, 200);
     const listData = await listRes.json();
@@ -227,7 +227,7 @@ test('Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> We
     // 2. CRUD: create & verify saved custom pipeline
     const createRes = await fetch(`${handle.url}/api/pipelines`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
       body: JSON.stringify({
         name: 'My Custom E-Commerce Flow',
         steps: [
@@ -235,7 +235,7 @@ test('Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> We
             id: 's1',
             type: 'image-transform',
             enabled: true,
-            options: { cropAspect: '1:1', watermarkText: 'MORPHO v2', stripMetadata: true },
+            options: { cropAspect: '1:1', watermarkText: 'MUTABO v2', stripMetadata: true },
           },
           {
             id: 's2',
@@ -277,7 +277,7 @@ test('Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> We
     // 4. Execute 3-step E-Commerce pipeline (Crop 1:1 + Watermark -> WebP <=120KB -> ZIP)
     const runRes = await fetch(`${handle.url}/api/pipelines/run`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
       body: JSON.stringify({
         uploadIds: [up1.id, up2.id],
         steps: pipeline.steps,
@@ -295,7 +295,7 @@ test('Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> We
 
     // Download & verify ZIP contains 2 square WebP images under target KB budget!
     const dlRes = await fetch(`${handle.url}${run.outputs[0].downloadUrl}`, {
-      headers: { 'X-Morpho-Token': token },
+      headers: { 'X-Mutabo-Token': token },
     });
     assert.equal(dlRes.status, 200);
     const zip = await JSZip.loadAsync(Buffer.from(await dlRes.arrayBuffer()));
@@ -313,7 +313,7 @@ test('Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> We
     // 5. Execute 3-step PDF Pipeline (Grayscale -> Images-to-PDF -> PDF Compress)
     const pdfRunRes = await fetch(`${handle.url}/api/pipelines/run`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
       body: JSON.stringify({
         uploadIds: [up1.id, up2.id],
         steps: [
@@ -341,13 +341,13 @@ test('Visual Multi-Step Pipeline: CRUD + 3-step E-Commerce (Crop+Watermark -> We
 });
 
 test('Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion without LibreOffice', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-office-'));
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-office-'));
   const userDataDir = path.join(tmpDir, 'userdata');
   const outDir = path.join(tmpDir, 'out');
   await fs.mkdir(outDir, { recursive: true });
 
   const token = 'office-token';
-  const handle = await startMorphoServer({
+  const handle = await startMutaboServer({
     projectRoot: PROJECT_ROOT,
     port: 0,
     serveDist: false,
@@ -358,7 +358,7 @@ test('Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion without Li
   try {
     // 1. Capabilities check
     const caps = await fetch(`${handle.url}/api/capabilities`, {
-      headers: { 'X-Morpho-Token': token },
+      headers: { 'X-Mutabo-Token': token },
     }).then((r) => r.json());
     assert.equal(typeof caps.libreOfficeAvailable, 'boolean');
     assert.ok(caps.totalFormats >= 72, `Expected >=72 formats, got ${caps.totalFormats}`);
@@ -385,7 +385,7 @@ test('Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion without Li
     await fs.writeFile(docPath, (await fs.readFile(docPath)).subarray(0, 10));
     await assert.rejects(sniffFileFormat(docPath, 'legacy.doc'), /损坏/, 'only the first bytes of a document');
 
-    const rtfContent = '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Helvetica;}}\\f0\\fs24 Morpho Native RTF Engine\\par Hello World 2026!}';
+    const rtfContent = '{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Helvetica;}}\\f0\\fs24 Mutabo Native RTF Engine\\par Hello World 2026!}';
     const rtfPath = path.join(tmpDir, 'memo.rtf');
     await fs.writeFile(rtfPath, rtfContent, 'utf-8');
     assert.equal((await sniffFileFormat(rtfPath, 'memo.rtf')).formatId, 'rtf');
@@ -402,7 +402,7 @@ test('Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion without Li
 
     const txtRes = await fetch(`${handle.url}/api/convert`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
       body: JSON.stringify({
         uploadId: uploadedRtf.id,
         targetFormat: 'txt',
@@ -413,12 +413,12 @@ test('Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion without Li
     assert.equal(txtRes.status, 200);
     const { result: txtResult } = await txtRes.json();
     const extractedTxt = await fs.readFile(txtResult.savedPath, 'utf-8');
-    assert.ok(extractedTxt.includes('Morpho Native RTF Engine'), `Unexpected RTF txt: ${extractedTxt}`);
+    assert.ok(extractedTxt.includes('Mutabo Native RTF Engine'), `Unexpected RTF txt: ${extractedTxt}`);
     assert.ok(extractedTxt.includes('Hello World 2026!'));
 
     const pdfRes = await fetch(`${handle.url}/api/convert`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Morpho-Token': token },
+      headers: { 'Content-Type': 'application/json', 'X-Mutabo-Token': token },
       body: JSON.stringify({
         uploadId: uploadedRtf.id,
         targetFormat: 'pdf',
@@ -436,19 +436,19 @@ test('Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion without Li
   }
 });
 
-test('Standalone morpho-cli: formats, info, image convert (crop+target-kb+watermark), and pdf merge', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-cli-'));
-  const cliScript = path.join(PROJECT_ROOT, 'dist-server', 'cli', 'morpho.js');
+test('Standalone mutabo-cli: formats, info, image convert (crop+target-kb+watermark), and pdf merge', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-cli-'));
+  const cliScript = path.join(PROJECT_ROOT, 'dist-server', 'cli', 'mutabo.js');
 
   try {
-    // 1. morpho formats --json
+    // 1. mutabo formats --json
     const fmtOut = await execFileAsync(process.execPath, [cliScript, 'formats', '--json'], {
       cwd: PROJECT_ROOT,
     });
     const formatsJson = JSON.parse(fmtOut.stdout);
     assert.ok(formatsJson.total >= 72);
 
-    // 2. morpho info <png> --json
+    // 2. mutabo info <png> --json
     const srcPng = path.join(tmpDir, 'cli-src.png');
     await fs.writeFile(srcPng, await makeSamplePngBuffer(600, 360));
     const infoOut = await execFileAsync(process.execPath, [cliScript, 'info', srcPng, '--json'], {
@@ -458,7 +458,7 @@ test('Standalone morpho-cli: formats, info, image convert (crop+target-kb+waterm
     assert.equal(infoJson.format, 'png');
     assert.equal(infoJson.metadata.width, 600);
 
-    // 3. morpho convert <png> -t webp --crop 1:1 --target-kb 80 --watermark CLI -o <out.webp> --json
+    // 3. mutabo convert <png> -t webp --crop 1:1 --target-kb 80 --watermark CLI -o <out.webp> --json
     const outWebp = path.join(tmpDir, 'cli-out.webp');
     const convOut = await execFileAsync(
       process.execPath,
@@ -489,7 +489,7 @@ test('Standalone morpho-cli: formats, info, image convert (crop+target-kb+waterm
     assert.equal(webpMeta.width, webpMeta.height);
     assert.ok(webpBuf.length <= 82 * 1024);
 
-    // 4. morpho pdf merge <p1.pdf> <p2.pdf> -o <merged.pdf> --json
+    // 4. mutabo pdf merge <p1.pdf> <p2.pdf> -o <merged.pdf> --json
     const p1 = path.join(tmpDir, 'a.pdf');
     const p2 = path.join(tmpDir, 'b.pdf');
     const mergedPdf = path.join(tmpDir, 'merged.pdf');

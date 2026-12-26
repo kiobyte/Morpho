@@ -12,7 +12,7 @@ import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { findHeadlessBrowser } from '../dist-server/server/engines/docEngine.js';
 import { downloadPinned } from '../dist-server/server/engines/pinnedDownload.js';
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { createConverter } from './helpers/convert.mjs';
 
 const require = createRequire(import.meta.url);
@@ -115,7 +115,7 @@ describe('Untrusted documents', () => {
 
 describe('Downloaded programs', () => {
   it('are only kept when their content is the expected one', async () => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-pinned-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-pinned-'));
     const mirror = await listen((req, res) => {
       if (req.url === '/missing') res.writeHead(404).end();
       else res.end(req.url === '/good' ? 'the real program' : 'something else');
@@ -142,8 +142,8 @@ describe('Local engine', () => {
   let dir;
   let engine;
   before(async () => {
-    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-engine-'));
-    engine = await startMorphoServer({ projectRoot: process.cwd(), port: 0, userDataDir: dir });
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-engine-'));
+    engine = await startMutaboServer({ projectRoot: process.cwd(), port: 0, userDataDir: dir });
   });
   after(async () => {
     await engine.close();
@@ -184,7 +184,7 @@ describe('Local engine', () => {
     await fs.mkdir(watched);
     assert.deepEqual(engine.watchManager.outputFolders(), []);
     await engine.watchManager.create({ name: 'r', watchDir: watched, targetFormat: 'webp', enabled: false });
-    assert.deepEqual(engine.watchManager.outputFolders(), [path.join(watched, 'Morpho Output')]);
+    assert.deepEqual(engine.watchManager.outputFolders(), [path.join(watched, 'Mutabo Output')]);
   });
 });
 

@@ -7,15 +7,15 @@ import { SwitchLine } from '../ui/controls';
 export function BackgroundSwitches() {
   const [settings, setSettings] = useState<BackgroundSettings | null>(null);
   useEffect(() => {
-    void window.morphoDesktop?.getBackgroundSettings().then(setSettings);
+    void window.mutaboDesktop?.getBackgroundSettings().then(setSettings);
   }, []);
   if (!settings) return null;
-  const change = (patch: Partial<BackgroundSettings>) => void window.morphoDesktop!.updateBackgroundSettings(patch).then(setSettings);
+  const change = (patch: Partial<BackgroundSettings>) => void window.mutaboDesktop!.updateBackgroundSettings(patch).then(setSettings);
   return (
     <div className="space-y-4">
       <SwitchLine
         label={tr('关掉窗口后继续监控', 'Keep watching after the window is closed')}
-        hint={tr('缩到任务栏右下角的托盘里', 'Morpho stays in the tray')}
+        hint={tr('缩到任务栏右下角的托盘里', 'Mutabo stays in the tray')}
         checked={settings.keepWatching}
         onChange={(keepWatching) => change({ keepWatching })}
       />

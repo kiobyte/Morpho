@@ -7,9 +7,9 @@ import { nanoid } from 'nanoid';
 export async function copyWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
   const root = path.resolve(destDir);
   await fs.mkdir(root, { recursive: true });
-  const safeName = path.basename(fileName.replace(/\0/g, '').trim()) || 'morpho-output';
+  const safeName = path.basename(fileName.replace(/\0/g, '').trim()) || 'mutabo-output';
   const ext = safeName.toLowerCase().endsWith('.tar.gz') ? '.tar.gz' : path.extname(safeName);
-  const stem = safeName.slice(0, safeName.length - ext.length) || 'morpho-output';
+  const stem = safeName.slice(0, safeName.length - ext.length) || 'mutabo-output';
 
   for (let counter = 0; ; counter++) {
     const candidate = path.resolve(root, counter === 0 ? safeName : `${stem} (${counter})${ext}`);

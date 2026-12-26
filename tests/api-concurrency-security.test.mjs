@@ -8,7 +8,7 @@ import JSZip from 'jszip';
 import sharp from 'sharp';
 import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 
 describe('REST API Contract, Concurrency & Security Hardening', () => {
   let workBase = '';
@@ -19,18 +19,18 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
   const AUTH_TOKEN = 'test-session-token-0123456789abcdef';
 
   const authHeaders = (extra = {}) => ({
-    'X-Morpho-Token': AUTH_TOKEN,
+    'X-Mutabo-Token': AUTH_TOKEN,
     ...extra,
   });
 
   before(async () => {
-    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-test-api-'));
+    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-test-api-'));
     customOut = path.join(workBase, 'custom-out');
     fixtures = path.join(workBase, 'fixtures');
     await fs.mkdir(customOut, { recursive: true });
     await fs.mkdir(fixtures, { recursive: true });
 
-    handle = await startMorphoServer({
+    handle = await startMutaboServer({
       projectRoot: workBase,
       port: 0,
       serveDist: false,

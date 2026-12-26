@@ -1,22 +1,22 @@
-# Morpho
+# Mutabo
 
 在自己的电脑上转换文件：图片、视频、音频、文档、表格、压缩包，74 种格式，1054 条转换路线。文件不上传，没有账号，没有广告。
 
 ![开始页：把文件放进来](docs/images/start.webp)
 
-名字来自大蓝闪蝶。它的翅膀没有蓝色素，颜色来自鳞片的结构；同一份内容，换个结构就是另一种样子。所以在 Morpho 里，窗口就是一片放大的翅膀：放进文件，画面印到鳞片上；开始转换，鳞片像波浪一样翻过去，翻到哪里就转换到哪里。
+Mutabo 是拉丁语，意思是“我会改变”。界面取自大蓝闪蝶：它的翅膀没有蓝色素，颜色来自鳞片的结构；同一份内容，换个结构就是另一种样子。所以窗口就是一片放大的翅膀：放进文件，画面印到鳞片上；开始转换，鳞片像波浪一样翻过去，翻到哪里就转换到哪里。
 
 ![转换中：鳞片正在翻面，左边已经是新格式](docs/images/converting.webp)
 
 ## 下载
 
-到[发布页](https://github.com/kiobyte/morpho/releases/latest)下载，支持 Windows 10 和 11（64 位）：
+到[发布页](../../releases/latest)下载，支持 Windows 10 和 11（64 位）：
 
 | 文件 | 适合 |
 | --- | --- |
-| `Morpho-Setup-…-win-x64.exe` | 安装版，推荐 |
-| `Morpho-Portable-…-win-x64.exe` | 单个文件，不用安装，双击就能用 |
-| `Morpho-Portable-…-win-x64.zip` | 解压后使用 |
+| `Mutabo-Setup-…-win-x64.exe` | 安装版，推荐 |
+| `Mutabo-Portable-…-win-x64.exe` | 单个文件，不用安装，双击就能用 |
+| `Mutabo-Portable-…-win-x64.zip` | 解压后使用 |
 
 安装包没有数字签名，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”。点“更多信息”，再点“仍要运行”。发布页附有 SHA-256 校验值，可以核对下载的文件。
 
@@ -47,12 +47,12 @@
 - **压缩包**：ZIP、TAR、TAR.GZ、GZ、7Z、RAR（只能解开）。
 - **代码和编码**：CSS、Base64、Data URI、十六进制、校验值、字符画。
 
-有些格式要用到单独的程序。电脑上没有时，Morpho 会在用到时提示：
+有些格式要用到单独的程序。电脑上没有时，Mutabo 会在用到时提示：
 
 | 程序 | 用在哪里 | 怎么装 |
 | --- | --- | --- |
-| FFmpeg | 视频和音频 | 在 Morpho 里点一下安装 |
-| 7-Zip | 7Z 和 RAR | 在 Morpho 里点一下安装 |
+| FFmpeg | 视频和音频 | 在 Mutabo 里点一下安装 |
+| 7-Zip | 7Z 和 RAR | 在 Mutabo 里点一下安装 |
 | LibreOffice | PPTX、DOC、ODT | 自己安装 |
 | Chrome 或 Edge | 网页和 Markdown 转 PDF 时排版更准 | 自己安装，没有也能转 |
 
@@ -79,10 +79,10 @@ pnpm run dev
 
 ## 反馈
 
-遇到问题或有想法，请到 [Issues](https://github.com/kiobyte/morpho/issues) 告诉我们。
+遇到问题或有想法，请到 [Issues](../../issues) 告诉我们。
 
 ## 许可证
 
-Morpho 以 [MIT 许可证](LICENSE)开源。安装包里的第三方组件各自遵循自己的许可证，清单和全文见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
+Mutabo 以 [MIT 许可证](LICENSE)开源。安装包里的第三方组件各自遵循自己的许可证，清单和全文见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
 
 FFmpeg、7-Zip、LibreOffice、Tesseract、Chrome 和 Edge 是独立的程序，不包含在本仓库和安装包里，适用它们各自的许可证。

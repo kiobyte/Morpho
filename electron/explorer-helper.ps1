@@ -11,7 +11,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Automation;
 
-public static class MorphoExplorerNative {
+public static class MutaboExplorerNative {
     [StructLayout(LayoutKind.Sequential)]
     public struct POINT {
         public int X;
@@ -170,7 +170,7 @@ public static class MorphoExplorerNative {
 "@
 
 Add-Type -TypeDefinition $csharpSource -ReferencedAssemblies WindowsBase, UIAutomationClient, UIAutomationTypes
-[MorphoExplorerNative]::InitDpi()
+[MutaboExplorerNative]::InitDpi()
 $ErrorActionPreference = 'SilentlyContinue'
 
 $shellApp = $null
@@ -181,10 +181,10 @@ function ConvertTo-JsonLine($obj) {
 }
 
 function Inspect-Selection {
-    $fgHwnd = [MorphoExplorerNative]::GetForegroundHwnd()
-    $fgClass = [MorphoExplorerNative]::GetWindowClass($fgHwnd)
-    $fgPid = [MorphoExplorerNative]::GetWindowPid($fgHwnd)
-    $cursorArr = [MorphoExplorerNative]::GetCursorXY()
+    $fgHwnd = [MutaboExplorerNative]::GetForegroundHwnd()
+    $fgClass = [MutaboExplorerNative]::GetWindowClass($fgHwnd)
+    $fgPid = [MutaboExplorerNative]::GetWindowPid($fgHwnd)
+    $cursorArr = [MutaboExplorerNative]::GetCursorXY()
     $cursorObj = @{ x = [int]$cursorArr[0]; y = [int]$cursorArr[1] }
 
     $source = 'none'
@@ -196,7 +196,7 @@ function Inspect-Selection {
     try {
         if ($fgClass -eq 'CabinetWClass' -or $fgClass -eq 'ExploreWClass') {
             $source = 'explorer'
-            $activeTabHwnd = [MorphoExplorerNative]::GetActiveExplorerTabHwnd($fgHwnd)
+            $activeTabHwnd = [MutaboExplorerNative]::GetActiveExplorerTabHwnd($fgHwnd)
             $matchedWin = $null
             $fallbackWin = $null
 
@@ -205,7 +205,7 @@ function Inspect-Selection {
                     if ([int64]$win.HWND -eq $fgHwnd) {
                         if ($null -eq $fallbackWin) { $fallbackWin = $win }
                         if ($activeTabHwnd -ne 0) {
-                            $tabHwnd = [MorphoExplorerNative]::GetShellBrowserHwnd($win)
+                            $tabHwnd = [MutaboExplorerNative]::GetShellBrowserHwnd($win)
                             if ($tabHwnd -eq $activeTabHwnd) {
                                 $matchedWin = $win
                                 break
@@ -263,7 +263,7 @@ function Inspect-Selection {
 
     $rects = @()
     if ($files.Count -gt 0) {
-        $rects = [MorphoExplorerNative]::GetSelectedRects($fgHwnd, $fgPid)
+        $rects = [MutaboExplorerNative]::GetSelectedRects($fgHwnd, $fgPid)
     }
 
     return @{
@@ -304,7 +304,7 @@ while ($true) {
             if ($null -ne $req.vkeys) {
                 foreach ($v in $req.vkeys) { $vkList += [int]$v }
             }
-            $down = [MorphoExplorerNative]::GetDownVKeys([int[]]$vkList)
+            $down = [MutaboExplorerNative]::GetDownVKeys([int[]]$vkList)
             $res = @{
                 id       = $reqId
                 ok       = $true

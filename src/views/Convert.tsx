@@ -417,7 +417,7 @@ function Done({
   const warnings = (result.warnings ?? []).map(said);
   const finished = conv.items.filter(finishedOf);
   const pending = conv.items.filter(isPending);
-  const saved = window.morphoDesktop && result.savedPath;
+  const saved = window.mutaboDesktop && result.savedPath;
   const name = result.savedPath?.split(/[\\/]/).pop() ?? result.outputName;
   const original = item.category === 'image' ? tr('原图', 'the original') : tr('原文件', 'the original');
   const beside = saved && item.nativePath && folderOf(item.nativePath) === folderOf(result.savedPath!);

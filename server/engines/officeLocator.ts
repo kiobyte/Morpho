@@ -16,7 +16,7 @@ let cachedOffice: LibreOfficeDetection | null = null;
 
 function getOfficeCandidates(): string[] {
   const candidates: string[] = [];
-  const override = process.env.MORPHO_SOFFICE_PATH;
+  const override = process.env.MUTABO_SOFFICE_PATH;
   if (override) {
     candidates.push(process.platform === 'win32' ? override.replace(/soffice\.exe$/i, 'soffice.com') : override);
   }
@@ -78,7 +78,7 @@ function probeSoffice(cmd: string): Promise<{ ok: boolean; timedOut?: boolean; v
 }
 
 export async function detectLibreOffice(forceRefresh = false): Promise<LibreOfficeDetection> {
-  // A negative result is never cached: the user may install LibreOffice while Morpho is running
+  // A negative result is never cached: the user may install LibreOffice while Mutabo is running
   if (cachedOffice?.available && !forceRefresh) return cachedOffice;
 
   const tried = new Set<string>();
@@ -125,7 +125,7 @@ export async function convertOfficeViaLibreOffice(
   const det = await detectLibreOffice();
   if (!det.available || !det.command) {
     throw new Error(
-      '该办公文档格式（PPTX / DOC / ODT）需要本机安装 LibreOffice。装好后重新打开 Morpho 就能用。'
+      '该办公文档格式（PPTX / DOC / ODT）需要本机安装 LibreOffice。装好后重新打开 Mutabo 就能用。'
     );
   }
 

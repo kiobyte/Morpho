@@ -7,14 +7,14 @@ import path from 'node:path';
 import { PDFDocument, rgb } from 'pdf-lib';
 import sharp from 'sharp';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 
 describe('Pictures of files', () => {
   let app;
   let work;
   before(async () => {
-    work = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-pictures-'));
-    app = await startMorphoServer({ projectRoot: process.cwd(), port: 0, serveDist: false, userDataDir: work, managedBinDir: path.join(work, 'bin') });
+    work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-pictures-'));
+    app = await startMutaboServer({ projectRoot: process.cwd(), port: 0, serveDist: false, userDataDir: work, managedBinDir: path.join(work, 'bin') });
   });
   after(async () => {
     await app.close();

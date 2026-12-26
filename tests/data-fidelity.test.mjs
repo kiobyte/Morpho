@@ -46,7 +46,7 @@ describe('Data fidelity', () => {
   let counter = 0;
 
   before(async () => {
-    work = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-fidelity-'));
+    work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-fidelity-'));
     manager = new ConversionManager(path.join(work, 'temp'));
     await manager.init();
   });
@@ -227,7 +227,7 @@ describe('Data fidelity', () => {
   });
 
   describe('command line', () => {
-    const cli = (args, cwd) => run(process.execPath, [path.join(ROOT, 'dist-server', 'cli', 'morpho.js'), ...args], { cwd });
+    const cli = (args, cwd) => run(process.execPath, [path.join(ROOT, 'dist-server', 'cli', 'mutabo.js'), ...args], { cwd });
 
     it('never overwrites a file it was not told to', async () => {
       const dir = path.join(work, 'cli');
@@ -280,7 +280,7 @@ describe('Data fidelity', () => {
     await watcher.init();
     try {
       await watcher.create({ name: 'slow', watchDir: watched, targetFormat: 'json' });
-      const outDir = path.join(watched, 'Morpho Output');
+      const outDir = path.join(watched, 'Mutabo Output');
       const source = path.join(watched, 'slow.csv');
       const results = async () => {
         const names = await fs.readdir(outDir).catch(() => []);

@@ -31,7 +31,7 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
   }
 
   before(async () => {
-    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-test-engines-'));
+    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-test-engines-'));
     manager = new ConversionManager(workBase);
     await manager.init();
     for (const preset of SAMPLE_PRESETS) {

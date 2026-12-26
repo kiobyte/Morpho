@@ -97,7 +97,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'An old format without compression, so files are large',
     canInput: true,
     canOutput: true,
-    engine: 'FFmpeg / Morpho BMP',
+    engine: 'FFmpeg / Mutabo BMP',
     lossless: true,
   },
   {
@@ -110,7 +110,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Icons for websites and Windows programs, several sizes in one',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho ICO Packer',
+    engine: 'Mutabo ICO Packer',
     recommended: true,
   },
   {
@@ -198,7 +198,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'A picture made of characters, to paste into chats and code',
     canInput: false,
     canOutput: true,
-    engine: 'Morpho Luminance Map',
+    engine: 'Mutabo Luminance Map',
   },
 
   // ==================== VIDEO ====================
@@ -519,7 +519,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'The usual way programs exchange data',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho Data AST',
+    engine: 'Mutabo Data AST',
     recommended: true,
   },
   {
@@ -614,7 +614,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'One JSON record per line, common for logs and data sets',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho Data AST',
+    engine: 'Mutabo Data AST',
   },
   {
     id: 'ini',
@@ -627,7 +627,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Older settings files split into sections',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho INI Parser',
+    engine: 'Mutabo INI Parser',
   },
   {
     id: 'env',
@@ -639,7 +639,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Environment variables',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho ENV Engine',
+    engine: 'Mutabo ENV Engine',
   },
   {
     id: 'sql',
@@ -651,7 +651,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Statements that create a table and fill it, ready to run',
     canInput: false,
     canOutput: true,
-    engine: 'Morpho SQL Builder',
+    engine: 'Mutabo SQL Builder',
   },
   {
     id: 'ts',
@@ -663,7 +663,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'TypeScript types written from your data',
     canInput: false,
     canOutput: true,
-    engine: 'Morpho Type Infer',
+    engine: 'Mutabo Type Infer',
   },
 
   // ==================== DOCUMENT & SUBTITLES ====================
@@ -692,7 +692,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'A web page that opens in any browser',
     canInput: true,
     canOutput: true,
-    engine: 'Marked / Morpho HTML',
+    engine: 'Marked / Mutabo HTML',
     recommended: true,
   },
   {
@@ -769,7 +769,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Documents that every word processor opens',
     canInput: true,
     canOutput: false,
-    engine: 'Morpho Native RTF / LibreOffice',
+    engine: 'Mutabo Native RTF / LibreOffice',
   },
   {
     id: 'txt',
@@ -782,7 +782,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Just the words, no formatting',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho Text Engine',
+    engine: 'Mutabo Text Engine',
   },
   {
     id: 'srt',
@@ -794,7 +794,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'The most common subtitles, read by every player',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho Subtitle AST',
+    engine: 'Mutabo Subtitle AST',
   },
   {
     id: 'vtt',
@@ -806,7 +806,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Subtitles for video on web pages',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho Subtitle AST',
+    engine: 'Mutabo Subtitle AST',
   },
   {
     id: 'ass',
@@ -819,7 +819,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Subtitles with colours and effects',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho Subtitle AST',
+    engine: 'Mutabo Subtitle AST',
   },
 
   // ==================== ARCHIVE ====================
@@ -912,7 +912,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Writes a file as text, and back again',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho Codec',
+    engine: 'Mutabo Codec',
   },
   {
     id: 'datauri',
@@ -924,7 +924,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Puts a file right into a page or stylesheet',
     canInput: false,
     canOutput: true,
-    engine: 'Morpho Codec',
+    engine: 'Mutabo Codec',
   },
   {
     id: 'hex',
@@ -936,7 +936,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Writes every byte in hexadecimal',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho Codec',
+    engine: 'Mutabo Codec',
   },
   {
     id: 'hash',
@@ -960,7 +960,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Stylesheets, made compact or tidy',
     canInput: true,
     canOutput: true,
-    engine: 'Morpho CSS Formatter',
+    engine: 'Mutabo CSS Formatter',
   },
 ];
 

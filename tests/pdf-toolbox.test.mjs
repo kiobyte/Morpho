@@ -9,7 +9,7 @@ import sharp from 'sharp';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { parsePdfPageRange } from '../dist-server/shared/pdfRange.js';
 
 async function createTextMarkerPdf(markers, pageSize = [595.28, 841.89]) {
@@ -79,7 +79,7 @@ describe('PDF Toolbox: Merge, Images-to-PDF, Split & Compress', () => {
   const AUTH_TOKEN = 'pdf-toolbox-test-token-9876543210';
 
   const authHeaders = (extra = {}) => ({
-    'X-Morpho-Token': AUTH_TOKEN,
+    'X-Mutabo-Token': AUTH_TOKEN,
     ...extra,
   });
 
@@ -97,13 +97,13 @@ describe('PDF Toolbox: Merge, Images-to-PDF, Split & Compress', () => {
   }
 
   before(async () => {
-    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-test-pdf-toolbox-'));
+    workBase = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-test-pdf-toolbox-'));
     customOut = path.join(workBase, 'custom-out');
     fixtures = path.join(workBase, 'fixtures');
     await fs.mkdir(customOut, { recursive: true });
     await fs.mkdir(fixtures, { recursive: true });
 
-    handle = await startMorphoServer({
+    handle = await startMutaboServer({
       projectRoot: workBase,
       port: 0,
       serveDist: false,
@@ -427,7 +427,7 @@ describe('PDF Toolbox: Merge, Images-to-PDF, Split & Compress', () => {
     assert.ok(grayRes.outputSize < heavyPdf.size * 0.4, `Expected grayscale compressed PDF much smaller than original`);
 
     // 3. Smart lossless protection on tiny vector text PDF (must not bloat)
-    const tinyTextPdf = await registerFixture('tiny-text.pdf', await createTextMarkerPdf(['Hello Morpho Vector PDF']));
+    const tinyTextPdf = await registerFixture('tiny-text.pdf', await createTextMarkerPdf(['Hello Mutabo Vector PDF']));
     const rTiny = await fetch(`${baseUrl}/api/convert`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),

@@ -34,7 +34,7 @@ const proc = spawn(electronBin, ['.'], {
   stdio: 'inherit',
   env: {
     ...process.env,
-    MORPHO_DEV_URL: DEV_URL,
+    MUTABO_DEV_URL: DEV_URL,
   },
 });
 

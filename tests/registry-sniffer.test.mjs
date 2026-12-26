@@ -31,7 +31,7 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
   let workDir = '';
 
   before(async () => {
-    workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-test-sniffer-'));
+    workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-test-sniffer-'));
   });
 
   after(async () => {
@@ -198,11 +198,11 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
       ['noext_toml', '[server]\nhost = "127.0.0.1"\nport = 8080\n', 'toml'],
       ['noext_csv', 'name,age\nAlice,30\nBob,25\n', 'csv'],
       ['noext_tsv', 'name\tage\nAlice\t30\nBob\t25\n', 'tsv'],
-      ['noext_yaml', 'app: morpho\nmode: local\n', 'yaml'],
+      ['noext_yaml', 'app: mutabo\nmode: local\n', 'yaml'],
       ['noext_env', 'API_KEY=secret\nPORT=3847\n', 'env'],
       ['noext_md', '# Title\n\nHello **world**\n', 'md'],
       ['noext_css', '.btn { color: red; padding: 8px; }', 'css'],
-      ['noext_b64', Buffer.from('Hello Morpho Base64 Content Test!').toString('base64'), 'base64'],
+      ['noext_b64', Buffer.from('Hello Mutabo Base64 Content Test!').toString('base64'), 'base64'],
     ];
     for (const [name, content, expected] of textCases) {
       const p = path.join(workDir, name);

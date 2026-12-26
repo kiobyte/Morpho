@@ -99,7 +99,7 @@ export class ConversionManager {
   public readonly events = new EventEmitter();
 
   constructor(baseDir: string) {
-    this.tempRoot = path.join(baseDir, 'morpho-runtime-tmp');
+    this.tempRoot = path.join(baseDir, 'mutabo-runtime-tmp');
     this.uploadsDir = path.join(this.tempRoot, 'uploads');
     this.outputsDir = path.join(this.tempRoot, 'outputs');
   }
@@ -611,7 +611,7 @@ export class ConversionManager {
       .replace(/^\.+|\.+$/g, '')
       .trim()
       .slice(0, 120);
-    const stem = stripped || fallbackStem.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 100) || 'morpho-pdf';
+    const stem = stripped || fallbackStem.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 100) || 'mutabo-pdf';
     return `${stem}.${ext}`;
   }
 

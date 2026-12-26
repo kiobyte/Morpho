@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.2.0)'
+        description: 'Release tag name (e.g. v2.3.0)'
         required: true
-        default: 'v2.2.0'
+        default: 'v2.3.0'
         type: string
 
 permissions:
@@ -49,13 +49,13 @@ jobs:
       - name: Cache Windows FFmpeg binaries (for full test suite)
         uses: actions/cache@v4
         with:
-          path: C:\morpho-ci-ffmpeg
+          path: C:\mutabo-ci-ffmpeg
           key: win-ffmpeg-essentials-9.1
 
       - name: Install FFmpeg (Gyan essentials) if not cached
         shell: pwsh
         run: |
-          $binDir = 'C:\morpho-ci-ffmpeg'
+          $binDir = 'C:\mutabo-ci-ffmpeg'
           $ffmpegExe = Join-Path $binDir 'ffmpeg.exe'
           $ffprobeExe = Join-Path $binDir 'ffprobe.exe'
           if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffprobeExe)) {
@@ -130,20 +130,20 @@ jobs:
             if (-not (Test-Path $full)) { throw "Missing unpacked resource: $full" }
           }
 
-      - name: E2E GUI Launch Test — Unpacked Morpho.exe & Portable .exe on real Windows
+      - name: E2E GUI Launch Test — Unpacked Mutabo.exe & Portable .exe on real Windows
         shell: pwsh
         run: |
-          function Test-MorphoExecutable {
+          function Test-MutaboExecutable {
             param(
               [Parameter(Mandatory=$true)][string]$ExePath,
               [Parameter(Mandatory=$true)][string]$Label,
               [int]$TimeoutSeconds = 35
             )
-            $pingFile = Join-Path $env:RUNNER_TEMP "morpho-smoke-$Label.json"
+            $pingFile = Join-Path $env:RUNNER_TEMP "mutabo-smoke-$Label.json"
             if (Test-Path $pingFile) { Remove-Item $pingFile -Force }
 
-            $env:MORPHO_SMOKE_PING_FILE = $pingFile
-            $env:MORPHO_SMOKE_AUTO_QUIT = '1'
+            $env:MUTABO_SMOKE_PING_FILE = $pingFile
+            $env:MUTABO_SMOKE_AUTO_QUIT = '1'
             Write-Host "=== Launching $Label`: $ExePath ==="
             $sw = [System.Diagnostics.Stopwatch]::StartNew()
             $proc = Start-Process -FilePath $ExePath -PassThru
@@ -154,9 +154,9 @@ jobs:
               if ($proc.HasExited -and -not (Test-Path $pingFile)) {
                 Start-Sleep -Milliseconds 500
                 if (-not (Test-Path $pingFile)) {
-                  $logPath = Join-Path $env:APPDATA 'Morpho\morpho-startup.log'
+                  $logPath = Join-Path $env:APPDATA 'Mutabo\startup.log'
                   if (Test-Path $logPath) {
-                    Write-Host '--- morpho-startup.log ---'
+                    Write-Host '--- startup.log ---'
                     Get-Content $logPath | Write-Host
                   }
                   throw "$Label exited early (code $($proc.ExitCode)) without opening a visible window!"
@@ -166,10 +166,10 @@ jobs:
             $sw.Stop()
 
             if (-not (Test-Path $pingFile)) {
-              Get-Process -Name 'Morpho*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-              $logPath = Join-Path $env:APPDATA 'Morpho\morpho-startup.log'
+              Get-Process -Name 'Mutabo*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+              $logPath = Join-Path $env:APPDATA 'Mutabo\startup.log'
               if (Test-Path $logPath) {
-                Write-Host '--- morpho-startup.log ---'
+                Write-Host '--- startup.log ---'
                 Get-Content $logPath | Write-Host
               }
               throw "$Label timed out after ${TimeoutSeconds}s without showing a visible window!"
@@ -189,27 +189,33 @@ jobs:
             if (-not $proc.HasExited) {
               $proc.WaitForExit(15000) | Out-Null
             }
-            Get-Process -Name 'Morpho*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            Get-Process -Name 'Mutabo*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             Remove-Item $pingFile -Force -ErrorAction SilentlyContinue
             Start-Sleep -Milliseconds 600
           }
 
-          $unpackedExe = (Resolve-Path 'release\win-unpacked\Morpho.exe').Path
-          Test-MorphoExecutable -ExePath $unpackedExe -Label 'win-unpacked' -TimeoutSeconds 25
+          $unpackedExe = (Resolve-Path 'release\win-unpacked\Mutabo.exe').Path
+          Test-MutaboExecutable -ExePath $unpackedExe -Label 'win-unpacked' -TimeoutSeconds 25
 
-          $portableExe = (Get-ChildItem -Path 'release' -Filter 'Morpho-Portable-*.exe' | Select-Object -First 1).FullName
-          if (-not $portableExe) { throw 'Missing Morpho-Portable-*.exe in release/' }
-          Test-MorphoExecutable -ExePath $portableExe -Label 'portable-exe' -TimeoutSeconds 35
+          $portableExe = (Get-ChildItem -Path 'release' -Filter 'Mutabo-Portable-*.exe' | Select-Object -First 1).FullName
+          if (-not $portableExe) { throw 'Missing Mutabo-Portable-*.exe in release/' }
+          Test-MutaboExecutable -ExePath $portableExe -Label 'portable-exe' -TimeoutSeconds 35
 
-          Remove-Item Env:MORPHO_SMOKE_PING_FILE -ErrorAction SilentlyContinue
-          Remove-Item Env:MORPHO_SMOKE_AUTO_QUIT -ErrorAction SilentlyContinue
+          Remove-Item Env:MUTABO_SMOKE_PING_FILE -ErrorAction SilentlyContinue
+          Remove-Item Env:MUTABO_SMOKE_AUTO_QUIT -ErrorAction SilentlyContinue
+
+      - name: Upgrade test — latest release, then this installer over it
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: node scripts/test-upgrade.mjs (Get-Item 'release\Mutabo-Setup-*.exe').FullName
 
       - name: Compute SHA-256 checksums for release binaries
         shell: pwsh
         run: |
-          $files = Get-ChildItem -Path 'release' | Where-Object { $_.Name -match '^Morpho-.*\.(exe|zip)$' } | Sort-Object Name
+          $files = Get-ChildItem -Path 'release' | Where-Object { $_.Name -match '^Mutabo-.*\.(exe|zip)$' } | Sort-Object Name
           if ($files.Count -eq 0) {
-            throw 'No Morpho-*.exe/.zip release artifacts found in release/'
+            throw 'No Mutabo-*.exe/.zip release artifacts found in release/'
           }
           $lines = @()
           foreach ($f in $files) {
@@ -223,10 +229,10 @@ jobs:
       - name: Upload installer artifacts to workflow run
         uses: actions/upload-artifact@v4
         with:
-          name: morpho-windows-installers
+          name: mutabo-windows-installers
           path: |
-            release/Morpho-*.exe
-            release/Morpho-*.zip
+            release/Mutabo-*.exe
+            release/Mutabo-*.zip
             release/SHA256SUMS.txt
           retention-days: 30
 
@@ -242,7 +248,7 @@ jobs:
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           node scripts/generate-release-notes.mjs $tag release $notesFile
 
-          $assets = @(Get-ChildItem -Path 'release' | Where-Object { $_.Name -match '^Morpho-.*\.(exe|zip)$' } | Sort-Object Name | ForEach-Object { $_.FullName })
+          $assets = @(Get-ChildItem -Path 'release' | Where-Object { $_.Name -match '^Mutabo-.*\.(exe|zip)$' } | Sort-Object Name | ForEach-Object { $_.FullName })
           $assets += (Resolve-Path 'release\SHA256SUMS.txt').Path
           if ($assets.Count -lt 3) {
             throw "Expected Setup .exe + Portable .exe + Portable .zip + SHA256SUMS.txt, got $($assets.Count)"
@@ -255,12 +261,12 @@ jobs:
 
           if ($releaseExists) {
             Write-Host "Updating existing GitHub Release $tag..."
-            gh release edit $tag --title "Morpho $tag (Windows x64)" --notes-file $notesFile
+            gh release edit $tag --title "Mutabo $tag (Windows x64)" --notes-file $notesFile
             if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }
             gh release upload $tag @assets --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
           } else {
             Write-Host "Creating new GitHub Release $tag..."
-            gh release create $tag @assets --title "Morpho $tag (Windows x64)" --notes-file $notesFile
+            gh release create $tag @assets --title "Mutabo $tag (Windows x64)" --notes-file $notesFile
             if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
           }

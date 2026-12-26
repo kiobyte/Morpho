@@ -95,7 +95,33 @@ describe('Watch rules', { concurrency: true }, () => {
     await fs.mkdir(drive);
     assert.ok(await until(async () => (await state()) === 'watching'));
     await fs.writeFile(path.join(drive, 'a.png'), png);
-    assert.ok(await until(async () => (await count(path.join(drive, 'Morpho Output'))) === 1));
+    assert.ok(await until(async () => (await count(path.join(drive, 'Mutabo Output'))) === 1));
+  });
+
+  it('leaves the results of a rule from before the new name where they were', async () => {
+    const { watcher, presets, store } = await openManager('renamed');
+    const dir = await folder('renamed');
+    const before = path.join(dir, 'Morpho Output');
+    await watcher.create({ name: 'old', watchDir: dir, outputDir: before, includeSubdirs: true, targetFormat: 'webp' });
+    await fs.writeFile(path.join(dir, 'a.png'), png);
+    const memory = path.join(store, 'watch-files.json');
+    assert.ok(await until(async () => (await count(before)) === 1 && /a\.webp/.test(await fs.readFile(memory, 'utf-8').catch(() => ''))));
+    watcher.dispose();
+    await sleep(300);
+    // Such a rule did not name its folder: it was the default
+    const rules = path.join(store, 'watch-rules.json');
+    await fs.writeFile(rules, (await fs.readFile(rules, 'utf-8')).replace(/\s*"outputDir":\s*"[^"]*",?/, ''));
+    await fs.rm(path.join(store, 'watch-outputs.json'));
+
+    const reopened = new WatchFolderManager(store, converter.manager, presets);
+    open.push(reopened);
+    await reopened.init();
+    assert.equal((await reopened.list()).rules[0].outputDir, before);
+    await fs.writeFile(path.join(dir, 'b.png'), png);
+    assert.ok(await until(async () => (await count(before)) === 2));
+    await sleep(1500);
+    assert.deepEqual((await list(dir)).sort(), ['Morpho Output', 'a.png', 'b.png']);
+    assert.deepEqual((await list(before)).sort(), ['a.webp', 'b.webp']);
   });
 
   it('counts and numbers every file of a large batch', async () => {
@@ -105,14 +131,14 @@ describe('Watch rules', { concurrency: true }, () => {
     await Promise.all(Array.from({ length: 60 }, (_, i) => fs.writeFile(path.join(dir, `f${i}.png`), png)));
     await until(async () => (await watcher.list()).rules[0].processedCount >= 60, 60_000);
     assert.equal((await watcher.list()).rules[0].processedCount, 60);
-    const numbers = (await list(path.join(dir, 'Morpho Output'))).map((name) => name.match(/_(\d+)\./)[1]);
+    const numbers = (await list(path.join(dir, 'Mutabo Output'))).map((name) => name.match(/_(\d+)\./)[1]);
     assert.equal(new Set(numbers).size, 60);
   });
 
   it('uses a preset as it is now, and lets a rule be changed away from it', async () => {
     const { watcher, presets } = await openManager('preset');
     const dir = await folder('preset');
-    const out = path.join(dir, 'Morpho Output');
+    const out = path.join(dir, 'Mutabo Output');
     const noise = await sharp({
       create: { width: 200, height: 200, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 60 } },
     })

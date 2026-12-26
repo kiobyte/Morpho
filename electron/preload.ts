@@ -6,7 +6,7 @@ import type {
   QuickOverlayPayload,
 } from './quickTypes';
 
-export interface MorphoDesktopAPI {
+export interface MutaboDesktopAPI {
   getInfo: () => Promise<{
     isElectron: boolean;
     platform: string;
@@ -50,23 +50,23 @@ export interface MorphoDesktopAPI {
   ) => () => void;
 }
 
-const api: MorphoDesktopAPI = {
-  getInfo: () => ipcRenderer.invoke('morpho:get-info'),
-  minimize: () => ipcRenderer.invoke('morpho:window-minimize'),
-  toggleMaximize: () => ipcRenderer.invoke('morpho:window-toggle-maximize'),
-  isMaximized: () => ipcRenderer.invoke('morpho:window-is-maximized'),
-  close: () => ipcRenderer.invoke('morpho:window-close'),
+const api: MutaboDesktopAPI = {
+  getInfo: () => ipcRenderer.invoke('mutabo:get-info'),
+  minimize: () => ipcRenderer.invoke('mutabo:window-minimize'),
+  toggleMaximize: () => ipcRenderer.invoke('mutabo:window-toggle-maximize'),
+  isMaximized: () => ipcRenderer.invoke('mutabo:window-is-maximized'),
+  close: () => ipcRenderer.invoke('mutabo:window-close'),
   onMaximizeChange: (cb) => {
     const handler = (_event: Electron.IpcRendererEvent, maximized: boolean) => cb(maximized);
-    ipcRenderer.on('morpho:maximize-changed', handler);
-    return () => ipcRenderer.off('morpho:maximize-changed', handler);
+    ipcRenderer.on('mutabo:maximize-changed', handler);
+    return () => ipcRenderer.off('mutabo:maximize-changed', handler);
   },
-  openFiles: (filters) => ipcRenderer.invoke('morpho:open-files', filters),
-  openFolder: () => ipcRenderer.invoke('morpho:open-folder'),
-  revealInFolder: (filePath) => ipcRenderer.invoke('morpho:reveal-in-folder', filePath),
-  openPath: (targetPath) => ipcRenderer.invoke('morpho:open-path', targetPath),
-  saveAs: (jobId, suggestedName) => ipcRenderer.invoke('morpho:save-as', jobId, suggestedName),
-  setLanguage: (lang) => ipcRenderer.send('morpho:set-language', lang),
+  openFiles: (filters) => ipcRenderer.invoke('mutabo:open-files', filters),
+  openFolder: () => ipcRenderer.invoke('mutabo:open-folder'),
+  revealInFolder: (filePath) => ipcRenderer.invoke('mutabo:reveal-in-folder', filePath),
+  openPath: (targetPath) => ipcRenderer.invoke('mutabo:open-path', targetPath),
+  saveAs: (jobId, suggestedName) => ipcRenderer.invoke('mutabo:save-as', jobId, suggestedName),
+  setLanguage: (lang) => ipcRenderer.send('mutabo:set-language', lang),
   getPathForFile: (file) => {
     try {
       return webUtils.getPathForFile(file) || '';
@@ -75,36 +75,36 @@ const api: MorphoDesktopAPI = {
     }
   },
 
-  getBackgroundSettings: () => ipcRenderer.invoke('morpho:background-get-settings'),
-  updateBackgroundSettings: (patch) => ipcRenderer.invoke('morpho:background-update-settings', patch),
+  getBackgroundSettings: () => ipcRenderer.invoke('mutabo:background-get-settings'),
+  updateBackgroundSettings: (patch) => ipcRenderer.invoke('mutabo:background-update-settings', patch),
 
   // Explorer Quick-Convert Radial Overlay
-  getQuickSettings: () => ipcRenderer.invoke('morpho:quick-get-settings'),
-  updateQuickSettings: (patch) => ipcRenderer.invoke('morpho:quick-update-settings', patch),
-  testQuickOverlay: (samplePaths) => ipcRenderer.invoke('morpho:quick-test-overlay', samplePaths),
+  getQuickSettings: () => ipcRenderer.invoke('mutabo:quick-get-settings'),
+  updateQuickSettings: (patch) => ipcRenderer.invoke('mutabo:quick-update-settings', patch),
+  testQuickOverlay: (samplePaths) => ipcRenderer.invoke('mutabo:quick-test-overlay', samplePaths),
   onQuickOverlayData: (cb) => {
     const handler = (_event: Electron.IpcRendererEvent, payload: QuickOverlayPayload | null, cancelled?: boolean) => cb(payload, cancelled);
-    ipcRenderer.on('morpho:quick-overlay-data', handler);
-    return () => ipcRenderer.off('morpho:quick-overlay-data', handler);
+    ipcRenderer.on('mutabo:quick-overlay-data', handler);
+    return () => ipcRenderer.off('mutabo:quick-overlay-data', handler);
   },
-  quickOverlayReady: () => ipcRenderer.send('morpho:quick-overlay-ready'),
-  quickOverlayDismiss: () => ipcRenderer.send('morpho:quick-overlay-dismiss'),
-  quickOverlayKeep: () => ipcRenderer.send('morpho:quick-overlay-keep'),
-  quickOverlayOpenInMain: (paths) => ipcRenderer.send('morpho:quick-overlay-open-in-main', paths),
-  quickOverlayNotifyConverted: (data) => ipcRenderer.send('morpho:quick-overlay-converted', data),
+  quickOverlayReady: () => ipcRenderer.send('mutabo:quick-overlay-ready'),
+  quickOverlayDismiss: () => ipcRenderer.send('mutabo:quick-overlay-dismiss'),
+  quickOverlayKeep: () => ipcRenderer.send('mutabo:quick-overlay-keep'),
+  quickOverlayOpenInMain: (paths) => ipcRenderer.send('mutabo:quick-overlay-open-in-main', paths),
+  quickOverlayNotifyConverted: (data) => ipcRenderer.send('mutabo:quick-overlay-converted', data),
   onLoadNativePaths: (cb) => {
     const handler = (_event: Electron.IpcRendererEvent, paths: string[]) => cb(paths);
-    ipcRenderer.on('morpho:load-native-paths', handler);
-    return () => ipcRenderer.off('morpho:load-native-paths', handler);
+    ipcRenderer.on('mutabo:load-native-paths', handler);
+    return () => ipcRenderer.off('mutabo:load-native-paths', handler);
   },
   onQuickConverted: (cb) => {
     const handler = (
       _event: Electron.IpcRendererEvent,
       data: { files: QuickInspectFile[]; results: unknown[] }
     ) => cb(data);
-    ipcRenderer.on('morpho:quick-converted', handler);
-    return () => ipcRenderer.off('morpho:quick-converted', handler);
+    ipcRenderer.on('mutabo:quick-converted', handler);
+    return () => ipcRenderer.off('mutabo:quick-converted', handler);
   },
 };
 
-contextBridge.exposeInMainWorld('morphoDesktop', api);
+contextBridge.exposeInMainWorld('mutaboDesktop', api);

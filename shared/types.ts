@@ -222,7 +222,7 @@ export interface HardwareEncoderInfo {
   codecs: Array<'h264' | 'h265' | 'av1'>;
 }
 
-/** Programs Morpho can fetch by itself when a conversion needs them. */
+/** Programs Mutabo can fetch by itself when a conversion needs them. */
 export type InstallableTool = 'ffmpeg' | '7zip';
 
 export interface EngineCapabilities {
@@ -350,7 +350,7 @@ export interface WatchRule {
   id: string;
   name: string;
   watchDir: string;
-  outputDir?: string; // Omit => subfolder "_morpho_out" or next to source (never triggers loop)
+  outputDir?: string; // Omit => subfolder "_mutabo_out" or next to source (never triggers loop)
   enabled: boolean;
   includeSubdirs: boolean;
   filterMode: WatchFilterMode;

@@ -802,7 +802,7 @@ export async function convertImage(
       return {
         outputPath,
         warnings,
-        engineUsed: 'Sharp + Morpho ICO Packer',
+        engineUsed: 'Sharp + Mutabo ICO Packer',
         metadata: { width: Math.max(...sizes), height: Math.max(...sizes), format: 'ICO' },
         commandSummary: `ico-pack sizes=[${sizes.join(',')}]${summaryTags.length ? ' ' + summaryTags.join(' ') : ''}`,
       };
@@ -814,7 +814,7 @@ export async function convertImage(
       const b64 = data.toString('base64');
       const svgOut = [
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${info.width} ${info.height}" width="${info.width}" height="${info.height}">`,
-        `  <title>Morpho Vector Container (${info.width}x${info.height})</title>`,
+        `  <title>Mutabo Vector Container (${info.width}x${info.height})</title>`,
         `  <image href="data:image/png;base64,${b64}" width="${info.width}" height="${info.height}" preserveAspectRatio="xMidYMid meet" />`,
         `</svg>`,
       ].join('\n');
@@ -823,7 +823,7 @@ export async function convertImage(
       return {
         outputPath,
         warnings,
-        engineUsed: 'Sharp + Morpho SVG Wrapper',
+        engineUsed: 'Sharp + Mutabo SVG Wrapper',
         metadata: { width: info.width, height: info.height, format: 'SVG' },
         textPreview: svgOut.slice(0, 2000),
         commandSummary: `svg-wrap ${info.width}x${info.height}`,

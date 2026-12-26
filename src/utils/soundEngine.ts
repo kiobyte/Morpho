@@ -1,4 +1,4 @@
-const STORAGE_KEY = 'morpho-sound';
+const STORAGE_KEY = 'mutabo-sound';
 
 class TactileSoundEngine {
   private ctx: AudioContext | null = null;

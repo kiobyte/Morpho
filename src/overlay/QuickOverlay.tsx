@@ -78,7 +78,7 @@ export function QuickOverlay() {
 
   const dismiss = useCallback(() => {
     clearTimeout(timer.current);
-    window.morphoDesktop?.quickOverlayDismiss();
+    window.mutaboDesktop?.quickOverlayDismiss();
   }, []);
   const cancel = useCallback(() => {
     stop.current?.();
@@ -93,7 +93,7 @@ export function QuickOverlay() {
   );
 
   useEffect(() => {
-    const desktop = window.morphoDesktop;
+    const desktop = window.mutaboDesktop;
     if (!desktop) return;
     const off = desktop.onQuickOverlayData((data, cancelled) => {
       clearTimeout(timer.current);
@@ -134,7 +134,7 @@ export function QuickOverlay() {
     clearTimeout(timer.current);
     busy.current = true;
     // From here on letting go of the keys must not close it
-    window.morphoDesktop?.quickOverlayKeep();
+    window.mutaboDesktop?.quickOverlayKeep();
     // Among several formats some files can be what is wanted already. A preset does more than change the format
     const mixed = new Set(wanted.map((j) => j.file.sourceFormat)).size > 1;
     const jobs = wanted.filter(({ file, action }) => !mixed || action.preset || file.sourceFormat !== action.format);
@@ -193,7 +193,7 @@ export function QuickOverlay() {
     state.finished = true;
     state.results = outcome.filter((r) => r !== undefined);
     if (state.results.length > 0) {
-      window.morphoDesktop?.quickOverlayNotifyConverted({ files: jobs.filter((_, i) => outcome[i]).map((j) => j.file), results: state.results });
+      window.mutaboDesktop?.quickOverlayNotifyConverted({ files: jobs.filter((_, i) => outcome[i]).map((j) => j.file), results: state.results });
     }
     if (stopped) return;
     show();
@@ -210,7 +210,7 @@ export function QuickOverlay() {
 
   /** One kind is settled. Asks about the next one, or begins when there is none left. */
   const settle = (at: number, action: Action | null) => {
-    window.morphoDesktop?.quickOverlayKeep();
+    window.mutaboDesktop?.quickOverlayKeep();
     const now = payload.apart.map((_, i) => (i === at ? action : picked[i]));
     setPicked(now);
     const left = now.findIndex((a) => a === undefined);
@@ -225,7 +225,7 @@ export function QuickOverlay() {
 
   const openInMain = (list: QuickInspectFile[]) => {
     clearTimeout(timer.current);
-    window.morphoDesktop?.quickOverlayOpenInMain(list.map((f) => f.nativePath));
+    window.mutaboDesktop?.quickOverlayOpenInMain(list.map((f) => f.nativePath));
   };
   const hover = {
     // It often appears under a pointer that is only resting there, so entering says nothing
@@ -357,7 +357,7 @@ export function QuickOverlay() {
               {(!apart || payload.apart.length === 1) && (
                 <button type="button" className="btn btn-quiet min-h-9 shrink-0 rounded-full px-3 text-soft" onClick={() => openInMain(files)}>
                   <SquaresFour size={16} />
-                  {more ? tr(`全部 ${group.totalTargets} 种`, `All ${group.totalTargets}`) : tr('在 Morpho 里打开', 'Open in Morpho')}
+                  {more ? tr(`全部 ${group.totalTargets} 种`, `All ${group.totalTargets}`) : tr('在 Mutabo 里打开', 'Open in Mutabo')}
                 </button>
               )}
               {closeButton}
@@ -427,7 +427,7 @@ function Status({ run, onStop, onRetry }: { run: Run; onStop: () => void; onRetr
       </span>
       {run.failed.length > 0 && (
         <button type="button" className="btn btn-plain min-h-9 shrink-0 rounded-full px-3" onClick={onRetry}>
-          {tr('在 Morpho 里再试', 'Try again in Morpho')}
+          {tr('在 Mutabo 里再试', 'Try again in Mutabo')}
         </button>
       )}
     </>

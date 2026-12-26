@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { toEnglish } from '../dist-server/shared/messages.js';
 
 /** A tenth of a second of silence. */
@@ -32,8 +32,8 @@ describe('A computer without FFmpeg', () => {
   let app;
   let work;
   before(async () => {
-    work = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-missing-'));
-    app = await startMorphoServer({ projectRoot: process.cwd(), port: 0, serveDist: false, userDataDir: work, managedBinDir: path.join(work, 'bin'), defaultOutputDir: path.join(work, 'out') });
+    work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-missing-'));
+    app = await startMutaboServer({ projectRoot: process.cwd(), port: 0, serveDist: false, userDataDir: work, managedBinDir: path.join(work, 'bin'), defaultOutputDir: path.join(work, 'out') });
   });
   after(async () => {
     process.env.PATH = searchPath;

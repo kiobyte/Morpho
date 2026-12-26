@@ -135,7 +135,7 @@ const ENGLISH: Record<string, string> = {
   '这条规则会和已启用的规则互相触发，无限循环转换：{}。请更换输出目录或目标格式': 'This rule and others would keep setting each other off: {}. Choose another folder for the results or another format',
   '监控目录不可用（被移走或磁盘未连接），恢复后会自动继续': 'The folder is gone or its disk is not connected. Watching goes on once it is back',
   '监控目录不可用（被移走或磁盘未连接）': 'The folder is gone or its disk is not connected',
-  'Morpho 关闭期间有 {} 个新文件，开始处理': '{} new files came while Morpho was closed and are converted now',
+  'Mutabo 关闭期间有 {} 个新文件，开始处理': '{} new files came while Mutabo was closed and are converted now',
   '监控目录已恢复，继续监控': 'The folder is back and is watched again',
   '文件为空、仍在写入或已被移走': 'The file is empty, still being written or gone',
   监控转换失败: 'Could not be converted',
@@ -213,8 +213,8 @@ const ENGLISH: Record<string, string> = {
   '有 {} 张图片未放入 Word：网络图片不会自动下载，本地图片需与文档保持原来的相对位置':
     '{} pictures are missing in the Word file. Pictures from the web are not downloaded, others have to stay where the document expects them',
   '有 {} 处内容（如视频、内嵌网页）Word 无法显示，已略去': '{} things Word cannot show, such as videos, were left out',
-  '该办公文档格式（PPTX / DOC / ODT）需要本机安装 LibreOffice。装好后重新打开 Morpho 就能用。':
-    'PPTX, DOC and ODT need LibreOffice on this computer. Open Morpho again after installing it.',
+  '该办公文档格式（PPTX / DOC / ODT）需要本机安装 LibreOffice。装好后重新打开 Mutabo 就能用。':
+    'PPTX, DOC and ODT need LibreOffice on this computer. Open Mutabo again after installing it.',
   'LibreOffice 转换失败 (exit {})': 'LibreOffice did not finish (exit {})',
   'LibreOffice 未产出预期的 .{} 文件': 'LibreOffice did not make a .{} file',
   '找不到这份 PDF': 'The PDF is no longer there',

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ConversionOptions, FormatCategory, UserPreset } from '../../shared/types';
 import { tr } from '../i18n/lang';
 
-const PRESETS_CACHE_KEY = 'morpho-user-presets-v1';
+const PRESETS_CACHE_KEY = 'mutabo-user-presets-v1';
 
 function loadCachedPresets(): UserPreset[] {
   try {

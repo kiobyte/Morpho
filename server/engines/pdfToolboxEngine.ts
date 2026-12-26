@@ -171,7 +171,7 @@ export async function mergePdfs(
 
 /**
  * 2. Combine multiple images into a single multi-page PDF in exact queue order.
- * Supports all Morpho input image formats (PNG/JPG/WebP/AVIF/GIF/TIFF/SVG + FFmpeg-decoded formats).
+ * Supports all Mutabo input image formats (PNG/JPG/WebP/AVIF/GIF/TIFF/SVG + FFmpeg-decoded formats).
  */
 export async function imagesToPdf(
   inputs: PdfImageInput[],

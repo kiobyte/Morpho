@@ -101,7 +101,7 @@ export async function convertEncodingOrUtility(
     onProgress?.(100, 'Base64 编码完成');
     return {
       outputPath,
-      engineUsed: 'Morpho RFC4648 Codec',
+      engineUsed: 'Mutabo RFC4648 Codec',
       metadata: { chars: encoded.length, format: 'BASE64' },
       textPreview: encoded.slice(0, 8000),
       commandSummary: `base64 encode (${rawBuf.length} bytes)`,
@@ -115,7 +115,7 @@ export async function convertEncodingOrUtility(
     onProgress?.(100, 'Data URI 生成完成');
     return {
       outputPath,
-      engineUsed: 'Morpho RFC2397 Codec',
+      engineUsed: 'Mutabo RFC2397 Codec',
       metadata: { chars: uri.length, format: 'DATA URI' },
       textPreview: uri.slice(0, 8000),
       commandSummary: `data-uri mime=${mime}`,
@@ -134,7 +134,7 @@ export async function convertEncodingOrUtility(
     onProgress?.(100, '十六进制导出完成');
     return {
       outputPath,
-      engineUsed: 'Morpho Hex Codec',
+      engineUsed: 'Mutabo Hex Codec',
       metadata: { chars: formatted.length, format: 'HEX' },
       textPreview: formatted.slice(0, 8000),
       commandSummary: `hex dump (${rawBuf.length} bytes)`,
@@ -148,7 +148,7 @@ export async function convertEncodingOrUtility(
     onProgress?.(100, 'Base64 解码完成');
     return {
       outputPath,
-      engineUsed: 'Morpho Base64 Decoder',
+      engineUsed: 'Mutabo Base64 Decoder',
       metadata: { chars: finalOut.length, format: targetFormat.toUpperCase() },
       textPreview: finalOut.slice(0, 8000),
       commandSummary: `base64 decode -> ${targetFormat}`,
@@ -161,7 +161,7 @@ export async function convertEncodingOrUtility(
     onProgress?.(100, 'Hex 解码完成');
     return {
       outputPath,
-      engineUsed: 'Morpho Hex Decoder',
+      engineUsed: 'Mutabo Hex Decoder',
       metadata: { chars: decoded.length, format: 'TXT' },
       textPreview: decoded.slice(0, 8000),
       commandSummary: 'hex decode -> txt',
@@ -174,7 +174,7 @@ export async function convertEncodingOrUtility(
     onProgress?.(100, options.pretty === false ? 'CSS 压缩完成' : 'CSS 格式化完成');
     return {
       outputPath,
-      engineUsed: 'Morpho CSS Formatter',
+      engineUsed: 'Mutabo CSS Formatter',
       metadata: { lines: out.split(/\r?\n/).length, chars: out.length, format: 'CSS' },
       textPreview: out.slice(0, 8000),
       warnings: balanced ? undefined : ['CSS 里的大括号不成对，请检查结果'],

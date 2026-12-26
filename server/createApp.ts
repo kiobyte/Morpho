@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type http from 'node:http';
+import http from 'node:http';
 import { nanoid } from 'nanoid';
 import type {
   ConversionOptions,
@@ -66,7 +66,7 @@ import { PipelineEngine, PipelineValidationError } from './engines/pipelineEngin
 import { copyWithoutOverwrite } from './engines/safeFiles.js';
 import type { PipelineStep, PipelineStepEvent, WatchActivityEvent } from '../shared/types.js';
 
-export interface MorphoServerHandle {
+export interface MutaboServerHandle {
   app: express.Express;
   server: http.Server;
   port: number;
@@ -193,15 +193,17 @@ function describeRequestError(err: RequestError): { status: number; error: strin
   return { status, error: status === 404 ? '内容不存在' : status < 500 ? '请求无效' : '本地引擎内部错误' };
 }
 
-export async function startMorphoServer(options: {
+export async function startMutaboServer(options: {
   projectRoot: string;
   port?: number;
+  /** Take whatever port is free when another program has this one. */
+  anyPortIfTaken?: boolean;
   serveDist?: boolean;
   authToken?: string;
   managedBinDir?: string;
   userDataDir?: string;
-}): Promise<MorphoServerHandle> {
-  const { projectRoot, port = 3847, serveDist = true, authToken, managedBinDir, userDataDir } = options;
+}): Promise<MutaboServerHandle> {
+  const { projectRoot, port = 3847, anyPortIfTaken = false, serveDist = true, authToken, managedBinDir, userDataDir } = options;
   if (managedBinDir) {
     configureFfmpegDirectories({ managedDir: managedBinDir });
     configureSevenZipDirectories({ managedDir: managedBinDir });
@@ -214,7 +216,7 @@ export async function startMorphoServer(options: {
   // Hardened Local-Only Security Boundary:
   // 1) Block DNS Rebinding via strict Host check
   // 2) Block cross-site browser requests & reject untrusted Origins (no wildcard CORS!)
-  // 3) Enforce per-session X-Morpho-Token when configured (Electron desktop mode)
+  // 3) Enforce per-session X-Mutabo-Token when configured (Electron desktop mode)
   app.disable('x-powered-by');
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -232,7 +234,7 @@ export async function startMorphoServer(options: {
       }
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Morpho-Token');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Mutabo-Token');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     }
 
@@ -247,7 +249,7 @@ export async function startMorphoServer(options: {
     }
 
     if (authToken && req.path.startsWith('/api/')) {
-      const provided = req.headers['x-morpho-token'];
+      const provided = req.headers['x-mutabo-token'];
       if (provided !== authToken) {
         res.status(401).json({ error: 'Unauthorized local engine request' });
         return;
@@ -263,8 +265,8 @@ export async function startMorphoServer(options: {
     next();
   });
 
-  const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Morpho Output');
-  const resolvedUserDataDir = userDataDir || path.join(projectRoot, '.morpho-data');
+  const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Mutabo Output');
+  const resolvedUserDataDir = userDataDir || path.join(projectRoot, '.mutabo-data');
   const presetStore = new PresetStore(resolvedUserDataDir);
   const manager = new ConversionManager(userDataDir || projectRoot);
   await manager.init();
@@ -1136,7 +1138,7 @@ export async function startMorphoServer(options: {
     res.setHeader('Content-Type', out.mimeType);
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="morpho-output.${out.outputFormat}"; filename*=UTF-8''${encodedName}`
+      `attachment; filename="mutabo-output.${out.outputFormat}"; filename*=UTF-8''${encodedName}`
     );
     res.sendFile(out.outputPath, { dotfiles: 'allow' });
   });
@@ -1162,7 +1164,7 @@ export async function startMorphoServer(options: {
       }
       const zipBuf = await buildBatchZip(items);
       res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', `attachment; filename="morpho-batch-${items.length}-files.zip"`);
+      res.setHeader('Content-Disposition', `attachment; filename="mutabo-batch-${items.length}-files.zip"`);
       res.send(zipBuf);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : '批量打包失败' });
@@ -1403,12 +1405,13 @@ export async function startMorphoServer(options: {
       return;
     }
     const { status, error } = describeRequestError(err);
-    if (status >= 500) console.error(`[Morpho] ${req.method} ${req.path}`, err);
+    if (status >= 500) console.error(`[Mutabo] ${req.method} ${req.path}`, err);
     res.status(status).json({ error });
   });
 
-  return new Promise<MorphoServerHandle>((resolve, reject) => {
-    const server = app.listen(port, '127.0.0.1', () => {
+  return new Promise<MutaboServerHandle>((resolve, reject) => {
+    const server = http.createServer(app);
+    server.on('listening', () => {
       const addr = server.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : port;
       activePort = boundPort;
@@ -1433,6 +1436,15 @@ export async function startMorphoServer(options: {
         },
       });
     });
-    server.on('error', reject);
+    server.on('error', (err: NodeJS.ErrnoException) => {
+      const taken = err.code === 'EADDRINUSE' || err.code === 'EACCES'; // Windows also keeps ports for itself
+      if (taken && anyPortIfTaken && activePort !== 0) {
+        activePort = 0;
+        server.listen(0, '127.0.0.1');
+      } else {
+        reject(err);
+      }
+    });
+    server.listen(port, '127.0.0.1');
   });
 }

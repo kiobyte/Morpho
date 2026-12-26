@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 
-import { startMorphoServer } from '../dist-server/server/createApp.js';
+import { startMutaboServer } from '../dist-server/server/createApp.js';
 
 describe('Pipelines', () => {
   let work;
@@ -22,8 +22,8 @@ describe('Pipelines', () => {
   };
 
   before(async () => {
-    work = await fs.mkdtemp(path.join(os.tmpdir(), 'morpho-pipe-'));
-    server = await startMorphoServer({
+    work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-pipe-'));
+    server = await startMutaboServer({
       projectRoot: process.cwd(),
       port: 0,
       serveDist: false,
