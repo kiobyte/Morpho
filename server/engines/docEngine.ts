@@ -27,7 +27,9 @@ import {
   detectLibreOffice,
 } from './officeLocator.js';
 import { buildDocxFromHtml, buildDocxFromText } from './docxBuilder.js';
+import { embedLocalFiles, wordPictureSizes } from './documentPictures.js';
 import { htmlToMarkdown, htmlToPlainText } from './htmlText.js';
+import { fitTablesOf, PAPER, printLook } from './printLayout.js';
 import { rtfToPlainText } from './rtfText.js';
 import { formatSubtitles, parseSubtitles, stripSubtitleMarkup } from './subtitles.js';
 import { readTextFile, withBom } from './textDecoding.js';
@@ -81,6 +83,8 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+const PAGE_MARGIN_X = 61; // 16 mm in px
+
 export function wrapStyledHtml(
   bodyHtml: string,
   title: string,
@@ -88,30 +92,10 @@ export function wrapStyledHtml(
   pageSize: ConversionOptions['pageSize'] = 'A4'
 ): string {
   const cssPageSize = pageSize === 'Letter' ? 'Letter' : 'A4';
-  const palette =
-    theme === 'mono'
-      ? {
-          bg: '#ffffff',
-          fg: '#14171c',
-          accent: '#e84514',
-          font: '"JetBrains Mono", "Consolas", "Microsoft YaHei", monospace',
-          codeBg: '#f1f3f6',
-        }
-      : theme === 'classic'
-        ? {
-            bg: '#ffffff',
-            fg: '#1a1f28',
-            accent: '#1d4ed8',
-            font: '"Georgia", "SimSun", "Songti SC", serif',
-            codeBg: '#f4f6f9',
-          }
-        : {
-            bg: '#ffffff',
-            fg: '#14171c',
-            accent: '#e84514',
-            font: '"Plus Jakarta Sans", "PingFang SC", "Microsoft YaHei", sans-serif',
-            codeBg: '#f3f5f8',
-          };
+  const palette = { bg: '#ffffff', ...printLook(theme) };
+  const { width, height } = PAPER[cssPageSize];
+  const room = { portrait: width - 2 * PAGE_MARGIN_X - 2 * 40, landscape: height - 2 * PAGE_MARGIN_X - 2 * 40 };
+  const body = fitTablesOf(disableMetaDirectives(bodyHtml), room, 13, 24, theme === 'mono');
 
   return `<!doctype html>
 <html lang="zh-CN">
@@ -121,6 +105,7 @@ export function wrapStyledHtml(
 <title>${escapeHtml(title)}</title>
 <style>
   @page { size: ${cssPageSize}; margin: 18mm 16mm; }
+  @page wide { size: ${cssPageSize} landscape; }
   * { box-sizing: border-box; }
   body {
     margin: 0;
@@ -131,7 +116,9 @@ export function wrapStyledHtml(
     font-size: 14px;
     line-height: 1.7;
     max-width: 820px;
+    overflow-wrap: break-word;
   }
+  img, svg, video { max-width: 100%; height: auto; }
   h1, h2, h3, h4 {
     color: ${palette.fg};
     line-height: 1.25;
@@ -166,6 +153,11 @@ export function wrapStyledHtml(
     line-height: 1.55;
   }
   pre code { background: transparent; color: inherit; padding: 0; }
+  @media print {
+    pre, code { white-space: pre-wrap; overflow-wrap: anywhere; }
+    h1, h2, h3, h4 { break-after: avoid; }
+    tr, img, svg { break-inside: avoid; }
+  }
   blockquote {
     margin: 16px 0;
     padding: 10px 16px;
@@ -177,18 +169,18 @@ export function wrapStyledHtml(
     border-collapse: collapse;
     width: 100%;
     margin: 16px 0;
-    font-size: 13px;
+    font-size: calc(13px * var(--fit, 1));
   }
   th {
     text-align: left;
     background: #f0f2f5;
     border-bottom: 2px solid #14171c;
-    padding: 9px 12px;
+    padding: calc(9px * var(--fit, 1)) calc(12px * var(--fit, 1));
     font-weight: 600;
   }
   td {
     border-bottom: 1px solid #dfe3ea;
-    padding: 8px 12px;
+    padding: calc(8px * var(--fit, 1)) calc(12px * var(--fit, 1));
   }
   ul, ol { padding-left: 22px; margin: 0 0 12px; }
   li { margin-bottom: 4px; }
@@ -196,7 +188,7 @@ export function wrapStyledHtml(
 </style>
 </head>
 <body>
-${disableMetaDirectives(bodyHtml)}
+${body}
 </body>
 </html>`;
 }
@@ -222,7 +214,7 @@ function restrictHtmlForPrinting(html: string, pageSize: ConversionOptions['page
   const rest = html.startsWith(doctype) ? html.slice(doctype.length) : html;
   return (
     `${doctype}<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:" />` +
-    `<style>@page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; } iframe, object, embed { display: none !important; }</style>\n` +
+    `<style>@page { size: ${pageSize === 'Letter' ? 'Letter' : 'A4'}; } img { max-width: 100%; object-fit: contain; } iframe, object, embed { display: none !important; }</style>\n` +
     hideNoscript(disableMetaDirectives(rest))
   );
 }
@@ -276,7 +268,8 @@ function printWithBrowser(browserPath: string, extraArgs: string[], pageUrl: str
   });
 }
 
-export type DocumentPrinter = (pageUrl: string, outputPath: string, signal?: AbortSignal) => Promise<void>;
+/** `tagged` tells screen readers what is a heading or a table. In long tables it makes up nearly all of the file. */
+export type DocumentPrinter = (pageUrl: string, outputPath: string, signal?: AbortSignal, tagged?: boolean) => Promise<void>;
 let ownPrinter: DocumentPrinter | undefined;
 
 /** The app prints with its own browser. The command line has none, and uses the Chrome or Edge of the computer. */
@@ -289,7 +282,8 @@ export async function renderHtmlToPdf(
   outputPath: string,
   options: ConversionOptions,
   tempDir: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  { tagged = true, warnings }: { tagged?: boolean; warnings?: string[] } = {}
 ): Promise<string> {
   if (signal?.aborted) throw new ConversionCancelledError();
   const own = ownPrinter;
@@ -303,12 +297,14 @@ export async function renderHtmlToPdf(
     const sandboxModes = process.platform !== 'linux' ? [[]] : process.getuid?.() === 0 ? [['--no-sandbox']] : [[], ['--no-sandbox']];
     const ways: Array<{ engine: string; print: () => Promise<void> }> = [];
     // A page can crash, for want of memory for example. It gets another chance before the browser of the computer does
-    if (own) for (let i = 0; i < 2; i++) ways.push({ engine: 'Chromium PDF', print: () => own(pageUrl, outputPath, signal) });
+    if (own) for (let i = 0; i < 2; i++) ways.push({ engine: 'Chromium PDF', print: () => own(pageUrl, outputPath, signal, tagged) });
     if (browserPath) {
-      for (const mode of sandboxModes) {
+      for (const sandbox of sandboxModes) {
+        const mode = tagged ? sandbox : [...sandbox, '--disable-pdf-tagging'];
         ways.push({ engine: 'Chromium Headless PDF', print: () => printWithBrowser(browserPath, mode, pageUrl, outputPath, signal) });
       }
     }
+    let pagesGone = 0;
     try {
       for (const { engine, print } of ways) {
         try {
@@ -316,6 +312,10 @@ export async function renderHtmlToPdf(
           return engine;
         } catch (err) {
           if (signal?.aborted || err instanceof ConversionCancelledError) throw new ConversionCancelledError();
+          // Two pages in a row are gone: the document needs more memory than there is, in any other browser as well
+          if ((err as NodeJS.ErrnoException).code === 'PAGE_GONE' && ++pagesGone === 2) {
+            throw new Error('这份文件太大或太复杂，内存不够，没法排成 PDF。可以把它分成几份再转');
+          }
           // Fall through to the next way, then to pdf-lib
         }
       }
@@ -325,6 +325,7 @@ export async function renderHtmlToPdf(
   }
 
   // Pure Node fallback with pdf-lib + system CJK font (with accurate line wrapping)
+  warnings?.push('没有找到能排版的浏览器（Chrome 或 Edge），PDF 里只有文字，没有版式和图片');
   const plainText = htmlToPlainText(htmlContent, 72);
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
@@ -349,19 +350,26 @@ export async function renderHtmlToPdf(
   const fontSize = 11;
   const lineHeight = 16;
 
+  const charWidths = new Map<string, number>();
+  const widthOf = (ch: string): number => {
+    const width = charWidths.get(ch) ?? font.widthOfTextAtSize(ch, fontSize);
+    charWidths.set(ch, width);
+    return width;
+  };
   const wrapLine = (text: string): string[] => {
     const clean = text.replace(/\t/g, '  ');
     if (!clean.trim()) return [''];
     const wrapped: string[] = [];
     let current = '';
+    let width = 0;
     for (const ch of clean) {
-      const candidate = current + ch;
-      if (font.widthOfTextAtSize(candidate, fontSize) > maxWidth && current.length > 0) {
+      if (width + widthOf(ch) > maxWidth && current.length > 0) {
         wrapped.push(current);
-        current = ch;
-      } else {
-        current = candidate;
+        current = '';
+        width = 0;
       }
+      current += ch;
+      width += widthOf(ch);
     }
     if (current) wrapped.push(current);
     return wrapped;
@@ -370,7 +378,12 @@ export async function renderHtmlToPdf(
   let page = pdfDoc.addPage(pageDims);
   let y = pageH - margin;
 
+  let lineCount = 0;
   for (const rawLine of plainText.split(/\r?\n/)) {
+    if (++lineCount % 200 === 0) {
+      await new Promise((resolve) => setImmediate(resolve)); // the app goes on meanwhile
+      if (signal?.aborted) throw new ConversionCancelledError();
+    }
     const visualLines = wrapLine(rawLine);
     for (const vLine of visualLines) {
       if (y < margin + lineHeight) {
@@ -687,8 +700,10 @@ export async function convertDocument(
     const rawHtml = await readTextFile(inputPath);
     const tmpPdf = path.join(tempDir, `html-snap-${Date.now()}-${nanoid(6)}.pdf`);
     try {
-      await renderHtmlToPdf(rawHtml, tmpPdf, options, tempDir);
-      return await renderPdfToRasterImage(tmpPdf, targetFormat, outputPath, options, tempDir, documentName, onProgress, signal);
+      const { html, warnings } = await embedLocalFiles(rawHtml, path.dirname(inputPath));
+      await renderHtmlToPdf(html, tmpPdf, options, tempDir, signal, { warnings });
+      const res = await renderPdfToRasterImage(tmpPdf, targetFormat, outputPath, options, tempDir, documentName, onProgress, signal);
+      return { ...res, warnings: [...warnings, ...(res.warnings ?? [])] };
     } finally {
       await fs.unlink(tmpPdf).catch(() => {});
     }
@@ -781,18 +796,33 @@ export async function convertDocument(
 
   if (sourceFormat === 'md') {
     mdText = await readTextFile(inputPath);
-    htmlBody = await marked.parse(mdText);
+    // What some programs note about the file at its top (title, date, tags) is not part of the text
+    htmlBody = await marked.parse(mdText.replace(/^---[ \t]*\r?\n(?=[\w-]+[ \t]*:)[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, ''));
     plainText = htmlToPlainText(htmlBody);
   } else if (sourceFormat === 'html') {
     const rawHtml = await readTextFile(inputPath);
-    styledHtml = /<style\b|\sstyle\s*=/i.test(rawHtml) ? rawHtml : undefined;
+    styledHtml = /<style\b|\sstyle\s*=|<link\b[^>]*\bstylesheet\b/i.test(rawHtml) ? rawHtml : undefined;
     const bodyMatch = rawHtml.match(/<body[^>]*>([\s\S]*)<\/body>/i);
     htmlBody = bodyMatch ? bodyMatch[1] : rawHtml;
     mdText = htmlToMarkdown(htmlBody);
     plainText = htmlToPlainText(htmlBody);
   } else if (sourceFormat === 'docx') {
+    if (targetFormat === 'pdf') {
+      // Only LibreOffice lays a Word file out as Word does, with its headers, colours and page breaks
+      if ((await detectLibreOffice()).available) {
+        try {
+          const engineUsed = await convertOfficeViaLibreOffice(inputPath, 'pdf', outputPath, tempDir, signal);
+          onProgress?.(100, 'DOCX -> PDF 转换完成');
+          return { outputPath, engineUsed, metadata: { format: 'PDF' }, commandSummary: 'soffice --convert-to pdf (docx)' };
+        } catch (err) {
+          if (signal?.aborted || err instanceof ConversionCancelledError) throw err;
+        }
+      } else {
+        warnings.push('只保留了文字、标题、列表、表格和图片。安装 LibreOffice 以后，页眉页脚、颜色和分页也会和 Word 里一样');
+      }
+    }
     const res = await mammoth.convertToHtml({ path: inputPath });
-    htmlBody = res.value;
+    htmlBody = await wordPictureSizes(res.value, inputPath);
     mdText = htmlToMarkdown(htmlBody);
     plainText = htmlToPlainText(htmlBody);
   } else if (sourceFormat === 'rtf') {
@@ -856,13 +886,16 @@ export async function convertDocument(
   onProgress?.(60, `正在构建目标文档 ${targetFormat.toUpperCase()}`);
 
   if (targetFormat === 'pdf') {
-    const fullHtml = wrapStyledHtml(htmlBody, documentName, options.pdfTheme, options.pageSize);
-    const engineUsed = await renderHtmlToPdf(fullHtml, outputPath, options, tempDir, signal);
+    const page = styledHtml ?? wrapStyledHtml(htmlBody, documentName, options.pdfTheme, options.pageSize);
+    const { html, warnings: missing } = await embedLocalFiles(page, path.dirname(inputPath));
+    warnings.push(...missing);
+    const engineUsed = await renderHtmlToPdf(html, outputPath, options, tempDir, signal, { warnings });
     onProgress?.(100, '高精度 PDF 排版导出完成');
     return {
       outputPath,
       engineUsed,
       metadata: { format: 'PDF', pages: pageCount },
+      warnings,
       commandSummary: `${sourceFormat} -> pdf theme=${options.pdfTheme || 'swiss'} size=${options.pageSize || 'A4'}`,
     };
   }

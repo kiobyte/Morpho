@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import * as codepages from 'xlsx/dist/cpexcel.full.mjs';
 
@@ -46,8 +47,26 @@ export function openWorkbook(data: Buffer): XLSX.WorkBook {
   return XLSX.read(data, { type: 'buffer', cellNF: true });
 }
 
-/** Every visible sheet that has rows. Hidden sheets are reported, not exported behind the user's back. */
-export function readWorkbookTables(wb: XLSX.WorkBook): { tables: DataTable[]; hidden: string[] } {
+/** Programs other than Excel can leave out what a formula comes to. SheetJS drops such cells without a word. */
+export async function countUncalculated(data: Buffer): Promise<number> {
+  if (data.readUInt16LE(0) !== 0x4b50) return 0; // .xls always has the results
+  let count = 0;
+  const zip = await JSZip.loadAsync(data);
+  for (const sheet of zip.file(/^xl\/worksheets\/[^/]+\.xml$/)) {
+    const xml = await sheet.async('string');
+    if (!/<f[\s>/]/.test(xml)) continue;
+    for (const [, attributes, content] of xml.matchAll(/<c\b([^>]*[^/>])>([\s\S]*?)<\/c>/g)) {
+      if (/<f[\s>/]/.test(content) && !/<v[^>]*>[^<]/.test(content) && !/\st="str"/.test(attributes)) count++;
+    }
+  }
+  return count;
+}
+
+/**
+ * Every visible sheet that has rows. Hidden sheets are reported, not exported behind the user's back. `asShown` is for
+ * results that people read: numbers look as they do in Excel.
+ */
+export function readWorkbookTables(wb: XLSX.WorkBook, asShown = false): { tables: DataTable[]; hidden: string[] } {
   const date1904 = Boolean(wb.Workbook?.WBProps?.date1904);
   const tables: DataTable[] = [];
   const hidden: string[] = [];
@@ -59,6 +78,14 @@ export function readWorkbookTables(wb: XLSX.WorkBook): { tables: DataTable[]; hi
       return;
     }
     writeDatesAsText(sheet, date1904);
+    for (const [address, cell] of Object.entries(sheet) as Array<[string, XLSX.CellObject]>) {
+      if (address.startsWith('!')) continue;
+      // 0.5 that Excel shows as 50%. In the General format Excel shortens long numbers, which then would be lost
+      if (asShown && cell.t === 'n' && typeof cell.z === 'string' && !/^(General|@)?$/i.test(cell.z)) {
+        const text = XLSX.utils.format_cell(cell).trim();
+        if (text) Object.assign(cell, { t: 's', v: text, w: text });
+      }
+    }
     const rows = XLSX.utils.sheet_to_json<TableRow>(sheet, { defval: '' });
     if (rows.length > 0) tables.push({ name, rows });
   });

@@ -1,11 +1,9 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { Document, Packer, Paragraph, Tab, Table, TextRun } from 'docx';
-import { htmlToContent, type HtmlImage } from 'docx/html';
-import sharp from 'sharp';
+import { htmlToContent } from 'docx/html';
+import { loadPictures } from './documentPictures.js';
 
 const BODY_FONT = { ascii: 'Calibri', hAnsi: 'Calibri', eastAsia: 'Microsoft YaHei', cs: 'Calibri' };
-const MAX_LOCAL_IMAGE_BYTES = 50 * 1024 * 1024;
 
 const STYLESHEET = `
   h1, h2 { margin-top: 18pt; margin-bottom: 6pt; }
@@ -28,52 +26,13 @@ async function writeDocx(children: Array<Paragraph | Table>, outputPath: string)
   await fs.writeFile(outputPath, await Packer.toBuffer(doc));
 }
 
-/** Word shows PNG, JPEG, GIF, BMP and TIFF; everything else has to become a PNG first. */
-async function toWordImage(data: Buffer): Promise<HtmlImage | undefined> {
-  try {
-    const { format } = await sharp(data).metadata();
-    if (format === 'png' || format === 'jpeg' || format === 'gif') return data;
-    return await sharp(data).png().toBuffer();
-  } catch {
-    return data[0] === 0x42 && data[1] === 0x4d ? data : undefined; // BMP, which sharp cannot read
-  }
-}
-
-/** Pictures inside the document (data URLs) and next to it (relative paths). Nothing is downloaded. */
-async function loadImages(html: string, baseDir: string): Promise<Record<string, HtmlImage>> {
-  const images: Record<string, HtmlImage> = {};
-  const decode = (s: string) => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
-  for (const match of html.matchAll(/<img\b[^>]*?\ssrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) {
-    const source = decode(match[1] ?? match[2] ?? '');
-    if (!source || images[source]) continue;
-    try {
-      let data: Buffer | undefined;
-      const inline = source.match(/^data:image\/[^;,]+((?:;[^;,]+)*),(.*)$/is);
-      if (inline) {
-        data = /;base64/i.test(inline[1]) ? Buffer.from(inline[2], 'base64') : Buffer.from(decodeURIComponent(inline[2]));
-      } else {
-        const relative = decodeURIComponent(source.split(/[?#]/)[0]);
-        // Also refuses \\server\share, which Windows would contact over the network
-        if (/^\s*([a-z][a-z\d+.-]*:|[\\/])/i.test(relative)) continue;
-        const file = path.resolve(baseDir, relative);
-        if ((await fs.stat(file)).size <= MAX_LOCAL_IMAGE_BYTES) data = await fs.readFile(file);
-      }
-      const image = data && (await toWordImage(data));
-      if (image) images[source] = image;
-    } catch {
-      // Reported below as a missing picture
-    }
-  }
-  return images;
-}
-
 export async function buildDocxFromHtml(
   html: string,
   outputPath: string,
   baseDir: string,
   useDefaultLook = true
 ): Promise<string[]> {
-  const images = await loadImages(html, baseDir);
+  const images = await loadPictures(html, baseDir);
   let missingImages = 0;
   let leftOut = 0;
   const content = htmlToContent(html, {
