@@ -66,6 +66,7 @@ export function Popover({
   children: ReactNode;
 }) {
   const [at, setAt] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number; transformOrigin: string } | null>(null);
+  const [height, setHeight] = useState(0);
   const box = useRef<HTMLDivElement>(null);
   useEscape(shown, onClose);
 
@@ -78,16 +79,33 @@ export function Popover({
       const left = Math.max(10, Math.min(window.innerWidth - width - 10, wanted));
       // Grows out of the middle of its button
       const middle = `${rect.left + rect.width / 2 - left}px`;
+      const room = { above: rect.top - 24, below: window.innerHeight - rect.bottom - 24 };
+      const other = side === 'above' ? 'below' : 'above';
+      const to = height <= room[side] ? side : height <= room[other] ? other : null;
       setAt(
-        side === 'above'
-          ? { left, bottom: window.innerHeight - rect.top + 8, maxHeight: rect.top - 24, transformOrigin: `${middle} calc(100% + 8px)` }
-          : { left, top: rect.bottom + 8, maxHeight: window.innerHeight - rect.bottom - 24, transformOrigin: `${middle} -8px` }
+        to === 'above'
+          ? { left, bottom: window.innerHeight - rect.top + 8, maxHeight: room.above, transformOrigin: `${middle} calc(100% + 8px)` }
+          : to === 'below'
+            ? { left, top: rect.bottom + 8, maxHeight: room.below, transformOrigin: `${middle} -8px` }
+            : // Fits on neither side, so it lies over its button
+              { left, top: Math.max(10, window.innerHeight - 10 - height), maxHeight: window.innerHeight - 20, transformOrigin: `${middle} ${side === 'above' ? '100%' : '0%'}` }
       );
     };
     place();
     window.addEventListener('resize', place);
     return () => window.removeEventListener('resize', place);
-  }, [shown, anchor, width, side, align]);
+  }, [shown, anchor, width, side, align, height]);
+
+  // How high it wants to be shows only once it is there, and can change while it is open
+  useLayoutEffect(() => {
+    const { current } = box;
+    if (!shown || !at || !current) return;
+    const measure = () => setHeight(current.scrollHeight + 2); // and its border
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const child of current.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [shown, Boolean(at), children]);
 
   useEffect(() => {
     if (!shown || !at) return;

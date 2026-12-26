@@ -146,6 +146,8 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
 /** Login items start Mutabo with this flag: only the tray icon shows up. */
 const HIDDEN_START_FLAG = '--hidden';
 let isQuitting = false;
+/** Windows is shutting down, which must not wait for an answer. */
+let isSessionEnding = false;
 let keepWatchingInBackground = true;
 let explainedBackgroundMode = false;
 
@@ -841,7 +843,11 @@ async function createMainWindow() {
     clearTimeout(revealFallbackTimer);
     revealMainWindow('ready-to-show');
   });
+  // Chromium remembers the zoom, and the window may have been larger then. When it grows again, so does the page
+  const fitZoom = () => mainWindow && zoomTo(wantedZoom ?? mainWindow.webContents.getZoomLevel());
+  mainWindow.on('resize', fitZoom);
   mainWindow.webContents.once('did-finish-load', () => {
+    fitZoom();
     clearTimeout(revealFallbackTimer);
     revealMainWindow('did-finish-load');
   });
@@ -867,6 +873,22 @@ async function createMainWindow() {
   });
   mainWindow.on('query-session-end', () => {
     isQuitting = true;
+    isSessionEnding = true;
+  });
+  // The page holds on to its window while something is being converted
+  mainWindow.webContents.on('will-prevent-unload', (ev) => {
+    if (isSessionEnding || !mainWindow) return ev.preventDefault();
+    const answer = dialog.showMessageBoxSync(mainWindow, {
+      type: 'question',
+      message: say('还有文件正在转换', 'Files are still being converted'),
+      detail: say('现在离开的话，没转完的会停下来。已经转好的不受影响。', 'If you leave now, those that are not done yet stop. Finished ones stay.'),
+      buttons: [say('继续转换', 'Keep converting'), say('停止并离开', 'Stop and leave')],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (answer === 1) ev.preventDefault(); // that is, do not let the page prevent it
+    else isQuitting = false;
   });
   mainWindow.on('closed', () => {
     clearTimeout(revealFallbackTimer);
@@ -1192,6 +1214,39 @@ listenToApp('mutabo:quick-overlay-converted', (_ev, data) => {
 
 // ==================== App Lifecycle ====================
 
+/** The menu that Electron comes with is out of sight, but its keys work: Ctrl+R empties the list and Ctrl+W closes the window. */
+function setShortcuts(): void {
+  if (process.platform === 'darwin' || !app.isPackaged) return;
+  const zoom = (by: number, ...keys: string[]) =>
+    keys.map((key) => ({ label: key, accelerator: `Ctrl+${key}`, click: () => zoomTo((wantedZoom = by && mainWindow ? mainWindow.webContents.getZoomLevel() + by : 0)) }));
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: 'Mutabo',
+        submenu: [
+          ...zoom(0, '0', 'num0'),
+          ...zoom(0.5, 'Plus', '=', 'numadd'),
+          ...zoom(-0.5, '-', 'numsub'),
+          { role: 'togglefullscreen' },
+        ],
+      },
+    ])
+  );
+}
+
+/** The narrowest page, in its own pixels, that has room for everything in the top bar. */
+const NARROWEST_PAGE = 800;
+
+/** What the user chose last, which a smaller window may not have room for. */
+let wantedZoom: number | undefined;
+
+/** Makes the page larger or smaller, but never so large that the buttons of the window leave the screen. */
+function zoomTo(level: number): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const largest = Math.log(mainWindow.getContentSize()[0] / NARROWEST_PAGE) / Math.log(1.2);
+  mainWindow.webContents.setZoomLevel(Math.max(-3, Math.min(level, largest)));
+}
+
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
@@ -1209,6 +1264,7 @@ if (!gotSingleInstanceLock) {
       await loadQuickSettings();
       await loadBackgroundSettings();
       renewLoginItem();
+      setShortcuts();
       await createMainWindow();
       registerQuickShortcut();
       createAppTray();

@@ -6,7 +6,7 @@ import { tr } from '../i18n/lang';
 export type ReadFile = Omit<UploadedFileItem, 'options' | 'status' | 'progress'>;
 
 /** The app hands over where files are; a browser has to upload them. */
-export type Picked = { paths: string[] } | { files: File[] };
+export type Picked = { paths: string[]; mayBeFolders?: boolean } | { files: File[] };
 
 export interface ReadResult {
   files: ReadFile[];
@@ -43,7 +43,7 @@ export async function pickFiles(only?: Only): Promise<Picked | null> {
 /** Files that were dropped or pasted. In the app most of them have a path, so nothing has to be copied. */
 export function fromFiles(files: File[]): Picked {
   const paths = window.mutaboDesktop ? files.map((f) => window.mutaboDesktop!.getPathForFile(f)).filter(Boolean) : [];
-  return files.length > 0 && paths.length === files.length ? { paths } : { files };
+  return files.length > 0 && paths.length === files.length ? { paths, mayBeFolders: true } : { files };
 }
 
 /** `error` is set if nothing in the request could be used. */
@@ -66,11 +66,20 @@ const upload = (files: File[]) => {
 /** How often a list was emptied. */
 type Emptied = { readonly current: number };
 
+/** Puts the files of a dropped folder in its place. */
+async function openFolders(paths: string[]): Promise<{ paths: string[]; skipped: SkippedFile[] }> {
+  const res = await fetch('/api/open-folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || tr('没能读取文件', 'Could not read the files'));
+  return data;
+}
+
 /** `onBatch` gets the files in their order, those of a long list as they arrive. If the list is emptied after that, the rest is left out. */
-export function readFiles(picked: Picked, onBatch: (files: ReadFile[]) => void, emptied: Emptied = { current: 0 }): Promise<ReadResult> {
-  return 'paths' in picked
-    ? readInBatches(picked.paths, (p) => p.split(/[\\/]/).pop()!, registerPaths, onBatch, emptied)
-    : readInBatches(picked.files, (f) => f.name, upload, onBatch, emptied);
+export async function readFiles(picked: Picked, onBatch: (files: ReadFile[]) => void, emptied: Emptied = { current: 0 }): Promise<ReadResult> {
+  if ('files' in picked) return readInBatches(picked.files, (f) => f.name, upload, onBatch, emptied);
+  const { paths, skipped } = picked.mayBeFolders ? await openFolders(picked.paths) : { paths: picked.paths, skipped: [] };
+  const read = await readInBatches(paths, (p) => p.split(/[\\/]/).pop()!, registerPaths, onBatch, emptied);
+  return { files: read.files, skipped: [...skipped, ...read.skipped] };
 }
 
 async function readInBatches<T>(

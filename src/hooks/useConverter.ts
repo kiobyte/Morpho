@@ -18,7 +18,9 @@ import { readFiles, type Picked } from '../utils/readFiles';
 import { runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
 
-const HISTORY_LIMIT = 200;
+const HISTORY_LIMIT = 1000;
+/** Text of older results is not kept for the comparison: there is only room for about 5 MB. */
+const HISTORY_WITH_TEXT = 100;
 const HISTORY_STORAGE_KEY = 'mutabo-history-v1';
 const PREFS_STORAGE_KEY = 'mutabo-prefs-v1';
 
@@ -63,14 +65,17 @@ function loadPersistedHistory(): HistoryRecord[] {
 
 function persistHistorySafe(records: HistoryRecord[]): void {
   try {
-    const compact = records.slice(0, HISTORY_LIMIT).map((r) => ({
-      ...r,
-      sourceTextSnippet: r.sourceTextSnippet?.slice(0, 3000),
-      result: {
-        ...r.result,
-        textPreview: r.result.textPreview?.slice(0, 3000),
-      },
-    }));
+    const compact = records.slice(0, HISTORY_LIMIT).map((r, i) => {
+      const kept = i < HISTORY_WITH_TEXT ? 3000 : 0;
+      return {
+        ...r,
+        sourceTextSnippet: r.sourceTextSnippet?.slice(0, kept) || undefined,
+        result: {
+          ...r.result,
+          textPreview: r.result.textPreview?.slice(0, kept) || undefined,
+        },
+      };
+    });
     localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(compact));
   } catch {
     // Ignore storage quota errors gracefully
@@ -101,7 +106,7 @@ export function makeDefaultOptions(targetFormat: string, sourceFormat?: string):
       pdfCompressDpi: 144,
       pdfCompressQuality: 72,
       pdfCompressGrayscale: false,
-      pdfSplitMode: 'extract',
+      pdfSplitMode: 'burst',
       pdfPageRange: '',
     };
   }
@@ -135,6 +140,47 @@ export function makeDefaultOptions(targetFormat: string, sourceFormat?: string):
   return {};
 }
 
+/** What is done to the content, whatever format it ends up in. */
+const EDITS: Array<keyof ConversionOptions> = [
+  'width', 'height', 'resizePercent', 'fit', 'rotate', 'flip', 'flop', 'grayscale', 'sharpen', 'stripMetadata',
+  'cropAspect', 'cropCustomRatio', 'cropGravity',
+  'watermarkText', 'watermarkPosition', 'watermarkOpacity', 'watermarkSize', 'watermarkColor',
+  'resolution', 'fps', 'muteAudio', 'trimStart', 'trimEnd', 'normalizeAudio', 'tempo', 'namingTemplate',
+];
+
+const sameOptions = (a: ConversionOptions, b: ConversionOptions): boolean => {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof ConversionOptions>;
+  return [...keys].every((key) => JSON.stringify(a[key]) === JSON.stringify(b[key]));
+};
+
+/** The file on its way to another format. What had been set for that one comes back, and edits go along to formats of the same kind. */
+export function withTarget(item: UploadedFileItem, targetFormat: string, categoryOf: (format: string) => string | undefined): UploadedFileItem {
+  if (item.targetFormat === targetFormat) return item;
+  const options: ConversionOptions = { ...(item.otherOptions?.[targetFormat] ?? makeDefaultOptions(targetFormat, item.sourceFormat)) };
+  const before = makeDefaultOptions(item.targetFormat, item.sourceFormat);
+  if (categoryOf(item.targetFormat) === categoryOf(targetFormat)) {
+    for (const key of EDITS) if (item.options[key] !== before[key]) Object.assign(options, { [key]: item.options[key] });
+  }
+  return {
+    ...item,
+    targetFormat,
+    options,
+    otherOptions: { ...item.otherOptions, [item.targetFormat]: item.options },
+    paramsDirty: item.status === 'done' || item.paramsDirty,
+    status: item.status === 'error' ? 'idle' : item.status,
+    error: undefined,
+  };
+}
+
+/** Files of the same kind that can become what this one becomes, itself among them. */
+export function similarTo(item: UploadedFileItem, items: UploadedFileItem[], capabilities: EngineCapabilities | null): UploadedFileItem[] {
+  return items.filter((i) => i.id === item.id || (i.category === item.category && capabilities?.conversionMap[i.sourceFormat]?.includes(item.targetFormat)));
+}
+
+/** Whether the file would be converted in another way than this one. */
+export const differs = (item: UploadedFileItem, from: UploadedFileItem): boolean =>
+  item.targetFormat !== from.targetFormat || !sameOptions(item.options, from.options);
+
 export type Converter = ReturnType<typeof useConverter>;
 
 export function useConverter() {
@@ -142,6 +188,8 @@ export function useConverter() {
   const [capabilities, setCapabilities] = useState<EngineCapabilities | null>(null);
   const [loadingCaps, setLoadingCaps] = useState(true);
   const [items, setItems] = useState<UploadedFileItem[]>([]);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryRecord[]>(() => loadPersistedHistory());
   // Counted, because a second selection can be read while a long one still is
@@ -361,13 +409,15 @@ export function useConverter() {
         const parentName = parentItem?.originalName ?? parentHist?.originalName ?? 'output';
         const parentFormat = parentItem?.sourceFormat ?? parentHist?.sourceFormat ?? '';
 
-        const res = savedPath
-          ? await fetch('/api/register-paths', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ paths: [savedPath] }),
-            })
-          : await fetch(`/api/chain/${encodeURIComponent(jobId)}`, { method: 'POST' });
+        // The saved file knows its folder, which is where the next result may have to go. It can have been moved since
+        const saved =
+          savedPath &&
+          (await fetch('/api/register-paths', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ paths: [savedPath] }),
+          }));
+        const res = saved && saved.ok ? saved : await fetch(`/api/chain/${encodeURIComponent(jobId)}`, { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || tr('没能继续转换', 'Could not pick up the result'));
         const item = hydrateUploaded(data.file ?? data.files[0], undefined, {
@@ -385,6 +435,8 @@ export function useConverter() {
     [addItems, history, hydrateUploaded, items, showToast]
   );
 
+  const categoryOf = useCallback((format: string) => capabilities?.formats.find((f) => f.id === format)?.category, [capabilities]);
+
   /** `scope: 'category'` changes every file of the same kind that can become this format. */
   const setTargetFormatForItem = useCallback(
     (itemId: string, targetFormat: string, scope: 'item' | 'category' = 'item') => {
@@ -397,19 +449,11 @@ export function useConverter() {
             (scope === 'category' &&
               it.category === active.category &&
               capabilities?.conversionMap[it.sourceFormat]?.includes(targetFormat));
-          if (!included || it.targetFormat === targetFormat) return it;
-          return {
-            ...it,
-            targetFormat,
-            options: makeDefaultOptions(targetFormat, it.sourceFormat),
-            paramsDirty: it.status === 'done' || it.paramsDirty,
-            status: it.status === 'error' ? 'idle' : it.status,
-            error: undefined,
-          };
+          return included ? withTarget(it, targetFormat, categoryOf) : it;
         });
       });
     },
-    [capabilities]
+    [capabilities, categoryOf]
   );
 
   const updateItemOptions = useCallback((itemId: string, patch: Partial<ConversionOptions>) => {
@@ -422,20 +466,21 @@ export function useConverter() {
     );
   }, []);
 
-  /** Gives every file of the same kind and with the same target the options of this one. */
-  const copyOptionsToSimilar = useCallback((itemId: string) => {
+  /** Turns every file of the same kind into the format of this one, with its settings. */
+  const copyToSimilar = useCallback((itemId: string) => {
     if (stillReading()) return;
     soundEngine.playSnap();
     setItems((prev) => {
       const active = prev.find((i) => i.id === itemId);
       if (!active) return prev;
+      const similar = new Set(similarTo(active, prev, capabilities).filter((i) => differs(i, active)));
       return prev.map((it) =>
-        it.id !== itemId && it.category === active.category && it.targetFormat === active.targetFormat
-          ? { ...it, options: { ...active.options }, paramsDirty: it.status === 'done' || it.paramsDirty }
+        similar.has(it)
+          ? { ...withTarget(it, active.targetFormat, categoryOf), options: { ...active.options }, paramsDirty: it.status === 'done' || it.paramsDirty }
           : it
       );
     });
-  }, [stillReading]);
+  }, [capabilities, categoryOf, stillReading]);
 
   const applyUserPreset = useCallback(
     (
@@ -689,7 +734,8 @@ export function useConverter() {
                   status: 'done',
                   progress: 100,
                   activeJobId: undefined,
-                  paramsDirty: false,
+                  // Somebody may have changed the settings while it ran
+                  paramsDirty: it.options !== item.options || it.targetFormat !== item.targetFormat,
                   stageMessage: undefined,
                   engineUsed: result.engineUsed,
                   result,
@@ -755,8 +801,10 @@ export function useConverter() {
       const count = { done: 0, failed: 0, cancelled: 0 };
       const worker = async () => {
         for (let next = queue.shift(); next; next = queue.shift()) {
-          const stopped = cancelledItemIdsRef.current.delete(next.item.id);
-          count[stopped ? 'cancelled' : await convertSingleItem(next.item, next.seq)]++;
+          const { item, seq } = next;
+          const stopped = cancelledItemIdsRef.current.delete(item.id);
+          // As it is set now, which may not be how it was set when the run began
+          count[stopped ? 'cancelled' : await convertSingleItem(itemsRef.current.find((i) => i.id === item.id) ?? item, seq)]++;
         }
       };
       await Promise.all(Array.from({ length: 3 }, worker));
@@ -871,11 +919,12 @@ export function useConverter() {
     async (result: ConversionResult) => {
       if (window.mutaboDesktop && result.savedPath) {
         const ok = await window.mutaboDesktop.revealInFolder(result.savedPath);
-        if (ok) return;
+        if (!ok) showToast(tr(`文件已经不在那里了，可能被移走、改名或删除了：${result.savedPath}`, `The file is not there any more. It may have been moved, renamed or deleted: ${result.savedPath}`), 'error');
+        return;
       }
       await saveOrDownloadResult(result);
     },
-    [saveOrDownloadResult]
+    [saveOrDownloadResult, showToast]
   );
 
   const openOutputDirectory = useCallback(async () => {
@@ -1068,7 +1117,7 @@ export function useConverter() {
     chainOutputToInput,
     setTargetFormatForItem,
     updateItemOptions,
-    copyOptionsToSimilar,
+    copyToSimilar,
     applyUserPreset,
     removeItem,
     reorderItems,
