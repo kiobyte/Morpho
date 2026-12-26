@@ -214,10 +214,13 @@ export async function startMutaboServer(options: {
   authToken?: string;
   managedBinDir?: string;
   userDataDir?: string;
+  /** Where results go that have no place of their own. */
+  defaultOutputDir?: string;
   /** Prints pages with the browser that the app itself runs in. */
   printDocument?: DocumentPrinter;
 }): Promise<MutaboServerHandle> {
   const { projectRoot, port = 3847, anyPortIfTaken = false, serveDist = true, authToken, managedBinDir, userDataDir, printDocument } = options;
+  const defaultOutputDir = options.defaultOutputDir ?? path.join(os.homedir(), 'Documents', 'Mutabo Output');
   configureDocumentPrinter(printDocument);
   if (managedBinDir) {
     configureFfmpegDirectories({ managedDir: managedBinDir });
@@ -282,7 +285,6 @@ export async function startMutaboServer(options: {
     next();
   });
 
-  const defaultOutputDir = path.join(os.homedir(), 'Documents', 'Mutabo Output');
   const resolvedUserDataDir = userDataDir || path.join(projectRoot, '.mutabo-data');
   const presetStore = new PresetStore(resolvedUserDataDir);
   const manager = new ConversionManager(userDataDir || projectRoot);

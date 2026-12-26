@@ -15,6 +15,7 @@
     "build": "vite build && tsc -p tsconfig.server.json && tsc -p tsconfig.electron.json && node scripts/emit-electron-cjs.mjs",
     "dist": "pnpm run build && electron-builder --win --x64 --dir --publish never",
     "dist:installer": "pnpm run build && electron-builder --win --x64 --publish never",
+    "dist:store": "pnpm run build && electron-builder --win appx --x64 --publish never",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "pnpm run typecheck && pnpm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "notices": "node scripts/generate-third-party-notices.mjs",
@@ -29,6 +30,7 @@
       "assets/**/*",
       "dist-electron/icon.*",
       "dist-electron/explorer-helper.ps1",
+      "dist-electron/startup-task.ps1",
       "dist-server/server/engines/win-ocr.ps1",
       "node_modules/sharp/**/*",
       "node_modules/@img/**/*",
@@ -45,8 +47,6 @@
       "dist-electron/**/*",
       "assets/**/*",
       "package.json",
-      "LICENSE",
-      "THIRD_PARTY_NOTICES.txt",
       "!dist-server/**/*.map",
       "!dist-electron/**/*.map",
       "!node_modules/@phosphor-icons/**/*",
@@ -63,6 +63,13 @@
       "!node_modules/**/tests/**/*",
       "!node_modules/**/*.d.ts",
       "!node_modules/**/*.map"
+    ],
+    "extraFiles": [
+      {
+        "from": "LICENSE",
+        "to": "LICENSE.txt"
+      },
+      "THIRD_PARTY_NOTICES.txt"
     ],
     "win": {
       "icon": "assets/icon.ico",
@@ -99,6 +106,22 @@
     },
     "portable": {
       "artifactName": "Mutabo-Portable-${version}-win-x64.${ext}"
+    },
+    "appx": {
+      "applicationId": "Mutabo",
+      "identityName": "kiobyte.Mutabo",
+      "publisher": "CN=87FA29E2-6B64-4FB0-8FAC-D2DE640E234E",
+      "publisherDisplayName": "kiobyte",
+      "displayName": "Mutabo",
+      "backgroundColor": "transparent",
+      "languages": [
+        "en-US",
+        "zh-CN"
+      ],
+      "minVersion": "10.0.19041.0",
+      "maxVersionTested": "10.0.26100.0",
+      "customManifestPath": "appxmanifest.xml",
+      "artifactName": "Mutabo-Store-${version}-win-x64.${ext}"
     }
   },
   "dependencies": {
