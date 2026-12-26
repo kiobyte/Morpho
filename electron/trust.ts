@@ -15,7 +15,7 @@ function originOf(url: string): string | null {
  */
 export function isAppPage(url: string, appUrl: string): boolean {
   const origin = originOf(url);
-  return origin !== null && origin === originOf(appUrl) && !new URL(url).pathname.startsWith('/api/');
+  return origin !== null && origin === originOf(appUrl) && !/^\/api(\/|$)/i.test(new URL(url).pathname);
 }
 
 interface CallerFrame {

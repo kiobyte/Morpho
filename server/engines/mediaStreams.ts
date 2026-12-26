@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { startProgram, versionOf } from './startProgram.js';
 import { resolveFfprobeCommand } from './ffmpegLocator.js';
 import { MissingToolError } from './missingTool.js';
 
@@ -25,15 +25,17 @@ function audioDepth(stream: Record<string, unknown>): Pick<MediaStream, 'bitDept
 
 export async function probeStreams(filePath: string): Promise<MediaStream[]> {
   const json = await new Promise<string>((resolve, reject) => {
-    const proc = spawn(resolveFfprobeCommand(), ['-v', 'quiet', '-print_format', 'json', '-show_streams', filePath], {
+    const proc = startProgram(resolveFfprobeCommand(), ['-v', 'quiet', '-print_format', 'json', '-show_streams', filePath], {
       windowsHide: true,
+      timeout: 20_000,
     });
     const chunks: Buffer[] = [];
     proc.stdout.on('data', (d: Buffer) => chunks.push(d));
     // Without this a file with sound would be reported as one without
-    proc.on('error', (err: NodeJS.ErrnoException) => (err.code === 'ENOENT' ? reject(new MissingToolError('ffmpeg')) : resolve('')));
+    proc.on('error', (err: NodeJS.ErrnoException) => reject(new MissingToolError('ffmpeg', err.code !== 'ENOENT')));
     proc.on('close', () => resolve(Buffer.concat(chunks).toString('utf-8')));
   });
+  if (!json.trim() && !(await versionOf(resolveFfprobeCommand()))) throw new MissingToolError('ffmpeg', true);
   try {
     const streams = (JSON.parse(json).streams ?? []) as Array<Record<string, any>>;
     return streams.map((s) => {

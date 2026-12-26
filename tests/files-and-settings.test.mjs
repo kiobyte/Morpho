@@ -7,6 +7,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 
 import { startMutaboServer } from '../dist-server/server/createApp.js';
+import { PipelineEngine } from '../dist-server/server/engines/pipelineEngine.js';
 import { PresetStore } from '../dist-server/server/engines/presetStore.js';
 import { WatchFolderManager } from '../dist-server/server/engines/watchFolderEngine.js';
 import { copyWithoutOverwrite, JsonListFile } from '../dist-server/server/engines/safeFiles.js';
@@ -91,6 +92,25 @@ describe('Saving files and settings', { concurrency: true }, () => {
     assert.equal((await new PresetStore(dir).list()).length, 1);
     const [backup] = (await list(dir)).filter((name) => name.includes('.broken-'));
     assert.match(await fs.readFile(path.join(dir, backup), 'utf-8'), /some-new-format/);
+  });
+
+  it('does not show what could not be saved', async () => {
+    const dir = path.join(work, 'unsaved');
+    await fs.mkdir(path.join(dir, 'gone'), { recursive: true });
+    for (const [store, input, all] of [
+      [new PresetStore(path.join(dir, 'gone')), { name: 'a', targetFormat: 'webp' }, (s) => s.list()],
+      [new PipelineEngine(path.join(dir, 'gone')), { name: 'a', steps: [{ id: 's1', type: 'pdf-compress' }] }, async (s) => (await s.list()).pipelines],
+    ]) {
+      const kept = await store.create(input);
+      await fs.rm(path.join(dir, 'gone'), { recursive: true });
+      await fs.writeFile(path.join(dir, 'gone'), 'a file where the folder was');
+      await assert.rejects(store.create({ ...input, name: 'b' }));
+      await assert.rejects(store.update(kept.id, { name: 'c' }));
+      await assert.rejects(store.delete(kept.id));
+      assert.deepEqual((await all(store)).map((entry) => entry.name), ['a']);
+      await fs.rm(path.join(dir, 'gone'));
+      await fs.mkdir(path.join(dir, 'gone'));
+    }
   });
 
   it('saves again after one failed save', async () => {

@@ -258,25 +258,23 @@ export async function startMutaboServer(options: {
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     }
 
-    if (req.headers['sec-fetch-site'] === 'cross-site' && req.path.startsWith('/api/')) {
+    next();
+  });
+  // Hung on the path as the routes below are, so that whatever reaches one of them, "/API/…" included, has been checked
+  app.use('/api', (req, res, next) => {
+    if (req.headers['sec-fetch-site'] === 'cross-site') {
       res.status(403).json({ error: 'Cross-site API request denied' });
       return;
     }
-
-    if (req.method === 'OPTIONS') {
-      res.status(204).end();
+    if (authToken && req.method !== 'OPTIONS' && req.headers['x-mutabo-token'] !== authToken) {
+      res.status(401).json({ error: 'Unauthorized local engine request' });
       return;
     }
-
-    if (authToken && req.path.startsWith('/api/')) {
-      const provided = req.headers['x-mutabo-token'];
-      if (provided !== authToken) {
-        res.status(401).json({ error: 'Unauthorized local engine request' });
-        return;
-      }
-    }
-
     next();
+  });
+  app.use((req, res, next) => {
+    if (req.method === 'OPTIONS') res.status(204).end();
+    else next();
   });
 
   app.use(express.json({ limit: '50mb' }));
