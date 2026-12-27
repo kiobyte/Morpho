@@ -37,13 +37,13 @@ jobs:
       - shell: pwsh
         run: |
           Copy-Item scripts/watch.mjs $env:RUNNER_TEMP
-          foreach ($v in @(@('main','3aa2701'), @('pr14','43ec14f'))) {
+          foreach ($v in @(@('main','3aa2701'), @('v230','v2.3.0'), @('pr14','origin/codex/readonly-review-3aa2701'))) {
             git worktree add -q --detach "../$($v[0])" $v[1]
             Push-Location "../$($v[0])"; git log --oneline -1; pnpm install --frozen-lockfile | Select-Object -Last 1; npx tsc -p tsconfig.server.json; Pop-Location
           }
       - shell: bash
         run: |
           W=$(cygpath -m "$RUNNER_TEMP")/watch.mjs
-          for r in "main main" "pr14 pr14" "main pr14"; do set -- $r; (node "$W" ../$1 ../$2 > out-$1-$2.txt 2>&1) & done; wait
+          for r in "v230 pr14" "pr14 pr14" "main pr14"; do set -- $r; (node "$W" ../$1 ../$2 > out-$1-$2.txt 2>&1) & done; wait
           ATTR="+P -U" node "$W" ../pr14 ../pr14 > out-pinned-pr14.txt 2>&1 || true
           for f in out-*.txt; do sed "s/^/CMP $f: /" $f; done
