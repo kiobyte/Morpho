@@ -480,4 +480,6 @@ export interface PipelineRunResult {
   outputs: ConversionResult[];
   /** Inputs that no step applied to; they are not part of `outputs`. */
   skippedFiles: string[];
+  /** Files that could not be converted. The others went on without them. */
+  failedFiles: Array<{ name: string; error: string }>;
 }

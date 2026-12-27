@@ -303,6 +303,12 @@ const ENGLISH: Record<string, string> = {
   '{} 是动图，PDF 中只放入了第 1 帧': '{} is animated, the PDF shows its first frame',
   '压缩后的 PDF 校验失败，源文件未改动': 'The compressed PDF turned out damaged. The original is untouched',
   '这份 PDF 已经足够紧凑，没有可压缩的空间，输出与源文件相同': 'This PDF is as small as it gets, so the result is the same as the original',
+  '{}带有数字签名，内容一改动签名就会失效；需要有效签名时请用原文件': '{} is digitally signed, and any change makes the signature invalid. Use the original where the signature has to count',
+  '有 {} 张图片用的是印刷颜色或特殊格式，没有变成黑白；打开“整页变成图片”就能全部变黑白': '{} pictures use print colours or a special format and stay in colour. Turn on “Turn pages into pictures” to make everything black and white',
+  '有 {} 张图片用的是印刷颜色或特殊格式，保持了原样；想再小一些，可以打开“整页变成图片”': '{} pictures use print colours or a special format and stay as they are. For a smaller file, turn on “Turn pages into pictures”',
+  '原文件': 'The original',
+  '画面原样搬过去时只能从关键画面切开，开头可能比选的位置早几秒；要切得准，请关掉“只换外壳”':
+    'A video that is moved over as it is can only be cut at key pictures, so it may start a few seconds early. For an exact cut, turn off “Keep the video as it is”',
   '无效的 PDF 总页数': 'Invalid number of pages',
   '请输入有效的页码范围（例如 1-3, 5, 8-10）': 'Type pages like 1-3, 5, 8-10',
   当前文档不存在匹配的奇数页: 'There are no odd pages',
@@ -330,7 +336,7 @@ const ENGLISH: Record<string, string> = {
   '这是 {} 帧的动图，{} 只保存了第 1 帧；要保留动画请选 GIF 或 WEBP': 'Of {} frames, {} keeps the first. GIF and WEBP keep the animation',
   '源文件共 {} 页，{} 只保存了第 1 页；要保留全部页请选 PDF 或 TIFF': 'Of {} pages, {} keeps the first. PDF and TIFF keep all',
   '已尽力压缩到 {} KB，仍大于目标 {} KB；请放宽目标，或先缩小尺寸': '{} KB is as small as it gets, not the {} KB you wanted. Allow more or make the picture smaller',
-  '只降画质达不到目标体积，尺寸已从 {}×{} 缩小为 {}×{}': 'Less quality was not enough, so the picture went from {}×{} to {}×{}',
+  '目标体积很小，只降画质会糊成一片，所以把尺寸从 {}×{} 缩小为 {}×{}': 'At this size on disk little would be left of the picture, so it went from {}×{} to {}×{}',
   '图片转换进程意外退出（{}），可能是图片过大、内存不足': 'The conversion stopped unexpectedly ({}). The picture may be too large for the memory',
 
   // Sound and film

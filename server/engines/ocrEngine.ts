@@ -11,6 +11,7 @@ import { Detection } from './detection.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { chooseOcrLanguage, joinEastAsianText } from './ocrLanguage.js';
 import { prepareOcrTiles } from './ocrTiles.js';
+import { textLanguage } from './textLanguage.js';
 import { countLines, startOf } from './textDecoding.js';
 
 export type OcrEngineKind = 'windows-ocr' | 'tesseract' | 'none';
@@ -284,15 +285,8 @@ export async function recognizeImageFile(
 }
 
 /** Headings between pages are in the language of the text. Nothing else is added to what was on the pages. */
-const pageHeading = (language: string, page: number): string =>
-  language === 'zh' ? `第 ${page} 页` : language === 'ja' ? `${page} ページ` : `Page ${page}`;
-
-function textLanguage(text: string): string {
-  const kana = text.match(/[\u3041-\u3096\u30a1-\u30fa]/g)?.length ?? 0;
-  const han = text.match(/[\u4e00-\u9fff]/g)?.length ?? 0;
-  if (kana > han * 0.1) return 'ja'; // a few turn up in Chinese by mistake
-  return han > 0 ? 'zh' : 'en';
-}
+const pageHeading = (language: ReturnType<typeof textLanguage>, page: number): string =>
+  language === 'zh' ? `第 ${page} 页` : language === 'ja' ? `${page} ページ` : language === 'ko' ? `${page}페이지` : `Page ${page}`;
 
 export async function writeOcrOutputDocument(
   pages: Array<{ pageNumber: number; text: string }>,

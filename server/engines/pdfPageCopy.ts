@@ -135,13 +135,11 @@ function textOf(value: PDFObject | undefined): string {
   return value instanceof PDFString || value instanceof PDFHexString || value instanceof PDFName ? value.decodeText() : '';
 }
 
-/** Destinations can have a name, which leads to the page through one of two lists of the document. */
-function namedDestinations(source: PDFDocument): Map<string, PDFObject> {
+/** One of the lists of the document that lead from a name to a thing. */
+function namedThings(source: PDFDocument, kind: 'Dests' | 'EmbeddedFiles'): Map<string, PDFObject> {
   const found = new Map<string, PDFObject>();
-  const old = source.catalog.lookup(N('Dests'));
-  if (old instanceof PDFDict) for (const [name, value] of old.entries()) found.set(name.decodeText(), value);
   const names = source.catalog.lookup(N('Names'));
-  const pending = [names instanceof PDFDict ? names.lookup(N('Dests')) : undefined];
+  const pending = [names instanceof PDFDict ? names.lookup(N(kind)) : undefined];
   const seen = new Set<PDFObject>();
   while (pending.length > 0) {
     const node = pending.pop();
@@ -155,6 +153,24 @@ function namedDestinations(source: PDFDocument): Map<string, PDFObject> {
   return found;
 }
 
+const destinationsOf = new WeakMap<PDFDocument, Map<string, PDFObject>>();
+
+/** Destinations can have a name, which leads to the page through one of two lists of the document. */
+function namedDestinations(source: PDFDocument): Map<string, PDFObject> {
+  const known = destinationsOf.get(source);
+  if (known) return known;
+  const found = namedThings(source, 'Dests');
+  const old = source.catalog.lookup(N('Dests'));
+  if (old instanceof PDFDict) for (const [name, value] of old.entries()) found.set(name.decodeText(), value);
+  destinationsOf.set(source, found);
+  return found;
+}
+
+/** Whether somebody signed the document. The signature stops being valid as soon as anything is changed. */
+export function isSigned({ context }: PDFDocument): boolean {
+  return context.enumerateIndirectObjects().some(([, object]) => object instanceof PDFDict && object.has(N('ByteRange')) && object.has(N('Contents')));
+}
+
 /**
  * Builds one PDF out of pages of others. Unlike pdf-lib's own copyPages this keeps form fields working and lets links
  * between copied pages point at the copies.
@@ -162,6 +178,7 @@ function namedDestinations(source: PDFDocument): Map<string, PDFObject> {
 export class PdfPageCollector {
   private readonly usedFieldNames = new Set<string>();
   private readonly bookmarks: Bookmark[] = [];
+  private readonly attachments: Array<{ name: string; file: PDFObject }> = [];
 
   private constructor(readonly doc: PDFDocument) {}
 
@@ -203,31 +220,115 @@ export class PdfPageCollector {
       }
     }
     this.addForm(source, copyInOrder(shown.get(null)!), copier);
-    this.addBookmarks(source, mapped, copier);
-  }
 
-  async save(): Promise<Uint8Array> {
-    this.writeBookmarks();
-    dropUnreachableObjects(this.doc);
-    return this.doc.save({ useObjectStreams: true, updateFieldAppearances: false });
-  }
-
-  /** Keeps the bookmarks that lead to one of the copied pages, and the headings above them. */
-  private addBookmarks(source: PDFDocument, mapped: Map<PDFObject, PDFObject>, copier: PDFObjectCopier): void {
-    const root = source.catalog.lookup(N('Outlines'));
-    if (!(root instanceof PDFDict)) return;
-    const { context } = source;
-    let names: Map<string, PDFObject> | undefined;
+    /** Where a link or bookmark leads, when that page is among the copied ones. */
     const destination = (value: PDFObject | undefined): PDFObject | undefined => {
-      let found = value && context.lookup(value);
+      let found = value && source.context.lookup(value);
       if (found instanceof PDFName || found instanceof PDFString || found instanceof PDFHexString) {
-        const named = (names ??= namedDestinations(source)).get(textOf(found));
-        found = named && context.lookup(named);
+        const named = namedDestinations(source).get(textOf(found));
+        found = named && source.context.lookup(named);
       }
       if (found instanceof PDFDict) found = found.lookup(N('D'));
       if (!(found instanceof PDFArray) || found.size() === 0) return undefined;
       return mapped.get(found.get(0)) instanceof PDFRef ? copier.copy(found) : undefined;
     };
+    for (const { ref } of targets) this.spellOutLinks(context.lookup(ref) as PDFPageLeaf, destination);
+    this.addBookmarks(source, destination, copier);
+    this.addLayers(source, mapped, copier);
+    if (targets.length === sourcePages.length) {
+      for (const [name, file] of namedThings(source, 'EmbeddedFiles')) this.attachments.push({ name, file: copier.copy(file) });
+    }
+  }
+
+  async save(): Promise<Uint8Array> {
+    this.writeBookmarks();
+    this.writeAttachments();
+    dropUnreachableObjects(this.doc);
+    return this.doc.save({ useObjectStreams: true, updateFieldAppearances: false });
+  }
+
+  /** Links can lead to a name, and the list of names stays behind in the source. */
+  private spellOutLinks(page: PDFPageLeaf, destination: (value: PDFObject | undefined) => PDFObject | undefined): void {
+    const annots = page.lookup(N('Annots'));
+    if (!(annots instanceof PDFArray)) return;
+    for (let i = 0; i < annots.size(); i++) {
+      const link = annots.lookup(i);
+      if (!(link instanceof PDFDict)) continue;
+      const action = link.lookup(N('A'));
+      const [holder, key] = action instanceof PDFDict && action.lookup(N('S')) === N('GoTo') ? [action, N('D')] : [link, N('Dest')];
+      const target = holder.lookup(key);
+      if (!target || target instanceof PDFArray) continue;
+      const found = destination(target);
+      if (found) holder.set(key, found);
+    }
+  }
+
+  /** Without the list of layers, viewers show those that the author had turned off. */
+  private addLayers(source: PDFDocument, mapped: Map<PDFObject, PDFObject>, copier: PDFObjectCopier): void {
+    const from = source.catalog.lookup(N('OCProperties'));
+    const layers = from instanceof PDFDict ? from.lookup(N('OCGs')) : undefined;
+    if (!(from instanceof PDFDict) || !(layers instanceof PDFArray)) return;
+    const used = layers.asArray().filter((layer) => mapped.get(layer) instanceof PDFRef);
+    if (used.length === 0) return;
+    const setup = from.lookup(N('D'));
+    const listed = (key: string): PDFObject[] => {
+      const list = setup instanceof PDFDict ? setup.lookup(N(key)) : undefined;
+      return list instanceof PDFArray ? list.asArray() : [];
+    };
+    const startsHidden = setup instanceof PDFDict && setup.lookup(N('BaseState')) === N('OFF');
+    const exceptions = new Set(listed(startsHidden ? 'ON' : 'OFF'));
+
+    /** The tree that viewers show, without the layers that stayed behind. */
+    const inUse = (entries: PDFObject[], depth = 0): PDFObject[] =>
+      entries.flatMap((entry): PDFObject[] => {
+        if (entry instanceof PDFRef && used.includes(entry)) return [copier.copy(entry)];
+        const value = source.context.lookup(entry);
+        if (value instanceof PDFString || value instanceof PDFHexString) return [copier.copy(value)];
+        if (!(value instanceof PDFArray) || depth > MAX_FIELD_DEPTH) return [];
+        const kept = inUse(value.asArray(), depth + 1);
+        return kept.some((item) => item instanceof PDFRef || item instanceof PDFArray) ? [this.doc.context.obj(kept)] : [];
+      });
+
+    const { context } = this.doc;
+    let to = this.doc.catalog.lookup(N('OCProperties'));
+    if (!(to instanceof PDFDict)) {
+      to = context.obj({ OCGs: [], D: { OFF: [], Order: [], Locked: [], RBGroups: [], AS: [] } });
+      this.doc.catalog.set(N('OCProperties'), to);
+    }
+    const target = (to as PDFDict).lookup(N('D'), PDFDict);
+    const add = (list: PDFArray, items: PDFObject[]): void => items.forEach((item) => list.push(item));
+    add((to as PDFDict).lookup(N('OCGs'), PDFArray), used.map((layer) => copier.copy(layer)));
+    add(target.lookup(N('OFF'), PDFArray), used.filter((layer) => exceptions.has(layer) !== startsHidden).map((layer) => copier.copy(layer)));
+    for (const key of ['Order', 'Locked', 'RBGroups']) add(target.lookup(N(key), PDFArray), inUse(listed(key)));
+    for (const entry of listed('AS')) {
+      const usage = source.context.lookup(entry);
+      const affected = usage instanceof PDFDict ? usage.lookup(N('OCGs')) : undefined;
+      const kept = affected instanceof PDFArray ? inUse(affected.asArray()) : [];
+      if (kept.length === 0) continue;
+      const copy = copier.copy(usage as PDFDict).clone(context);
+      copy.set(N('OCGs'), context.obj(kept));
+      target.lookup(N('AS'), PDFArray).push(copy);
+    }
+  }
+
+  private writeAttachments(): void {
+    if (this.attachments.length === 0) return;
+    const { context } = this.doc;
+    const used = new Set<string>();
+    const named = this.attachments.map(({ name, file }) => {
+      let unique = name;
+      for (let n = 2; used.has(unique); n++) unique = `${name} (${n})`;
+      used.add(unique);
+      return { key: PDFHexString.fromText(unique), file };
+    });
+    named.sort((a, b) => (a.key.asString() < b.key.asString() ? -1 : 1)); // viewers search the list by halves
+    this.doc.catalog.set(N('Names'), context.obj({ EmbeddedFiles: { Names: named.flatMap(({ key, file }) => [key, file]) } }));
+  }
+
+  /** Keeps the bookmarks that lead to one of the copied pages, and the headings above them. */
+  private addBookmarks(source: PDFDocument, destination: (value: PDFObject | undefined) => PDFObject | undefined, copier: PDFObjectCopier): void {
+    const root = source.catalog.lookup(N('Outlines'));
+    if (!(root instanceof PDFDict)) return;
     const targetOf = (item: PDFDict): Bookmark['target'] => {
       const action = item.lookup(N('A'));
       const kind = action instanceof PDFDict ? textOf(action.lookup(N('S'))) : '';

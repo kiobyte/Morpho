@@ -22,7 +22,9 @@ import {
 import { formatOutputFilename } from '../../shared/namingTemplate.js';
 import { REMUX_TARGETS, remuxOptions } from '../../shared/mediaLimits.js';
 import { FORMAT_BY_ID, getCategoryForFormat } from '../registry/formats.js';
-import { reasonOf } from './plainFailure.js';
+import { plainFailure, reasonOf } from './plainFailure.js';
+import { mapAtOnce } from './mapAtOnce.js';
+import { MissingToolError } from './missingTool.js';
 import type { ConversionManager, StoredOutput } from './router.js';
 import { runImageJob } from './imageJob.js';
 import { compressPdf, imagesToPdf, mergePdfs, splitPdf } from './pdfToolboxEngine.js';
@@ -48,6 +50,8 @@ const VALID_STEP_TYPES = new Set<PipelineStepType>([
 ]);
 
 const MAX_PIPELINES = 60;
+/** As many as on the convert page. */
+const FILES_AT_ONCE = 3;
 
 export class PipelineValidationError extends Error {
   statusCode: number;
@@ -305,6 +309,7 @@ export class PipelineEngine {
       if (signal.aborted) throw new ConversionCancelledError();
     };
     const pending: StoredOutput[] = [];
+    const failedFiles: PipelineRunResult['failedFiles'] = [];
 
     try {
       for (let stepIdx = 0; stepIdx < steps.length; stepIdx++) {
@@ -344,35 +349,56 @@ export class PipelineEngine {
           const convertEach = async (
             accepts: (art: PipelineArtifact) => boolean,
             formatFor: (art: PipelineArtifact) => string,
-            run: (art: PipelineArtifact, targetFormat: string, outPath: string, onProgress: ProgressFn) => Promise<StepOutput>
+            run: (art: PipelineArtifact, targetFormat: string, outPath: string, onProgress: ProgressFn) => Promise<StepOutput>,
+            atOnce = FILES_AT_ONCE
           ): Promise<void> => {
-            const total = artifacts.filter(accepts).length;
-            let done = 0;
-            for (const art of artifacts) {
+            const matching = artifacts.filter(accepts);
+            skippedFiles.push(...artifacts.filter((art) => !matching.includes(art)).map((art) => art.originalName));
+            const percents = new Map<PipelineArtifact, number>();
+            const report = (art: PipelineArtifact, percent: number): void => {
+              percents.set(art, percent);
+              reportPercent([...percents.values()].reduce((sum, p) => sum + p, 0) / matching.length);
+            };
+            const converted = new Map<PipelineArtifact, PipelineArtifact>();
+            let firstFailure: unknown;
+            let blocked = false;
+            await mapAtOnce(matching, atOnce, async (art) => {
               stopIfCancelled();
-              if (!accepts(art)) {
-                nextArtifacts.push(art);
-                skippedFiles.push(art.originalName);
-                continue;
-              }
+              if (blocked) return;
               const format = formatFor(art);
-              const outPath = path.join(stepDir, `${nextArtifacts.length}-${nanoid(6)}.${FORMAT_BY_ID[format]?.ext || format}`);
-              const res = await run(art, format, outPath, (percent) => reportPercent((done * 100 + percent) / total));
-              reportPercent((++done * 100) / total);
-              nextArtifacts.push({
-                filePath: res.outputPath,
-                originalName: art.originalName,
-                format: res.outputFormat ?? format,
-                size: (await fs.stat(res.outputPath)).size,
-                metadata: res.metadata,
-                textPreview: res.textPreview,
-                warnings: [...(art.warnings ?? []), ...(res.warnings ?? [])],
-                engineUsed: res.engineUsed,
-                uploadId: art.uploadId,
-                sourceSize: art.sourceSize,
-                untouched: false,
-              });
+              const outPath = path.join(stepDir, `${nanoid(10)}.${FORMAT_BY_ID[format]?.ext || format}`);
+              try {
+                const res = await run(art, format, outPath, (percent) => report(art, percent));
+                converted.set(art, {
+                  filePath: res.outputPath,
+                  originalName: art.originalName,
+                  format: res.outputFormat ?? format,
+                  size: (await fs.stat(res.outputPath)).size,
+                  metadata: res.metadata,
+                  textPreview: res.textPreview,
+                  warnings: [...(art.warnings ?? []), ...(res.warnings ?? [])],
+                  engineUsed: res.engineUsed,
+                  uploadId: art.uploadId,
+                  sourceSize: art.sourceSize,
+                  untouched: false,
+                });
+              } catch (thrown) {
+                stopIfCancelled();
+                const err = plainFailure(thrown);
+                // Without the program, or without room on the disk, none of the others would get anywhere either
+                blocked = err instanceof MissingToolError || (err as NodeJS.ErrnoException).code === 'ENOSPC';
+                if (blocked) throw err;
+                firstFailure ??= err;
+                failedFiles.push({ name: art.originalName, error: reasonOf(err, '转换失败') });
+              }
+              report(art, 100);
+            });
+            // One broken file must not cost the results of all the others
+            if (converted.size === 0 && matching.length > 0) {
+              if (matching.length === 1) throw firstFailure;
+              throw new Error(listNames(failedFiles.map(({ name, error }) => `${name}：${error}`)));
             }
+            nextArtifacts = artifacts.flatMap((art) => (matching.includes(art) ? (converted.get(art) ?? []) : art));
           };
 
           /** Combines all matching files into one that takes the place of the first; the others are skipped. */
@@ -515,14 +541,15 @@ export class PipelineEngine {
               (art) => ['video', 'audio'].includes(getCategoryForFormat(art.format)),
               () => step.targetFormat || 'mp4',
               (art, format, outPath, onProgress) =>
-                convertMedia(art.filePath, art.format, format, outPath, step.options || {}, stepDir, onProgress, signal)
+                convertMedia(art.filePath, art.format, format, outPath, step.options || {}, stepDir, onProgress, signal),
+              1 // FFmpeg keeps the whole processor busy with one
             );
           } else if (step.type === 'data-convert') {
             await convertEach(
               (art) => getCategoryForFormat(art.format) === 'data',
               () => step.targetFormat || 'json',
               (art, format, outPath, onProgress) =>
-                runDataJob(art.filePath, art.format, format, outPath, step.options || {}, stepDir, onProgress, signal)
+                runDataJob(art.filePath, art.format, format, outPath, step.options || {}, stepDir, onProgress, signal, art.originalName)
             );
           } else if (step.type === 'archive-pack') {
             const archFmt = step.archiveFormat || 'zip';
@@ -736,6 +763,7 @@ export class PipelineEngine {
         stepSummaries,
         outputs: pending.map((output) => output.result),
         skippedFiles,
+        failedFiles,
       };
     } catch (err) {
       await Promise.allSettled(pending.map((output) => fs.unlink(output.outputPath)));

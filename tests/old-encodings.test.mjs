@@ -1,8 +1,13 @@
 // Text files from before Unicode, or from programs that still do not write it, have to be read as what they say.
-import { describe, it } from 'node:test';
+import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import JSZip from 'jszip';
 
-import { decodeText } from '../dist-server/server/engines/textDecoding.js';
+import { decodeNames, decodeText } from '../dist-server/server/engines/textDecoding.js';
+import { readZipDirectory } from '../dist-server/server/registry/containerDirectory.js';
+import { createConverter } from './helpers/convert.mjs';
 
 // The bytes are written out, because Node can decode these encodings but not write them
 const FILES = [
@@ -48,5 +53,62 @@ describe('Text in old encodings', () => {
   it('is only guessed when the file is no Unicode', () => {
     assert.equal(decodeText(Buffer.from('目录 é ü 日本語')), '目录 é ü 日本語');
     assert.equal(decodeText(Buffer.from('\ufeff你好', 'utf16le')), '你好');
+  });
+});
+
+describe('File names in archives of old programs', () => {
+  let converter;
+  before(async () => (converter = await createConverter('old-names')));
+  after(() => converter.dispose());
+
+  const bytes = (list) => list.map((name) => Buffer.from(name, 'base64'));
+  const CHINESE = ['xL/CvC8=', 'xL/CvC+12tK71cIudHh0', 'xL/CvC/LtcP3LnR4dA==']; // the first alone would also be "Ŀ¼/" in UTF-8
+  const JAPANESE = ['jpGXvy8=', 'jpGXvy+MqZDPj5EudHh0'];
+
+  it('are judged together, as one alone can be read in several ways', () => {
+    for (const home of ['windows-1252', 'gb18030', 'shift_jis']) {
+      assert.deepEqual(decodeNames(bytes(CHINESE), home), ['目录/', '目录/第一章.txt', '目录/说明.txt'], home);
+      assert.deepEqual(decodeNames(bytes(JAPANESE), home), ['資料/', '資料/見積書.txt'], home);
+    }
+    assert.deepEqual(decodeNames([Buffer.from('说明.txt'), Buffer.from('plain.txt'), ...bytes(CHINESE.slice(0, 2))]), ['说明.txt', 'plain.txt', '目录/', '目录/第一章.txt']);
+  });
+
+  /** A ZIP without compression and without a word about its encoding, as Explorer on a Chinese computer writes it. */
+  const oldZip = (names) => {
+    const [files, directory] = [[], []];
+    let offset = 0;
+    for (const name of names) {
+      const local = Buffer.alloc(30);
+      local.writeUInt32LE(0x04034b50, 0);
+      local.writeUInt16LE(20, 4);
+      local.writeUInt16LE(name.length, 26);
+      const central = Buffer.alloc(46);
+      central.writeUInt32LE(0x02014b50, 0);
+      central.writeUInt16LE(20, 6);
+      central.writeUInt16LE(name.length, 28);
+      central.writeUInt32LE(offset, 42);
+      files.push(local, name);
+      directory.push(central, name);
+      offset += local.length + name.length;
+    }
+    const list = Buffer.concat(directory);
+    const end = Buffer.alloc(22);
+    end.writeUInt32LE(0x06054b50, 0);
+    end.writeUInt16LE(names.length, 8);
+    end.writeUInt16LE(names.length, 10);
+    end.writeUInt32LE(list.length, 12);
+    end.writeUInt32LE(offset, 16);
+    return Buffer.concat([...files, list, end]);
+  };
+
+  it('stay readable in the list and in the converted archive', async () => {
+    const zip = oldZip(bytes(CHINESE));
+    const file = path.join(converter.work, 'old.zip');
+    await fs.writeFile(file, zip);
+    assert.deepEqual((await readZipDirectory(file)).map((entry) => entry.name), ['目录/', '目录/第一章.txt', '目录/说明.txt']);
+    const packed = await converter.convert('old.zip', zip, 'targz');
+    const again = await converter.convert('old.tar.gz', packed.bytes, 'zip');
+    const names = Object.keys((await JSZip.loadAsync(again.bytes)).files).filter((name) => !name.endsWith('/'));
+    assert.deepEqual(names.sort(), ['目录/第一章.txt', '目录/说明.txt'].sort());
   });
 });

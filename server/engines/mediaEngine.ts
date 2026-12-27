@@ -738,7 +738,11 @@ export async function convertMedia(
           outputPath,
           engineUsed: 'FFmpeg Remux (Stream Copy)',
           metadata: outMeta,
-          warnings: [...plan.warnings, ...cutShort(outputDuration, outMeta?.duration)],
+          warnings: [
+            ...plan.warnings,
+            ...(options.trimStart ? ['画面原样搬过去时只能从关键画面切开，开头可能比选的位置早几秒；要切得准，请关掉“只换外壳”'] : []),
+            ...cutShort(outputDuration, outMeta?.duration),
+          ],
           commandSummary: `ffmpeg -c:v copy ${plan.args.join(' ')} -> ${targetFormat}`,
         };
       } catch (remuxErr) {
@@ -793,7 +797,11 @@ export async function convertMedia(
           };
     };
     const vp9 = {
-      args: ['-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4'],
+      // Other pixel formats make a profile that browsers and phones do not play
+      args: [
+        ...['-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4'],
+        ...['-pix_fmt', targetFormat === 'webm' && streams.some((s) => s.isTransparent) ? 'yuva420p' : 'yuv420p'],
+      ],
       engineTag: plainTag,
     };
 

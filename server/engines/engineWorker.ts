@@ -21,10 +21,14 @@ function printInApp(pageUrl: string, outputPath: string, _signal?: AbortSignal, 
   });
 }
 
-async function run({ engine, inputPath, sourceFormat, targetFormat, outputPath, options, tempDir }: EngineJob): Promise<unknown> {
-  const convert = engine === 'image' ? (await import('./imageEngine.js')).convertImage : (await import('./dataEngine.js')).convertData;
+async function run({ engine, inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, documentName }: EngineJob): Promise<unknown> {
   const onProgress = (percent: number, message: string) => void send({ type: 'progress', percent, message });
-  return convert(inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, onProgress, cancelled.signal);
+  if (engine === 'image') {
+    const { convertImage } = await import('./imageEngine.js');
+    return convertImage(inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, onProgress, cancelled.signal);
+  }
+  const { convertData } = await import('./dataEngine.js');
+  return convertData(inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, onProgress, cancelled.signal, documentName);
 }
 
 process.on('message', async (request: WorkerRequest) => {

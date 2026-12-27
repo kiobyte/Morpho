@@ -197,11 +197,17 @@ function buildWatermarkSvg(
 
 const LOSSLESS_PNG = 100;
 
-/** PNG is lossless true colour unless a quality below 100 asks for a palette of at most 256 colours. */
-function encodePng(pipe: Sharp, quality: number): Sharp {
+/** Pictures from these are photos nearly always. */
+export const PHOTO_FORMATS = new Set(['jpg', 'webp', 'avif', 'heif']);
+
+/**
+ * PNG is lossless true colour unless a quality below 100 asks for a palette of at most 256 colours. Photos get almost half
+ * as large when each row is described by its neighbours, screenshots a little larger.
+ */
+function encodePng(pipe: Sharp, quality: number, isPhoto = false): Sharp {
   // sharp switches to a palette as soon as `quality` or `effort` is present, so they are only passed on purpose
   return quality >= LOSSLESS_PNG
-    ? pipe.png({ compressionLevel: 9, palette: false })
+    ? pipe.png({ compressionLevel: 9, palette: false, adaptiveFiltering: isPhoto })
     : pipe.png({ compressionLevel: 9, palette: true, quality });
 }
 
@@ -215,6 +221,7 @@ interface Picture {
   /** 16 bits per channel, for targets that can hold them. */
   deep: boolean;
   grayscale?: boolean;
+  isPhoto?: boolean;
 }
 
 /** sharp works in 8 bits per channel unless told otherwise; `deep` keeps the 16 bits of scans, renders and RAW exports. */
@@ -250,7 +257,15 @@ function openPicture(picture: Picture): Sharp {
     : sharp(picture.frames[0]);
 }
 
-function timing(picture: Picture): { delay?: number[]; loop?: number } {
+interface EncodingHints {
+  delay?: number[];
+  loop?: number;
+  isPhoto?: boolean;
+  /** Pixels per inch, when the picture says so. */
+  density?: number;
+}
+
+function timing(picture: Picture): EncodingHints {
   return {
     ...(picture.delay?.length === picture.frames.length ? { delay: picture.delay } : {}),
     ...(picture.loop !== undefined ? { loop: picture.loop } : {}),
@@ -258,20 +273,21 @@ function timing(picture: Picture): { delay?: number[]; loop?: number } {
 }
 
 /** The encoder settings of every format sharp writes by itself. */
-export function encodeAs(pipe: Sharp, targetFormat: string, quality: number, options: ConversionOptions, frames: { delay?: number[]; loop?: number } = {}): Sharp {
+export function encodeAs(pipe: Sharp, targetFormat: string, quality: number, options: ConversionOptions, hints: EncodingHints = {}): Sharp {
+  const { isPhoto, density, ...frames } = hints;
   switch (targetFormat) {
     case 'jpg':
       return pipe.flatten({ background: options.background || '#ffffff' }).jpeg({ quality, mozjpeg: true });
     case 'png':
-      return encodePng(pipe, options.pngPalette ? Math.min(quality, LOSSLESS_PNG - 1) : LOSSLESS_PNG);
+      return encodePng(pipe, options.pngPalette ? Math.min(quality, LOSSLESS_PNG - 1) : LOSSLESS_PNG, isPhoto);
     case 'webp':
       return pipe.webp({ quality, effort: 5, lossless: quality === 100, ...frames });
     case 'avif':
-      return pipe.avif({ quality: Math.min(95, quality), effort: 4 });
+      return pipe.avif({ quality: Math.min(95, quality), effort: 3 }); // 4 takes eight times as long for the same picture
     case 'gif':
       return pipe.gif({ effort: 7, ...frames });
     case 'tiff':
-      return pipe.tiff({ quality, compression: 'lzw' });
+      return pipe.tiff({ quality, compression: 'lzw', ...(density ? { xres: density / 25.4, yres: density / 25.4 } : {}) });
     default:
       return pipe;
   }
@@ -296,7 +312,7 @@ async function encodeRasterBufferAtQuality(
   if (targetFormat === 'avif') {
     return pipe.avif({ quality: Math.min(95, quality), effort: 3 }).toBuffer();
   }
-  return encodePng(quality >= LOSSLESS_PNG ? withDepth(pipe, picture.deep, picture.grayscale) : pipe, quality).toBuffer();
+  return encodePng(quality >= LOSSLESS_PNG ? withDepth(pipe, picture.deep, picture.grayscale) : pipe, quality, picture.isPhoto).toBuffer();
 }
 
 function withKeptExif(pipe: Sharp, options: ConversionOptions): Sharp {
@@ -326,6 +342,21 @@ async function mapFrames<T, R>(
   return results;
 }
 
+/** Below these, blocks and smears show at first sight, and a smaller picture of better quality looks better. */
+const LEAST_QUALITY: Record<string, number> = { jpg: 40, webp: 35, avif: 30, png: 40 };
+const QUALITY_STEPS = 4;
+const SCALE_STEPS = 6;
+
+interface SizedPicture {
+  buffer: Buffer;
+  quality: number;
+  width: number;
+  height: number;
+  iterations: number;
+  downscaled: boolean;
+}
+
+/** The best quality that fits into `targetSizeKB`. When only a poor one would, the picture is made smaller instead. */
 async function compressImageToTargetSize(
   picture: Picture,
   targetFormat: string,
@@ -333,134 +364,62 @@ async function compressImageToTargetSize(
   options: ConversionOptions,
   onProgress?: (pct: number, msg: string) => void,
   signal?: AbortSignal
-): Promise<{
-  buffer: Buffer;
-  quality: number;
-  width: number;
-  height: number;
-  iterations: number;
-  downscaled: boolean;
-}> {
-  const { width: baseW, height: baseH } = picture;
-  const targetBytes = Math.max(4 * 1024, Math.round(targetSizeKB * 1024));
-  const maxQ = Math.min(96, Math.max(10, options.quality ?? 92));
-  const minQ = 5;
+): Promise<SizedPicture> {
+  const targetBytes = Math.max(1024, Math.round(targetSizeKB * 1024));
+  const most = Math.min(96, Math.max(10, options.quality ?? 92));
+  const least = Math.min(most, LEAST_QUALITY[targetFormat] ?? 40);
   let iterations = 0;
 
-  if (targetFormat === 'png') {
-    // Reducing PNG colours is lossy, so true colour wins whenever it already fits
-    iterations++;
-    const lossless = await encodeRasterBufferAtQuality(picture, 'png', LOSSLESS_PNG, options);
-    if (lossless.length <= targetBytes) {
-      return { buffer: lossless, quality: 100, width: baseW, height: baseH, iterations, downscaled: false };
-    }
-  }
-
-  // Quick check at starting high quality: if already within target size, zero quality lost
-  iterations++;
-  const firstBuf = await encodeRasterBufferAtQuality(picture, targetFormat, maxQ, options);
-  if (firstBuf.length <= targetBytes) {
-    return { buffer: firstBuf, quality: maxQ, width: baseW, height: baseH, iterations, downscaled: false };
-  }
-
-  let lo = minQ;
-  let hi = maxQ - 1;
-  let bestUnder: { buffer: Buffer; quality: number } | null = null;
-  let smallestOver: { buffer: Buffer; quality: number } = { buffer: firstBuf, quality: maxQ };
-
-  // 5–6 binary search iterations converge within ~1-2 quality points of optimal size
-  const maxSteps = targetFormat === 'png' ? 4 : 6;
-  for (let step = 0; step < maxSteps && lo <= hi; step++) {
+  const encode = async (from: Picture, quality: number): Promise<SizedPicture> => {
     throwIfCancelled(signal);
-    const mid = Math.floor((lo + hi) / 2);
-    iterations++;
-    onProgress?.(
-      50 + Math.round(((step + 1) / maxSteps) * 35),
-      `目标体积寻优 (${step + 1}/${maxSteps} · Q${mid} · 目标 ≤ ${targetSizeKB} KB)`
-    );
-    const probe = await encodeRasterBufferAtQuality(picture, targetFormat, mid, options);
-    if (probe.length <= targetBytes) {
-      bestUnder = { buffer: probe, quality: mid };
-      lo = mid + 1;
-    } else {
-      if (probe.length < smallestOver.buffer.length) {
-        smallestOver = { buffer: probe, quality: mid };
-      }
-      // PNG palette quantization has a tight size floor on high-entropy images; bail early into downscale if far over budget
-      if (targetFormat === 'png' && mid <= 55 && probe.length > targetBytes * 1.65) {
-        break;
-      }
-      hi = mid - 1;
+    onProgress?.(50 + Math.min(35, ++iterations * 4), `目标体积寻优 (${iterations} · Q${quality} · 目标 ≤ ${targetSizeKB} KB)`);
+    const buffer = await encodeRasterBufferAtQuality(from, targetFormat, quality, options);
+    return { buffer, quality, width: from.width, height: from.height, iterations, downscaled: from !== picture };
+  };
+  const fits = ({ buffer }: SizedPicture): boolean => buffer.length <= targetBytes;
+  /** The best result between a quality that fits and one that does not. */
+  const refine = async (from: Picture, fitting: SizedPicture, tooMuch: number): Promise<SizedPicture> => {
+    let best = fitting;
+    let [lo, hi] = [fitting.quality + 1, tooMuch - 1];
+    for (let step = 0; step < QUALITY_STEPS && lo <= hi && best.buffer.length < targetBytes * 0.94; step++) {
+      const probe = await encode(from, Math.round((lo + hi) / 2));
+      if (fits(probe)) {
+        best = probe;
+        lo = probe.quality + 1;
+      } else hi = probe.quality - 1;
     }
+    return { ...best, iterations };
+  };
+
+  // Reducing PNG colours is lossy, so true colour wins whenever it already fits
+  if (targetFormat === 'png') {
+    const lossless = await encode(picture, LOSSLESS_PNG);
+    if (fits(lossless)) return lossless;
   }
+  const finest = await encode(picture, most);
+  if (fits(finest)) return finest;
+  let smallest = least < most ? await encode(picture, least) : finest;
+  if (fits(smallest)) return refine(picture, smallest, most);
 
-  if (bestUnder) {
-    return {
-      buffer: bestUnder.buffer,
-      quality: bestUnder.quality,
-      width: baseW,
-      height: baseH,
-      iterations,
-      downscaled: false,
-    };
-  }
-
-  // Graceful fallback: if even minQ exceeds targetBytes (e.g. giant noisy 4K image -> 50 KB),
-  // adaptively downscale dimensions up to 2 passes so we genuinely satisfy the byte budget.
-  let curW = baseW;
-  let curH = baseH;
-  let curBest = smallestOver;
-
-  for (let pass = 0; pass < 2; pass++) {
-    const ratio = Math.sqrt(targetBytes / Math.max(targetBytes + 1, curBest.buffer.length)) * 0.88;
-    const scale = Math.min(0.85, Math.max(0.18, ratio));
-    const nextW = Math.max(32, Math.round(curW * scale));
-    const nextH = Math.max(32, Math.round(curH * scale));
-    if (nextW === curW && nextH === curH) break;
-
+  const quality = Math.min(most, least + 12);
+  let scale = 1;
+  let current = smallest;
+  for (let step = 0; step < SCALE_STEPS; step++) {
+    // The size goes with the number of pixels, or a little slower, as smaller pictures have more detail in each
+    scale *= Math.min(0.9, Math.sqrt(targetBytes / current.buffer.length) * (current.quality < quality ? 0.86 : 0.94));
+    const size = { width: Math.max(16, Math.round(picture.width * scale)), height: Math.max(16, Math.round(picture.height * scale)) };
     const resized = await mapFrames(picture.frames, signal, (frame) =>
-      withKeptExif(sharp(frame).resize({ width: nextW, height: nextH, fit: 'inside' }), options)
+      withDepth(withKeptExif(sharp(frame).resize({ ...size, fit: 'inside' }), options), picture.deep, picture.grayscale)
         .png({ compressionLevel: 1 })
         .toBuffer({ resolveWithObject: true })
     );
-    const scaled: Picture = {
-      ...picture,
-      frames: resized.map((r) => r.data),
-      width: resized[0].info.width,
-      height: resized[0].info.height,
-    };
-
-    const qList = targetFormat === 'png' ? [70, 35] : [62, 38, 18];
-    for (const qTry of qList) {
-      throwIfCancelled(signal);
-      iterations++;
-      const probe = await encodeRasterBufferAtQuality(scaled, targetFormat, qTry, options);
-      if (probe.length <= targetBytes) {
-        return {
-          buffer: probe,
-          quality: qTry,
-          width: scaled.width,
-          height: scaled.height,
-          iterations,
-          downscaled: true,
-        };
-      }
-      if (probe.length < curBest.buffer.length) {
-        curBest = { buffer: probe, quality: qTry };
-        curW = scaled.width;
-        curH = scaled.height;
-      }
-    }
+    const scaled: Picture = { ...picture, frames: resized.map((r) => r.data), width: resized[0].info.width, height: resized[0].info.height };
+    current = await encode(scaled, quality);
+    if (fits(current)) return refine(scaled, current, most + 1);
+    if (current.buffer.length < smallest.buffer.length) smallest = current;
+    if (size.width === 16 || size.height === 16) break;
   }
-
-  return {
-    buffer: curBest.buffer,
-    quality: curBest.quality,
-    width: curW,
-    height: curH,
-    iterations,
-    downscaled: curW !== baseW || curH !== baseH,
-  };
+  return { ...smallest, iterations };
 }
 
 /**
@@ -644,6 +603,7 @@ export async function convertImage(
     ) {
       warnings.push('照片带有拍摄地点（GPS），结果中同样保留；分享前如需去掉，请打开“去掉拍摄信息”');
     }
+    const isPhoto = PHOTO_FORMATS.has(sourceFormat);
     const isAnimatable = sourceFormat === 'gif' || sourceFormat === 'webp';
     const sourcePages = isAnimatable || sourceFormat === 'tiff' ? (origMeta.pages ?? 1) : 1;
     const keepsAllPages = isAnimatable
@@ -745,7 +705,6 @@ export async function convertImage(
         keepsJpeg ? await addOriginalJpegPage(pdfDoc, await fs.readFile(norm.path), options) : null;
       if (!size) {
         // Photos stay JPEG; as PNG they would grow about tenfold without looking any better
-        const isPhoto = ['jpg', 'webp', 'avif', 'heif'].includes(sourceFormat);
         const picture = await editPages();
         for (const frame of picture.frames) {
           const { isOpaque } = await sharp(frame).stats();
@@ -902,7 +861,7 @@ export async function convertImage(
       if (achievedKB > options.targetSizeKB) {
         warnings.push(`已尽力压缩到 ${achievedKB} KB，仍大于目标 ${options.targetSizeKB} KB；请放宽目标，或先缩小尺寸`);
       } else if (searched.downscaled) {
-        warnings.push(`只降画质达不到目标体积，尺寸已从 ${picture.width}×${picture.height} 缩小为 ${searched.width}×${searched.height}`);
+        warnings.push(`目标体积很小，只降画质会糊成一片，所以把尺寸从 ${picture.width}×${picture.height} 缩小为 ${searched.width}×${searched.height}`);
       }
       onProgress?.(
         100,
@@ -922,7 +881,11 @@ export async function convertImage(
     }
 
     // Native Sharp output formats
-    pipeline = encodeAs(pipeline, targetFormat, quality, options, picture ? timing(picture) : {});
+    pipeline = encodeAs(pipeline, targetFormat, quality, options, {
+      ...(picture ? timing(picture) : {}),
+      isPhoto,
+      density: sourceFormat === 'svg' ? undefined : origMeta.density,
+    });
 
     const info = await pipeline.toFile(outputPath);
     onProgress?.(100, `Sharp 编码完成 (${info.width}×${info.pageHeight ?? info.height})`);

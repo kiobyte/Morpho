@@ -22,7 +22,7 @@ import {
   recognizeImageFile,
   writeOcrOutputDocument,
 } from './ocrEngine.js';
-import { PdfiumDocument, withPdfDocument } from './pdfiumEngine.js';
+import { PdfiumDocument, withPdfDocument, type RenderedPdfPage } from './pdfiumEngine.js';
 import {
   convertOfficeViaLibreOffice,
   detectLibreOffice,
@@ -33,6 +33,7 @@ import { htmlToMarkdown, htmlToPlainText } from './htmlText.js';
 import { fitTablesOf, PAPER, printLook } from './printLayout.js';
 import { rtfToPlainText } from './rtfText.js';
 import { formatSubtitles, parseSubtitles, stripSubtitleMarkup } from './subtitles.js';
+import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 
 export interface DocConvertResult {
@@ -99,7 +100,7 @@ export function wrapStyledHtml(
   const body = fitTablesOf(disableMetaDirectives(bodyHtml), room, 13, 24, theme === 'mono');
 
   return `<!doctype html>
-<html lang="zh-CN">
+${htmlOpening(bodyHtml)}
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'; base-uri 'none'" />
@@ -433,26 +434,26 @@ function fitsInOneImage(size: { width: number; height: number }, targetFormat: s
 }
 
 async function encodeRasterPage(
-  png: Buffer,
+  { data, width, height, channels }: RenderedPdfPage,
   targetFormat: string,
   outputPath: string,
   quality: number,
   tempDir: string
 ): Promise<void> {
+  let pipe = sharp(data, { raw: { width, height, channels } });
   if (targetFormat === 'bmp') {
     const tmpPng = path.join(tempDir, `pdf-img-${Date.now()}-${nanoid(6)}.png`);
-    await fs.writeFile(tmpPng, png);
     try {
+      await pipe.png({ compressionLevel: 1 }).toFile(tmpPng);
       await runFfmpeg(['-y', '-i', tmpPng, outputPath]);
     } finally {
       await fs.unlink(tmpPng).catch(() => {});
     }
     return;
   }
-  let pipe = sharp(png);
   if (targetFormat === 'jpg') pipe = pipe.flatten({ background: '#ffffff' }).jpeg({ quality, mozjpeg: true });
   else if (targetFormat === 'webp') pipe = pipe.webp({ quality, effort: 5 });
-  else if (targetFormat === 'avif') pipe = pipe.avif({ quality: Math.min(92, quality), effort: 4 });
+  else if (targetFormat === 'avif') pipe = pipe.avif({ quality: Math.min(92, quality), effort: 3 });
   else if (targetFormat === 'tiff') pipe = pipe.tiff({ quality, compression: 'lzw' });
   else pipe = pipe.png({ compressionLevel: 7 });
   await pipe.toFile(outputPath);
@@ -516,8 +517,7 @@ async function renderPdfToRasterImage(
       try {
         for (let i = 0; i < totalPages; i++) {
           if (signal?.aborted) throw new ConversionCancelledError();
-          const { png } = await doc.renderPagePng(i, PDF_RASTER_SCALE);
-          await encodeRasterPage(png, targetFormat, pagePath, quality, tempDir);
+          await encodeRasterPage(doc.renderPage(i, PDF_RASTER_SCALE), targetFormat, pagePath, quality, tempDir);
           const encoded = await fs.readFile(pagePath);
           const name = `${stem}_page-${String(i + 1).padStart(padWidth, '0')}.${ext}`;
           zip.file(name, encoded, { date: zipDate(), compression: targetFormat === 'bmp' ? 'DEFLATE' : 'STORE' });
@@ -541,38 +541,33 @@ async function renderPdfToRasterImage(
     }
 
     const pageCount = mode === 'first' ? 1 : totalPages;
-    const pages: Array<{ png: Buffer; width: number; height: number }> = [];
-    for (let i = 0; i < pageCount; i++) {
-      if (signal?.aborted) throw new ConversionCancelledError();
-      pages.push(await doc.renderPagePng(i, PDF_RASTER_SCALE));
-      reportPage(i, pageCount);
-    }
-
-    let basePng = pages[0].png;
-    let { width: finalW, height: finalH } = pages[0];
-    if (pages.length > 1) {
-      ({ width: finalW, height: finalH } = stitchedSize(pages));
+    let picture = doc.renderPage(0, PDF_RASTER_SCALE);
+    reportPage(0, pageCount);
+    if (pageCount > 1) {
+      const { channels } = picture;
+      const data = Buffer.alloc(stitched.width * stitched.height * channels, Buffer.from([242, 244, 248]));
       let top = 0;
-      const composites = pages.map((p) => {
-        const layer = { input: p.png, top, left: Math.floor((finalW - p.width) / 2) };
-        top += p.height + STITCH_GAP;
-        return layer;
-      });
-      basePng = await sharp({
-        create: { width: finalW, height: finalH, channels: 3, background: { r: 242, g: 244, b: 248 } },
-      })
-        .composite(composites)
-        .png({ compressionLevel: 3 })
-        .toBuffer();
+      for (let i = 0; i < pageCount; i++) {
+        if (signal?.aborted) throw new ConversionCancelledError();
+        await new Promise(setImmediate); // drawing a page holds up everything else
+        const page = i === 0 ? picture : doc.renderPage(i, PDF_RASTER_SCALE);
+        const left = Math.floor((stitched.width - page.width) / 2);
+        for (let y = 0; y < page.height; y++) {
+          page.data.copy(data, ((top + y) * stitched.width + left) * channels, y * page.width * channels, (y + 1) * page.width * channels);
+        }
+        top += page.height + STITCH_GAP;
+        reportPage(i, pageCount);
+      }
+      picture = { data, ...stitched, channels };
     }
 
     onProgress?.(82, `正在编码为 ${targetFormat.toUpperCase()}`);
-    await encodeRasterPage(basePng, targetFormat, outputPath, quality, tempDir);
+    await encodeRasterPage(picture, targetFormat, outputPath, quality, tempDir);
     onProgress?.(100, `PDF 页面图像渲染完成 (${pageCount}/${totalPages} 页)`);
     return {
       outputPath,
       engineUsed: 'PDFium WASM + Sharp',
-      metadata: { width: finalW, height: finalH, pages: pageCount, format: targetFormat.toUpperCase() },
+      metadata: { width: picture.width, height: picture.height, pages: pageCount, format: targetFormat.toUpperCase() },
       commandSummary: `pdfium render scale=${PDF_RASTER_SCALE}x pages=${pageCount}/${totalPages} -> ${targetFormat}`,
     };
   });
@@ -720,10 +715,11 @@ export async function convertDocument(
       const rows = plainCues
         .map(
           (c) =>
-            `<tr><td>${c.index}</td><td><code>${escapeHtml(c.start)} -> ${escapeHtml(c.end)}</code></td><td>${escapeHtml(c.text).replace(/\n/g, '<br/>')}</td></tr>`
+            `<tr><td>${c.index}</td><td><code>${escapeHtml(c.start)} – ${escapeHtml(c.end)}</code></td><td>${escapeHtml(c.text).replace(/\n/g, '<br/>')}</td></tr>`
         )
         .join('');
-      outText = wrapStyledHtml(`<h1>Subtitle Transcript</h1><table><thead><tr><th>#</th><th>Timecode</th><th>Text</th></tr></thead><tbody>${rows}</tbody></table>`, 'Subtitles', options.pdfTheme);
+      const title = documentName.replace(/\.[^.]+$/, '');
+      outText = wrapStyledHtml(`<h1>${escapeHtml(title)}</h1><table><tbody>${rows}</tbody></table>`, title, options.pdfTheme);
     }
     await fs.writeFile(outputPath, targetFormat === 'csv' ? withBom(outText) : outText, 'utf-8');
     onProgress?.(100, `字幕转换完成 (${cues.length} 条时间轴)`);

@@ -1,10 +1,12 @@
 import fs from 'node:fs/promises';
-import { decodeText } from '../engines/textDecoding.js';
+import { decodeNames } from '../engines/textDecoding.js';
 
 /** Reads the table of contents of container files without reading the files themselves. */
 
 export interface ZipDirectoryEntry {
   name: string;
+  /** The name as it is stored, when the archive does not say that it is Unicode. */
+  storedName?: Buffer;
   size: number;
   compressedSize: number;
 }
@@ -14,6 +16,14 @@ const MAX_DIRECTORY_BYTES = 64 * 1024 * 1024;
 async function readAt(handle: fs.FileHandle, position: number, length: number): Promise<Buffer> {
   const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, position);
   return buffer.subarray(0, bytesRead);
+}
+
+/** Some programs add the name in Unicode next to the one in their own encoding. */
+function unicodeNameIn(extra: Buffer): Buffer | null {
+  for (let at = 0; at + 4 <= extra.length; at += 4 + extra.readUInt16LE(at + 2)) {
+    if (extra.readUInt16LE(at) === 0x7075) return extra.subarray(at + 9, at + 4 + extra.readUInt16LE(at + 2));
+  }
+  return null;
 }
 
 /** Throws when the file has no readable directory, as for a damaged or a ZIP64 archive. */
@@ -37,14 +47,18 @@ export async function readZipDirectory(filePath: string): Promise<ZipDirectoryEn
     while (offset + 46 <= directory.length && directory.readUInt32LE(offset) === 0x02014b50) {
       const nameLength = directory.readUInt16LE(offset + 28);
       const rawName = directory.subarray(offset + 46, offset + 46 + nameLength);
+      const extra = directory.subarray(offset + 46 + nameLength, offset + 46 + nameLength + directory.readUInt16LE(offset + 30));
+      const unicodeName = directory.readUInt16LE(offset + 8) & 0x800 ? rawName : unicodeNameIn(extra);
       entries.push({
-        name: directory.readUInt16LE(offset + 8) & 0x800 ? rawName.toString('utf-8') : decodeText(rawName),
+        ...(unicodeName ? { name: unicodeName.toString('utf-8') } : { name: '', storedName: rawName }),
         compressedSize: directory.readUInt32LE(offset + 20),
         size: directory.readUInt32LE(offset + 24),
       });
       offset += 46 + nameLength + directory.readUInt16LE(offset + 30) + directory.readUInt16LE(offset + 32);
     }
     if (directorySize > 0 && entries.length === 0) throw new Error('ZIP 目录已损坏');
+    const unmarked = entries.filter((entry) => entry.storedName);
+    decodeNames(unmarked.map((entry) => entry.storedName!)).forEach((name, i) => (unmarked[i].name = name));
     return entries;
   } finally {
     await handle.close();

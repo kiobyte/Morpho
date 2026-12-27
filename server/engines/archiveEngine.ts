@@ -16,10 +16,17 @@ import { resolveSevenZipCommand } from './sevenZipLocator.js';
 import { decodeText, startOf } from './textDecoding.js';
 import { UnpackBudget } from './unpackBudget.js';
 
-/** Chinese Windows writes GBK entry names without setting the UTF-8 flag. */
-const ZIP_READ_OPTIONS: JSZip.JSZipLoadOptions = {
-  decodeFileName: (bytes) => decodeText(Buffer.from(bytes as Uint8Array)),
-};
+/** Windows writes entry names in the encoding of its language, and does not say so. */
+async function zipReadOptions(zipPath: string): Promise<JSZip.JSZipLoadOptions> {
+  const names = new Map<string, string>();
+  for (const { name, storedName } of await readZipDirectory(zipPath).catch(() => [])) if (storedName) names.set(storedName.toString('latin1'), name);
+  return {
+    decodeFileName: (bytes) => {
+      const stored = Buffer.from(bytes as Uint8Array);
+      return names.get(stored.toString('latin1')) ?? decodeText(stored);
+    },
+  };
+}
 
 const gzip = promisify(zlib.gzip);
 
@@ -368,7 +375,7 @@ async function listEntriesRecursive(baseDir: string, currentDir = baseDir): Prom
 }
 
 export async function inspectZipEntries(zipPath: string): Promise<ArchiveEntryInfo[]> {
-  return (await readZipDirectory(zipPath)).map((entry) => ({ ...entry, isDir: entry.name.endsWith('/') }));
+  return (await readZipDirectory(zipPath)).map(({ storedName: _storedName, ...entry }) => ({ ...entry, isDir: entry.name.endsWith('/') }));
 }
 
 export async function packSingleFileToArchive(
@@ -478,7 +485,7 @@ export async function convertArchive(
 
     if (sourceFormat === 'zip') {
       const buf = await fs.readFile(inputPath);
-      const zip = await JSZip.loadAsync(buf, ZIP_READ_OPTIONS);
+      const zip = await JSZip.loadAsync(buf, await zipReadOptions(inputPath));
       for (const [entryName, obj] of Object.entries(zip.files)) {
         budget.add(0, 1);
         if (typeof obj.unixPermissions === 'number' && (obj.unixPermissions & 0o170000) === 0o120000) {

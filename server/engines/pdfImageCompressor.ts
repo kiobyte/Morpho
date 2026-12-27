@@ -254,16 +254,24 @@ export interface ImageCompressionOptions {
   grayscale: boolean;
 }
 
+export interface ImageCompressionReport {
+  /** Pictures that became smaller. */
+  changed: number;
+  /** Pictures in print colours or in formats that cannot be written again without harm. */
+  untouched: number;
+  untouchedBytes: number;
+}
+
 /**
  * Recompresses the pictures inside a document and scales them down to the resolution they are shown at. Text, links,
- * forms and vector graphics are not touched. Returns how many pictures became smaller.
+ * forms and vector graphics are not touched.
  */
 export async function compressImagesInPlace(
   doc: PDFDocument,
   { dpi, quality, grayscale }: ImageCompressionOptions,
   onProgress?: (done: number, total: number) => void,
   assertActive?: () => void
-): Promise<number> {
+): Promise<ImageCompressionReport> {
   const { context } = doc;
   const sizes = measureImages(doc);
   const images = context
@@ -283,15 +291,21 @@ export async function compressImagesInPlace(
     if (maskStream instanceof PDFStream && maskStream.dict.has(N('Matte'))) lockedSizes.add(mask).add(ref);
   }
 
-  let changed = 0;
+  const report: ImageCompressionReport = { changed: 0, untouched: 0, untouchedBytes: 0 };
   for (const [index, [ref, image]] of images.entries()) {
     assertActive?.();
     onProgress?.(index, images.length);
     if (image.contents.length < 2048) continue;
     const decoded = await decodeImage(image, context).catch(() => null);
-    if (!decoded) continue;
-
     const isMask = softMasks.has(ref);
+    if (!decoded) {
+      if (!isMask && !image.dict.has(N('ImageMask')) && numberOf(image.dict, 'BitsPerComponent', 8) > 1) {
+        report.untouched++;
+        report.untouchedBytes += image.contents.length;
+      }
+      continue;
+    }
+
     const shown = isMask ? softMasks.get(ref) : sizes.get(ref);
     let { width, height } = decoded;
     if (shown && !lockedSizes.has(ref)) {
@@ -322,7 +336,7 @@ export async function compressImagesInPlace(
     dict.set(N('Height'), PDFNumber.of(height));
     dict.set(N('BitsPerComponent'), PDFNumber.of(8));
     context.assign(ref, PDFRawStream.of(dict, contents));
-    changed++;
+    report.changed++;
   }
-  return changed;
+  return report;
 }

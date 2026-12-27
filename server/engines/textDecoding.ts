@@ -55,35 +55,41 @@ function looksSingleByte(buf: Buffer): boolean {
 }
 
 /**
- * Decodes text of unknown encoding: byte order mark, then UTF-8, then the charset the document declares, then the old
- * encoding whose everyday characters it is made of, then what programs on this computer write. The result never starts
- * with a BOM.
+ * The encoding of a text: byte order mark, then UTF-8, then the charset the document declares, then the old encoding whose
+ * everyday characters it is made of, then what programs on this computer write.
  */
-export function decodeText(buf: Buffer, home = homeCharset()): string {
-  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf);
-  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf);
-
+function charsetOf(buf: Buffer, home: string): string {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return 'utf-16le';
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return 'utf-16be';
   const utf16 = guessBomlessUtf16(buf);
-  if (utf16) return new TextDecoder(utf16).decode(buf);
-
-  const utf8 = new TextDecoder('utf-8').decode(buf);
-  if (isUtf8(buf) || isMostlyIntact(utf8)) return utf8;
+  if (utf16) return utf16;
+  if (isUtf8(buf) || isMostlyIntact(new TextDecoder('utf-8').decode(buf))) return 'utf-8';
 
   const declared = buf.subarray(0, 2048).toString('latin1').match(DECLARED_CHARSET)?.[1];
-  if (declared && !/^utf-?(8|16)/i.test(declared)) {
-    const text = tryDecode(buf, declared);
-    if (text !== null) return text;
-  }
+  if (declared && !/^utf-?(8|16)/i.test(declared) && tryDecode(buf.subarray(0, 0), declared) !== null) return declared;
 
   const guessed = guessLegacyCharset(buf, home);
-  if (guessed) return new TextDecoder(guessed).decode(buf);
-
+  if (guessed) return guessed;
   const singleByte = home.startsWith('windows-') ? home : 'windows-1252';
   if (singleByte === 'windows-1252' && !looksSingleByte(buf)) {
     const gb = tryDecode(buf, 'gb18030');
-    if (gb !== null && isMostlyIntact(gb)) return gb;
+    if (gb !== null && isMostlyIntact(gb)) return 'gb18030';
   }
-  return tryDecode(buf, singleByte) ?? utf8;
+  return singleByte;
+}
+
+/** Decodes text of unknown encoding. The result never starts with a BOM. */
+export function decodeText(buf: Buffer, home = homeCharset()): string {
+  return new TextDecoder(charsetOf(buf, home)).decode(buf);
+}
+
+/** Decodes the names of files in one archive. Each alone is too short to tell its encoding, but all have the same. */
+export function decodeNames(names: Buffer[], home = homeCharset()): string[] {
+  // Some programs write UTF-8 without saying so, and three bytes that belong together are hardly a coincidence
+  const isUnicode = (name: Buffer): boolean => isUtf8(name) && name.some((byte) => byte >= 0xe0);
+  const others = names.filter((name) => !isUnicode(name));
+  const charset = charsetOf(Buffer.concat(others.flatMap((name) => [name, Buffer.from('\n')])), home);
+  return names.map((name) => new TextDecoder(isUnicode(name) ? 'utf-8' : charset).decode(name));
 }
 
 export async function readTextFile(filePath: string): Promise<string> {
