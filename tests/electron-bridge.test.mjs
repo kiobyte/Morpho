@@ -2,11 +2,23 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 const { isOfficeProgram, WindowsExplorerBridge } = require('../dist-electron/explorerBridge.js');
 
 describe('Electron Windows Explorer Bridge IPC', { skip: process.platform !== 'win32' }, () => {
+  it('matches the active tab only, discards stale snapshots and propagates COM errors', async t => {
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-tabs-'));
+    t.after(() => fs.rm(folder, { recursive: true, force: true }));
+    const exe = path.join(folder, 'test.exe');
+    const csc = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    execFileSync(csc, ['/nologo', '/out:' + exe, path.resolve('electron/explorer-selection.cs'), path.resolve('tests/helpers/explorer-selection.cs')]);
+    execFileSync(exe);
+  });
+
   it('starts resident C# helper and responds to keys-state & inspect', async () => {
     const bridge = new WindowsExplorerBridge();
     try {

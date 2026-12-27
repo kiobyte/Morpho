@@ -56,7 +56,9 @@ public static class MutaboExplorerNative {
         try {
             // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
             SetProcessDpiAwarenessContext(new IntPtr(-4));
-        } catch {}
+        } catch (EntryPointNotFoundException) {
+            Console.Error.WriteLine("Per-monitor DPI is unavailable on this Windows version");
+        }
     }
 
     public static long GetForegroundHwnd() {
@@ -78,29 +80,28 @@ public static class MutaboExplorerNative {
     public static long GetActiveExplorerTabHwnd(long fgHwndLong) {
         IntPtr fg = new IntPtr(fgHwndLong);
         IntPtr child = IntPtr.Zero;
-        IntPtr fallback = IntPtr.Zero;
+        long active = 0;
+        bool hasTabs = false;
         while ((child = FindWindowEx(fg, child, "ShellTabWindowClass", null)) != IntPtr.Zero) {
-            if (fallback == IntPtr.Zero) fallback = child;
-            if (IsWindowVisible(child)) return child.ToInt64();
+            hasTabs = true;
+            if (!IsWindowVisible(child)) continue;
+            if (active != 0) throw new InvalidOperationException("More than one visible Explorer tab");
+            active = child.ToInt64();
         }
-        return fallback.ToInt64();
+        if (hasTabs && active == 0) throw new InvalidOperationException("Explorer tab is changing");
+        return active; // Older Explorer versions have no tab windows.
     }
 
     public static long GetShellBrowserHwnd(object shellWindow) {
-        try {
-            var sp = shellWindow as IServiceProviderCom;
-            if (sp == null) return 0;
-            Guid sid = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837"); // SID_STopLevelBrowser
-            Guid iid = new Guid("000214E2-0000-0000-C000-000000000046"); // IID_IShellBrowser
-            object sbObj;
-            int hr = sp.QueryService(ref sid, ref iid, out sbObj);
-            if (hr != 0 || sbObj == null) return 0;
-            var sb = sbObj as IShellBrowserCom;
-            if (sb == null) return 0;
-            IntPtr tabHwnd;
-            if (sb.GetWindow(out tabHwnd) == 0) return tabHwnd.ToInt64();
-        } catch {}
-        return 0;
+        var sp = (IServiceProviderCom)shellWindow;
+        Guid sid = new Guid("4C96BE40-915C-11CF-99D3-00AA004AE837");
+        Guid iid = new Guid("000214E2-0000-0000-C000-000000000046");
+        object sbObj;
+        Marshal.ThrowExceptionForHR(sp.QueryService(ref sid, ref iid, out sbObj));
+        IntPtr tabHwnd;
+        Marshal.ThrowExceptionForHR(((IShellBrowserCom)sbObj).GetWindow(out tabHwnd));
+        if (tabHwnd == IntPtr.Zero) throw new InvalidOperationException("Missing browser HWND");
+        return tabHwnd.ToInt64();
     }
 
     public static int[] GetCursorXY() {
@@ -128,27 +129,25 @@ public static class MutaboExplorerNative {
     // Left, top, width and height of every selected file that is in view, one after the other
     public static double[] GetSelectedRects(long hwndLong, uint pid) {
         var rects = new List<double>();
-        try {
-            var list = FindFileList(hwndLong, pid);
-            if (list == null) return rects.ToArray();
-            var view = list.Current.BoundingRectangle;
-            var selected = new PropertyCondition(SelectionItemPattern.IsSelectedProperty, true);
-            var request = new CacheRequest();
-            request.Add(AutomationElement.BoundingRectangleProperty);
-            using (request.Activate()) {
-                var items = list.FindAll(TreeScope.Children, selected);
-                // Files that are sorted into groups lie one level deeper
-                if (items.Count == 0) items = list.FindAll(TreeScope.Descendants, selected);
-                foreach (AutomationElement item in items) {
-                    var r = item.Cached.BoundingRectangle;
-                    if (r.IsEmpty) continue;
-                    r.Intersect(view);
-                    if (r.IsEmpty || r.Width < 8 || r.Height < 8) continue;
-                    rects.Add(r.Left); rects.Add(r.Top); rects.Add(r.Width); rects.Add(r.Height);
-                    if (rects.Count >= 400) break;
-                }
+        var list = FindFileList(hwndLong, pid);
+        if (list == null) return rects.ToArray();
+        var view = list.Current.BoundingRectangle;
+        var selected = new PropertyCondition(SelectionItemPattern.IsSelectedProperty, true);
+        var request = new CacheRequest();
+        request.Add(AutomationElement.BoundingRectangleProperty);
+        using (request.Activate()) {
+            var items = list.FindAll(TreeScope.Children, selected);
+            // Files that are sorted into groups lie one level deeper
+            if (items.Count == 0) items = list.FindAll(TreeScope.Descendants, selected);
+            foreach (AutomationElement item in items) {
+                var r = item.Cached.BoundingRectangle;
+                if (r.IsEmpty) continue;
+                r.Intersect(view);
+                if (r.IsEmpty || r.Width < 8 || r.Height < 8) continue;
+                rects.Add(r.Left); rects.Add(r.Top); rects.Add(r.Width); rects.Add(r.Height);
+                if (rects.Count >= 400) break;
             }
-        } catch {}
+        }
         return rects.ToArray();
     }
 

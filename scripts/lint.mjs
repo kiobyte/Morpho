@@ -15,11 +15,11 @@ export function lintModules(files, read) {
     if (modules.has(key)) errors.push(`${file}: ambiguous module on Windows, also found ${modules.get(key)}`);
     modules.set(key, file);
 
-    const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest);
+    const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);
     const paths = importedFunction(source, /^(node:)?path(\/(posix|win32))?$/, ['path']);
     const programs = importedFunction(source, /^(node:)?child_process$/);
     const visit = (node) => {
-      if (ts.isCallExpression(node) && runsShell(programs(node.expression), node.arguments, file)) {
+      if (ts.isCallExpression(node) && runsShell(programs(node.expression), node.arguments)) {
         const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
         errors.push(`${file}:${line + 1}: use a direct executable and an argument array. The Store package must not invoke a command shell or registry tool.`);
       }
@@ -58,17 +58,44 @@ function importedFunction(source, moduleName, defaults = []) {
   };
 }
 
-function runsShell(method, args, file) {
+// Follow lexical const aliases (including option spreads), never pick a declaration in a sibling scope.
+function constant(node, seen = new Set()) {
+  if (!node || seen.has(node)) return node;
+  seen.add(node);
+  if (ts.isAsExpression(node) || ts.isParenthesizedExpression(node) || ts.isSatisfiesExpression(node)) return constant(node.expression, seen);
+  if (!ts.isIdentifier(node)) return node;
+  for (let scope = node.parent; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope) && scope.parameters.some(p => p.name.getText() === node.text)) return node;
+    if (!ts.isSourceFile(scope) && !ts.isBlock(scope)) continue;
+    for (const stmt of scope.statements) {
+      if (!ts.isVariableStatement(stmt)) continue;
+      const list = stmt.declarationList;
+      const decl = list.declarations.find(d => ts.isIdentifier(d.name) && d.name.text === node.text);
+      if (decl) return list.flags & ts.NodeFlags.Const && decl.initializer ? constant(decl.initializer, seen) : node;
+    }
+  }
+  return node;
+}
+
+function hasShell(arg, seen = new Set()) {
+  const value = constant(arg);
+  if (!ts.isObjectLiteralExpression(value) || seen.has(value)) return false;
+  seen.add(value);
+  return value.properties.some((p) => {
+    if (ts.isSpreadAssignment(p)) return hasShell(p.expression, seen);
+    const name = ts.isComputedPropertyName(p.name) ? constant(p.name.expression) : p.name;
+    return name.text === 'shell' && constant(p.initializer)?.kind !== ts.SyntaxKind.FalseKeyword;
+  });
+}
+
+function runsShell(method, args) {
   if (method === 'exec' || method === 'execSync') return true;
   if (!['spawn', 'spawnSync', 'execFile', 'execFileSync'].includes(method)) return false;
-  for (const arg of args) {
-    if (!ts.isObjectLiteralExpression(arg)) continue;
-    if (arg.properties.some((p) => p.name?.text === 'shell' && p.initializer?.kind !== ts.SyntaxKind.FalseKeyword)) return true;
-  }
-  if (!args[0] || !ts.isStringLiteralLike(args[0])) return false;
-  const command = args[0].text.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
-  if (command === 'reg' && file.replaceAll('\\', '/') === 'electron/installedMenu.ts') return false;
-  return ['cmd', 'reg', 'powershell', 'pwsh', 'bash', 'cscript', 'wscript'].includes(command);
+  if (args.some(arg => hasShell(arg))) return true;
+  const program = constant(args[0]);
+  if (!program || !ts.isStringLiteralLike(program)) return false;
+  const command = program.text.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+  return ['cmd', 'reg', 'powershell', 'pwsh', 'bash', 'sh', 'cscript', 'wscript'].includes(command);
 }
 
 function hasCall(node, name) {

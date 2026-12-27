@@ -412,10 +412,11 @@ export function useConverter() {
     }
   }, [showToast]);
 
-  /** Tries a password on a file, and on the others that wait for one. */
+  /** Only reuse a password for the additional files the user selected. */
   const unlock = useCallback(
-    async (itemId: string, password: string): Promise<{ open: boolean; needs?: InstallableTool; error?: string }> => {
-      const others = itemsRef.current.filter((it) => it.locked && it.id !== itemId).map((it) => it.id);
+    async (itemId: string, password: string, selected: readonly string[] = []): Promise<{ open: boolean; needs?: InstallableTool; error?: string }> => {
+      const requested = new Set(selected);
+      const others = itemsRef.current.filter((it) => requested.has(it.id) && it.locked && it.id !== itemId).map((it) => it.id);
       try {
         const res = await fetch('/api/unlock', {
           method: 'POST',
@@ -425,15 +426,19 @@ export function useConverter() {
         const data = await res.json();
         if (!res.ok) return { open: false, needs: data.needs, error: data.error };
         const opened = new Map((data.files as UploadedFileItem[]).map((f) => [f.id, f]));
-        if (opened.size === 0) return { open: false };
+        if (!opened.has(itemId)) return { open: false };
+        const failures = new Map<string, string>((data.failures ?? []).map((f: { id: string; error: string }) => [f.id, f.error] as const));
         setItems((prev) =>
           prev.map((it) => {
+            const problem = failures.get(it.id);
+            if (problem) return { ...it, error: problem };
             const now = opened.get(it.id);
             return now ? { ...it, locked: false, previewUrl: now.previewUrl, metadata: now.metadata, error: undefined, status: it.status === 'error' ? 'idle' : it.status } : it;
           })
         );
         soundEngine.playSnap();
-        if (opened.size > 1) showToast(tr(`这个密码也打开了另外 ${opened.size - 1} 个文件`, `The password opened ${plural(opened.size - 1, 'other file')} too`), 'success');
+        if (failures.size) showToast(tr(`另有 ${failures.size} 个文件仍被锁定，请逐个检查`, `${plural(failures.size, 'file')} still locked. Check each file for details.`), 'error');
+        else if (opened.size > 1) showToast(tr(`这个密码也打开了另外 ${opened.size - 1} 个文件`, `The password opened ${plural(opened.size - 1, 'other file')} too`), 'success');
         return { open: true };
       } catch (err) {
         return { open: false, error: reasonOf(err, tr('打不开这个文件', 'This file cannot be opened')) };

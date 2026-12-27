@@ -52,7 +52,7 @@ export function App() {
   const [pasting, setPasting] = useState(false);
   const [searching, setSearching] = useState(false);
   const [inspected, setInspected] = useState<{ id: string } | { snapshot: UploadedFileItem } | null>(null);
-  const [quick, setQuick] = useState<QuickConvertSettings>({ enabled: true, shortcut: 'Alt+Q', holdMode: 'smart', registered: false });
+  const [quick, setQuick] = useState<QuickConvertSettings>({ enabled: false, shortcut: 'Alt+Q', holdMode: 'smart', registered: false });
   const [sound, setSoundState] = useState(soundEngine.enabled);
 
   const conv = useConverter();
@@ -261,7 +261,9 @@ export function App() {
             onSound={changeSound}
             quick={quick}
             onQuick={async (patch) => {
-              const updated = await window.mutaboDesktop?.updateQuickSettings(patch);
+              const updated = await window.mutaboDesktop?.updateQuickSettings(patch).catch(() => {
+                conv.showToast(tr('无法保存快转盘设置，请检查权限后重试', 'Could not save quick wheel settings. Check permissions and retry.'), 'error');
+              });
               if (!updated) return;
               setQuick(updated);
               if (updated.enabled && updated.registered === false) {

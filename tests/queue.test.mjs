@@ -23,7 +23,7 @@ describe('Work in the window', () => {
   });
   after(() => vite.close());
 
-  async function mount(t, respond, programs = {}) {
+  async function mount(t, respond, programs = {}, locked = false) {
     const state = {};
     const root = createRoot(document.getElementById('app'));
     t.after(() => React.act(async () => root.unmount()));
@@ -33,7 +33,7 @@ describe('Work in the window', () => {
       if (url === '/api/register-paths') {
         const { paths } = JSON.parse(opts.body);
         return Response.json({ files: paths.map((id) => ({
-          id, nativePath: id, originalName: id, sourceFormat: 'jpg', targetFormat: 'webp', category: 'image',
+          id, locked, nativePath: id, originalName: id, sourceFormat: 'jpg', targetFormat: 'webp', category: 'image',
         })) });
       }
       return respond(url, opts);
@@ -46,6 +46,23 @@ describe('Work in the window', () => {
     await React.act(async () => root.render(React.createElement(Stores)));
     return state;
   }
+
+  it('never shares a password by default and keeps the consent limited to the selected IDs', async (t) => {
+    const requests = [];
+    const state = await mount(t, async (url, opts) => {
+      assert.equal(url, '/api/unlock');
+      const { uploadId, others } = JSON.parse(opts.body);
+      requests.push(others);
+      return Response.json({ files: [{ id: uploadId }], failures: others.map(id => ({ id, error: 'timeout' })) });
+    }, {}, true);
+    await React.act(() => state.conv.addFiles({ paths: ['a', 'b', 'c', 'd'] }));
+    await React.act(async () => { await state.conv.unlock('a', 'sample'); });
+    assert.deepEqual(requests, [[]]);
+    await React.act(async () => { await state.conv.unlock('b', 'sample', ['a', 'b', 'c', 'gone']); });
+    assert.deepEqual(requests, [[], ['c']]);
+    assert.equal(state.conv.items.find(item => item.id === 'c').error, 'timeout');
+    assert.equal(state.conv.items.find(item => item.id === 'd').locked, true);
+  });
 
   it('uses current settings when a turn arrives, cancels removed work and ignores removed queued files', async (t) => {
     const gate = Promise.withResolvers();

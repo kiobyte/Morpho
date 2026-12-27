@@ -26,7 +26,7 @@ Nothing is uploaded. No account, no ads.
 
 - **Drop it in and convert**: pick a format with the mouse wheel, the arrow keys, by dragging, or just type its name. For pictures you see roughly how large the result will be before you start.
 - **Compare right away**: the original and the result side by side, or only what differs. Listen to sounds in sync, leaf through PDFs, read text and data in two columns.
-- **Quick wheel**: select files in File Explorer and press `Alt+Q`. A wheel opens around them; click a format and it is done. Several files at once are fine, even of different kinds.
+- **Quick wheel**. Enable it in Settings, select files in File Explorer and press `Alt+Q`. A wheel opens around them; click a format and it is done. Several files at once are fine, even of different kinds.
 - **Menu of files**: right-click one or more files in File Explorer and choose "Convert with Mutabo".
 - **Pipelines**: put several steps in a row, such as "crop to a square, squeeze to 200 KB, pack as ZIP".
 - **Watched folders**: "when a picture appears in this folder, make it a WEBP". New files are converted by themselves, even with the window closed.

@@ -17,8 +17,9 @@ Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电�
 ## Mutabo 会读取什么
 
 - **你选择的文件：** 你添加、拖入或粘贴的内容，以及你设定监控的文件夹里的文件。读取它们是为了识别格式、显示预览和完成转换。
-- **文件的密码：** 你为带密码的 PDF 或压缩包输入的密码只用来打开这些文件。它只留在内存里，不会保存，退出 Mutabo 就没有了。PDF 用密码打开后，会有一份不带密码的临时文件，和其他临时文件一样清理。
-- **资源管理器里选中的文件：** 你按下快转盘的快捷键时，Mutabo 会读取当前选中的文件和它们在屏幕上的位置，以及最前面的窗口属于哪个程序。如果那是 Word 这样的 Office 程序，快捷键会交还给它。从按下到松开快捷键，以及快转盘打开的时候，Mutabo 还会检查快捷键和 Esc 键是否按着。它不会记录你输入的内容。
+- **右键菜单**。普通安装版在当前用户的注册表中添加菜单。商店版通过 Windows 的菜单扩展打开应用，短暂把支持的文件路径写到用户配置目录的 ExplorerInbox。应用读取后删除清单，意外中断留下的有效清单会在超过五分钟后于下次启动时清理。你可以在设置中关闭菜单。
+- **文件的密码：** 你为带密码的 PDF 或压缩包输入的密码默认只用来打开当前文件。只有你勾选批量尝试，才会将它用于勾选时队列中其他锁定文件。它只留在内存里，不会保存，退出 Mutabo 就没有了。PDF 用密码打开后，会有一份不带密码的临时文件，和其他临时文件一样清理。
+- **资源管理器里选中的文件：** 快转盘在新安装时默认关闭。开启后会常驻辅助程序并注册全局快捷键。你按下快捷键时，Mutabo 会读取当前选中的文件和它们在屏幕上的位置，以及最前面的窗口属于哪个程序。如果那是 Word 这样的 Office 程序，快捷键会交还给它。从按下到松开快捷键，以及快转盘打开的时候，Mutabo 还会检查快捷键和 Esc 键是否按着。它不会记录你输入的内容。
 - **电脑上的相关程序：** Mutabo 会检查有没有 FFmpeg、7-Zip、LibreOffice 和文字识别功能，用来判断哪些转换可用。
 
 文字识别由电脑上的 Windows 自带功能或已安装的识别程序在本机完成。
@@ -92,8 +93,9 @@ Mutabo is made by kiobyte, an individual developer, and converts files on your o
 ## What Mutabo reads
 
 - **Files you choose:** anything you add, drop or paste, and the files in folders you ask it to watch. It reads them to recognise their format, show previews and convert them.
-- **Passwords of files:** a password you type for a PDF or an archive is used only to open those files. It is kept in memory, never saved, and gone once you quit Mutabo. After a PDF has been opened with its password, there is a temporary copy without one, which is removed like other temporary files.
-- **Files selected in File Explorer:** when you press the quick wheel shortcut, Mutabo reads which files are selected, where they are on the screen, and which program the window in front belongs to. If that is an Office program such as Word, the shortcut is handed back to it. From the moment you press the shortcut until you let go, and while the wheel is open, Mutabo also checks whether the shortcut keys and Esc are held down. It does not record what you type.
+- **File menu**. The installer adds a menu under your Windows user account. The Store version uses a Windows menu extension and briefly stores supported paths in ExplorerInbox in the user profile. It removes each list on receipt and cleans up valid lists older than five minutes at the next start. You can turn off the menu in Settings.
+- **Passwords of files:** a password you type for a PDF or an archive is used only for that file by default. If you opt in, it is also tried on the other locked files in the queue at the time of selection. It is kept in memory, never saved, and gone once you quit Mutabo. After a PDF has been opened with its password, there is a temporary copy without one, which is removed like other temporary files.
+- **Files selected in File Explorer:** the quick wheel is off on a new installation. Enabling it starts a resident helper and registers a global shortcut. When you press the shortcut, Mutabo reads which files are selected, where they are on the screen, and which program the window in front belongs to. If that is an Office program such as Word, the shortcut is handed back to it. From the moment you press the shortcut until you let go, and while the wheel is open, Mutabo also checks whether the shortcut keys and Esc are held down. It does not record what you type.
 - **Related programs on your computer:** Mutabo checks for FFmpeg, 7-Zip, LibreOffice and text recognition to find out which conversions are available.
 
 Text recognition runs on your computer, using the feature built into Windows or a recognition program you have installed.

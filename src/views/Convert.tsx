@@ -329,6 +329,8 @@ const UNLOCK = 'unlock';
 function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
   const field = useRef<HTMLInputElement>(null);
   const [password, setPassword] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
+  const others = conv.items.filter((file) => file.locked && file.id !== item.id).map((file) => file.id);
   const [visible, setVisible] = useState(false);
   const [trying, setTrying] = useState(false);
   const [problem, setProblem] = useState('');
@@ -348,7 +350,7 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
     }
     setTrying(true);
     setProblem('');
-    const { open, needs, error } = await conv.unlock(item.id, password);
+    const { open, needs, error } = await conv.unlock(item.id, password, selected);
     setTrying(false);
     setNeeds(needs);
     if (open) {
@@ -393,8 +395,15 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
           {trying ? tr('正在打开', 'Opening') : tr('打开', 'Open')}
         </button>
       </div>
+      {others.length > 0 && (
+        <label className="flex items-center gap-2 pt-2">
+          <input type="checkbox" disabled={trying} checked={selected.length > 0}
+            onChange={(event) => setSelected(event.target.checked ? others : [])} />
+          {tr(`也尝试打开队列中另外 ${selected.length || others.length} 个锁定文件`, `Also try this password on ${selected.length || others.length} other locked file(s)`)}
+        </label>
+      )}
       <p id="password-note" role={problem ? 'alert' : undefined} className={`pt-1.5 ${problem ? 'text-bad' : 'text-soft'}`}>
-        {problem || tr('转好的文件不带密码。', 'The new file will have no password.')}
+        {problem || (item.error && said(item.error)) || tr('转好的文件不带密码。', 'The new file will have no password.')}
       </p>
       {needs && !(needs === '7zip' && conv.capabilities?.sevenZipAvailable) && (
         <div className="pt-2">

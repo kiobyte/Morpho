@@ -6,13 +6,20 @@ import { SwitchLine } from '../ui/controls';
 /** What goes on without a window, and with `menu` also what File Explorer shows. Only the desktop app has this. */
 export function BackgroundSwitches({ menu }: { menu?: boolean }) {
   const [settings, setSettings] = useState<BackgroundSettings | null>(null);
+  const [failed, setFailed] = useState(false);
+  const read = () => { void window.mutaboDesktop?.getBackgroundSettings().then(setSettings, () => setFailed(true)); };
   useEffect(() => {
-    void window.mutaboDesktop?.getBackgroundSettings().then(setSettings);
+    read();
   }, []);
-  if (!settings) return null;
-  const change = (patch: Partial<BackgroundSettings>) => void window.mutaboDesktop!.updateBackgroundSettings(patch).then(setSettings);
+  const error = failed && <p role="alert" className="text-warn">{tr('未能应用或读取系统设置，请检查权限再重试。', 'Could not apply or read the system setting. Check permissions and try again.')}</p>;
+  if (!settings) return error ? <div>{error}<button type="button" onClick={() => { setFailed(false); read(); }}>{tr('重试', 'Retry')}</button></div> : null;
+  const change = (patch: Partial<BackgroundSettings>) => {
+    setFailed(false);
+    void window.mutaboDesktop!.updateBackgroundSettings(patch).then(setSettings, () => { setFailed(true); read(); });
+  };
   return (
     <div className="space-y-4">
+      {error}
       <SwitchLine
         label={tr('关掉窗口后留在后台', 'Stay in the background after the window is closed')}
         hint={tr('缩到任务栏右下角的托盘里，监控和快转盘照常可用', 'In the tray, where watched folders and the quick wheel keep working')}

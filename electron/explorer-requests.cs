@@ -15,7 +15,17 @@ public class Request {
 static class ExplorerRequests {
     private static dynamic shell;
 
-    private static object FindWindow(long hwnd, bool desktop) {
+    private static long shortcutWindow;
+    private static uint shortcutPid;
+
+    private static IEnumerable<object> Enumerate(object collection) {
+        dynamic windows = collection;
+        int count = windows.Count;
+        for (int index = 0; index < count; index++) yield return windows.Item(index);
+        if (count != (int)windows.Count) throw new InvalidOperationException("Explorer windows changed");
+    }
+
+    private static object FindWindow(long hwnd, bool desktop, long active) {
         if (shell == null) shell = Activator.CreateInstance(Type.GetTypeFromProgID("Shell.Application"));
         dynamic windows = shell.Windows();
         if (desktop) {
@@ -23,57 +33,58 @@ static class ExplorerRequests {
             int found;
             return windows.FindWindowSW(ref location, ref root, 8, out found, 1); // SWC_DESKTOP, SWFO_NEEDDISPATCH
         }
-        long active = MutaboExplorerNative.GetActiveExplorerTabHwnd(hwnd);
-        object fallback = null;
-        foreach (dynamic window in windows) {
-            try {
-                if ((long)window.HWND != hwnd) continue;
-                if (fallback == null) fallback = window;
-                if (active == 0 || MutaboExplorerNative.GetShellBrowserHwnd((object)window) == active) return window;
-            } catch { } // a tab may have closed while enumerating it
-        }
-        return fallback;
+        return ExplorerSelection.Match(Enumerate((object)windows), hwnd, active,
+            window => (long)((dynamic)window).HWND, MutaboExplorerNative.GetShellBrowserHwnd);
     }
 
     private static object Inspect(int id) {
+        shortcutWindow = 0;
         long hwnd = MutaboExplorerNative.GetForegroundHwnd();
         string windowClass = MutaboExplorerNative.GetWindowClass(hwnd);
         uint pid = MutaboExplorerNative.GetWindowPid(hwnd);
         string program = "";
-        try {
+        if (pid != 0) {
             using (var process = Process.GetProcessById((int)pid)) program = process.ProcessName;
-        } catch { }
+        }
         int[] point = MutaboExplorerNative.GetCursorXY();
         bool desktop = windowClass == "Progman" || windowClass == "WorkerW";
         bool explorer = windowClass == "CabinetWClass" || windowClass == "ExploreWClass";
-        string folderPath = desktop ? Environment.GetFolderPath(Environment.SpecialFolder.Desktop) : "";
-        var files = new List<string>();
-        int totalSelected = 0;
-
-        if (desktop || explorer) {
-            try {
-                dynamic window = FindWindow(hwnd, desktop);
-                if (window != null) {
-                    dynamic document = window.Document;
-                    if (!desktop) {
-                        try { folderPath = document.Folder.Self.Path; } catch { }
-                    }
-                    dynamic selected = document.SelectedItems();
-                    totalSelected = selected.Count;
-                    foreach (dynamic item in selected) {
-                        string file = item.Path;
-                        if (File.Exists(file)) files.Add(file);
-                    }
-                }
-            } catch { shell = null; } // Explorer may be restarting
+        if (!desktop && !explorer) {
+            shortcutWindow = hwnd;
+            shortcutPid = pid;
+            return new {
+                id, ok = true, source = "none", windowClass, program, folderPath = "", files = new string[0],
+                totalSelected = 0, hasFoldersOnly = false, rects = new double[0], cursor = new { x = point[0], y = point[1] }
+            };
         }
-
-        return new {
-            id, ok = true, source = desktop ? "desktop" : explorer ? "explorer" : "none",
-            windowClass, program, folderPath, files, totalSelected, hasFoldersOnly = totalSelected > 0 && files.Count == 0,
-            rects = files.Count > 0 ? MutaboExplorerNative.GetSelectedRects(hwnd, pid) : new double[0],
-            cursor = new { x = point[0], y = point[1] }
-        };
+        long tab = desktop ? 0 : MutaboExplorerNative.GetActiveExplorerTabHwnd(hwnd);
+        return ExplorerSelection.Read<object>(
+            () => hwnd == MutaboExplorerNative.GetForegroundHwnd() && pid == MutaboExplorerNative.GetWindowPid(hwnd) &&
+                  (desktop || tab == MutaboExplorerNative.GetActiveExplorerTabHwnd(hwnd)),
+            () => {
+                dynamic window = FindWindow(hwnd, desktop, tab);
+                if (window == null) throw new InvalidOperationException("Explorer is unavailable");
+                dynamic document = window.Document;
+                string folder = desktop ? Environment.GetFolderPath(Environment.SpecialFolder.Desktop) : (string)document.Folder.Self.Path;
+                dynamic selected = document.SelectedItems();
+                int count = selected.Count;
+                int seen = 0;
+                var files = new List<string>();
+                foreach (dynamic item in selected) {
+                    seen++;
+                    if ((bool)item.IsFolder && !File.Exists((string)item.Path)) continue;
+                    string file = item.Path;
+                    if (!File.Exists(file)) throw new IOException("Selected file is unavailable");
+                    files.Add(file);
+                }
+                if (seen != count || (int)selected.Count != count) throw new InvalidOperationException("Incomplete selection");
+                return new {
+                    id, ok = true, source = desktop ? "desktop" : "explorer", windowClass, program, folderPath = folder,
+                    files, totalSelected = count, hasFoldersOnly = count > 0 && files.Count == 0,
+                    rects = files.Count > 0 ? MutaboExplorerNative.GetSelectedRects(hwnd, pid) : new double[0],
+                    cursor = new { x = point[0], y = point[1] }
+                };
+            }, () => { shell = null; });
     }
 
     private static object Answer(Request request) {
@@ -86,6 +97,11 @@ static class ExplorerRequests {
                 var down = MutaboExplorerNative.GetDownVKeys(keys);
                 return new { id, ok = true, down, anyDown = down.Length > 0, allDown = keys.Length > 0 && down.Length == keys.Length };
             case "type":
+                long expected = shortcutWindow;
+                shortcutWindow = 0;
+                if (expected == 0 || expected != MutaboExplorerNative.GetForegroundHwnd() ||
+                    shortcutPid != MutaboExplorerNative.GetWindowPid(expected))
+                    throw new InvalidOperationException("The foreground application changed");
                 MutaboExplorerNative.TypeKeys(keys);
                 return new { id, ok = true };
             case "ping":

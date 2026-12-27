@@ -247,6 +247,7 @@ export interface EngineCapabilities {
   ocrAvailable?: boolean;
   ocrEngine?: 'windows-ocr' | 'tesseract' | 'none';
   ocrLanguages?: string[];
+  ocrNativeIssue?: string;
   libreOfficeAvailable?: boolean;
   libreOfficeVersion?: string;
   libreOfficePath?: string;

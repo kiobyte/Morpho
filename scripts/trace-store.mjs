@@ -13,6 +13,24 @@ const processImports = new Set([
   'app/mutabo.exe',
   'app/resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/libvips-42.dll',
 ]);
+// Reviewed (file, token) pairs in docs/STORE-CERTIFICATION.md, including findings without an extension.
+// Never grant an exception to another path or to a second occurrence in a report.
+const reviewed = new Map(Object.entries({
+  'chrome_100_percent.pak': ['CSi'],
+  'chrome_200_percent.pak': ['ReG', 'CSi'],
+  'd3dcompiler_47.dll': ['reg', 'cmd'],
+  'dxcompiler.dll': ['BasH', 'Csi', 'reg', 'dnx'],
+  'icudtl.dat': ['Reg'],
+  'mutabo.exe': ['rEG', 'dnX', 'CSI', 'cmD', 'cmd.exe', 'bash', 'CDB'],
+  'resources.pak': ['CDB', 'reG', 'dnX', 'CSi', 'cmd', 'BASh', '\\rEg'],
+  'vk_swiftshader.dll': ['reg'],
+  'zh-cn.pak': ['Cmd'],
+  'app.asar': ['REG', 'cmd.exe', 'cmd', 'PowerShell', 'DnX', 'cSi'],
+  'explorer-helper.exe': ['cmd'],
+  'index.cjs': ['cmd'],
+  'pdfium.wasm': ['Reg', 'CDB'],
+  'libvips-42.dll': ['reg'],
+}));
 const review = new Set();
 
 function examples(data, token) {
@@ -66,7 +84,7 @@ const findings = new Map();
 for (const line of (await fs.readFile(messages, 'utf8')).split(/\r?\n/).filter(Boolean)) {
   const api = /^File (.+?) contains a reference to a "Launch Process" related API (.+)$/i.exec(line);
   if (api) {
-    if (!processImports.has(api[1].replaceAll('\\', '/').toLowerCase()) || !/^kernel32\.dll!CreateProcessW$/i.test(api[2])) review.add(line);
+    if (!processImports.delete(api[1].replaceAll('\\', '/').toLowerCase()) || !/^kernel32\.dll!CreateProcessW$/i.test(api[2])) review.add(line);
     continue;
   }
   const match = /^File (.+?) contains a blocked executable reference to "([^"]+)"/i.exec(line);
@@ -76,17 +94,19 @@ for (const line of (await fs.readFile(messages, 'utf8')).split(/\r?\n/).filter(B
   }
   const [, file, token] = match;
   const key = path.win32.basename(file).toLowerCase();
-  if (/\.exe$/i.test(token) && !(token.toLowerCase() === 'cmd.exe' && ['app.asar', 'mutabo.exe'].includes(key))) review.add(line);
+  if (!reviewed.get(file.toLowerCase())?.includes(token) || findings.get(key)?.has(token)) review.add(line);
   if (!findings.has(key)) findings.set(key, new Set());
   findings.get(key).add(token);
 }
 if (findings.size) {
   const archive = await JSZip.loadAsync(await fs.readFile(appx));
+  const seen = new Set();
   for (const entry of Object.values(archive.files)) {
     const base = path.win32.basename(entry.name).toLowerCase();
     const tokens = findings.get(base);
     if (!tokens || entry.dir) continue;
     const data = await entry.async('nodebuffer');
+    seen.add(base);
     if (base !== 'app.asar') {
       report(entry.name, data, tokens);
       continue;
@@ -100,6 +120,7 @@ if (findings.size) {
       await fs.rm(work, { recursive: true, force: true });
     }
   }
+  for (const name of findings.keys()) if (!seen.has(name)) review.add('Missing file for WACK result: ' + name);
 }
 if (review.size) {
   for (const finding of review) console.error('Review this executable reference:', finding);

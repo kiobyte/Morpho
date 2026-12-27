@@ -199,6 +199,10 @@ const ENGLISH: Record<string, string> = {
 
   // Archives
   '这个压缩包用了少见的压缩方法，解不开': 'This archive uses a rare way of packing that cannot be unpacked here',
+  '压缩包验证超时，文件仍处于锁定状态': 'Archive verification timed out. The file remains locked.',
+  '压缩包内容未通过验证': 'Could not verify the contents of the archive',
+  '密码不正确': 'Incorrect password',
+  '文件未锁定': 'The file is not locked',
   '7-Zip 执行失败 (exit {})': '7-Zip did not finish (exit {})',
   '文件已损坏或不完整，读不出内容。可能是没有下载完': 'The file is damaged or incomplete. Perhaps the download did not finish',
   '这台电脑上的 FFmpeg 做不出这种格式。到“设置”里的“转换用的组件”重新装一次就能用': 'The FFmpeg on this computer cannot make this format. Install it again in Settings under Components',
@@ -397,6 +401,11 @@ const ENGLISH: Record<string, string> = {
   '这些视频的形状不一样，画面按第一个的大小来放，空出的地方是黑边': 'These videos have different shapes. They were fitted into the size of the first, with black bars where nothing is',
 
   // Text recognition
+  'Windows 文字识别超时': 'Windows text recognition timed out',
+  'Windows 文字识别程序异常退出 (exit {})': 'Windows text recognition exited unexpectedly (exit {})',
+  '缺少 Windows 文字识别程序，请修复安装': 'The Windows text recognition helper is missing. Repair the installation.',
+  'Windows 尚未安装文字识别语言包': 'No Windows text recognition languages are installed',
+  '无法启动 Windows 文字识别程序，请检查权限': 'Could not start Windows text recognition. Check permissions.',
   'Windows 原生 OCR 未返回有效结果': 'Windows text recognition gave no answer',
   '当前 Windows 系统未安装离线 OCR 语言包（可在 Windows 设置 → 时间和语言 → 语言和区域 中添加中文/英文语言包），也未检测到 Tesseract':
     'Windows has no language pack for text recognition. Add one in Windows Settings, Time & language, Language & region. Tesseract was not found either',

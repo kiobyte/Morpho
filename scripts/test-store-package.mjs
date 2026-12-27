@@ -5,6 +5,7 @@
  *
  *   node scripts/test-store-package.mjs release/Mutabo-Store-….appx
  */
+import { requireDisposableWindows } from './windows-test-account.mjs';
 import assert from 'node:assert/strict';
 import { extractFile, listPackage } from '@electron/asar';
 import { existsSync } from 'node:fs';
@@ -16,18 +17,45 @@ import { powershell, reach, reachMain, until } from './drive-window.mjs';
 const [appx] = process.argv.slice(2);
 assert.ok(appx && existsSync(appx), 'Usage: node scripts/test-store-package.mjs <package.appx>');
 assert.equal(process.platform, 'win32', 'The package only installs on Windows');
-assert.ok(process.env.CI, 'This would change which certificates your computer trusts');
+requireDisposableWindows();
 
 const { build, version } = JSON.parse(await fs.readFile('package.json', 'utf-8'));
 const { identityName, publisher, applicationId } = build.appx;
 const DEBUG_PORT = 9340;
 
 // A signed copy: the package itself goes to the Store without a signature
+assert.equal(powershell(`Get-AppxPackage -Name '${identityName}' | Select-Object -ExpandProperty PackageFullName`), '', 'Refusing to overwrite an installed package');
 const work = await fs.mkdtemp(path.join(os.tmpdir(), 'store-package-'));
 const signed = path.join(work, 'signed.appx');
 await fs.copyFile(appx, signed);
+try {
+  await exercisePackage();
+} finally {
+  try {
+    powershell(`
+      try {
+        Get-AppxPackage -Name '${identityName}' | Remove-AppxPackage
+      } finally {
+        if (Test-Path '${work}\\thumbprint') {
+          $id = (Get-Content -Raw '${work}\\thumbprint').Trim()
+          if ($id -notmatch '^[0-9A-F]{40}$') { throw 'Unexpected certificate thumbprint' }
+          $trusted = "Cert:\\LocalMachine\\TrustedPeople\\$id"
+          $mine = "Cert:\\CurrentUser\\My\\$id"
+          try { if (Test-Path $trusted) { Remove-Item -LiteralPath $trusted } }
+          finally { if (Test-Path $mine) { Remove-Item -LiteralPath $mine -DeleteKey } }
+          if ((Test-Path $trusted) -or (Test-Path $mine)) { throw 'Certificate cleanup failed' }
+        }
+      }
+    `);
+  } finally {
+    await fs.rm(work, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+async function exercisePackage() {
 powershell(`
   $cert = New-SelfSignedCertificate -Type Custom -Subject '${publisher}' -KeyUsage DigitalSignature -CertStoreLocation Cert:\\CurrentUser\\My -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+  $cert.Thumbprint | Set-Content -Encoding ASCII -Path '${work}\\thumbprint'
   Export-Certificate -Cert $cert -FilePath '${work}\\test.cer' | Out-Null
   Import-Certificate -FilePath '${work}\\test.cer' -CertStoreLocation Cert:\\LocalMachine\\TrustedPeople | Out-Null
   $signtool = Get-ChildItem "\${env:ProgramFiles(x86)}\\Windows Kits\\10\\bin\\*\\x64\\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
@@ -47,7 +75,7 @@ for (const entry of listPackage(asar)) {
   const file = entry.slice(1);
   const name = file.replaceAll('\\', '/');
   if (!/^dist(?:-electron|-server)?\//.test(name)) continue;
-  assert.doesNotMatch(name, /(?:\.ps1|\/installedMenu\.js)$/i, name);
+  assert.doesNotMatch(name, /(?:\.ps1|\/installedMenu\.js|\/installed-menu\.exe)$/i, name);
   if (/\.[cm]?js$/.test(name)) {
     assert.doesNotMatch(extractFile(asar, file).toString(), /\b(?:powershell|pwsh|cmd|reg)\.exe\b/i, name);
   }
@@ -55,6 +83,8 @@ for (const entry of listPackage(asar)) {
 for (const helper of ['dist-electron/startup-task.exe', 'dist-electron/explorer-helper.exe', 'dist-server/server/engines/win-ocr.exe']) {
   assert.ok(existsSync(path.join(unpacked, helper)), helper);
 }
+
+assert.ok(!existsSync(path.join(unpacked, 'dist-electron/installed-menu.exe')));
 
 const pid = Number(
   powershell(`
@@ -85,6 +115,8 @@ const run = await reachMain(DEBUG_PORT);
 const hasExplorerHelper = () => powershell(
   `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid} AND Name='explorer-helper.exe'" | Select-Object -ExpandProperty ProcessId`
 );
+assert.equal((await run('app.getQuickSettings()')).enabled, false, 'The global shortcut needs opt-in');
+assert.ok(!hasExplorerHelper());
 await run('app.updateQuickSettings({ enabled: false })');
 await until('the Explorer helper to stop', () => !hasExplorerHelper(), 15_000);
 await run('app.updateQuickSettings({ enabled: true })');
@@ -159,10 +191,13 @@ assert.equal(entry.title, 'Convert with Mutabo');
 assert.ok(existsSync(entry.icon.replace(/,0$/, '')), 'The entry has no icon');
 assert.ok(entry.shown);
 assert.ok(!menuOf([program]).shown, 'It offers to convert programs');
+const unsupported = Array.from({ length: 51 }, (_, i) => path.join(work, 'unsupported-' + i + '.exe'));
+await Promise.all(unsupported.map(file => fs.writeFile(file, 'test')));
+assert.ok(menuOf([...unsupported, chosen[0]]).shown, 'The first supported file may follow 50 others');
 await run('app.updateBackgroundSettings({ explorerMenu: false })');
 assert.ok(!menuOf(chosen).shown, 'The switch in the settings does not reach the menu');
 await run('app.updateBackgroundSettings({ explorerMenu: true })');
-assert.ok(menuOf(chosen, true).shown);
+assert.ok(menuOf([...chosen, program], true).shown);
 const listed = await until('the files from the menu', async () => {
   const rows = await run(`[...document.querySelectorAll('[data-file]')].map((row) => row.textContent)`);
   return rows.length > 1 && rows;
@@ -232,3 +267,4 @@ await until('the program to close', () => {
 powershell(`Get-AppxPackage -Name '${identityName}' | Remove-AppxPackage`);
 assert.ok(existsSync(result.savedPath), 'Uninstalling took the results along');
 console.log(`Store package ${installed.Version}: PASSED`);
+}

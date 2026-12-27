@@ -149,7 +149,7 @@ function Quick({ quick, onQuick }: SettingsProps) {
       if (isTakenByOthers(shortcut)) return setRefused(shortcut);
       setRecording(false);
       soundEngine.playSnap();
-      void latest.current({ shortcut, enabled: true });
+      void latest.current({ shortcut });
     };
     window.addEventListener('keydown', down, true);
     return () => window.removeEventListener('keydown', down, true);
@@ -190,7 +190,7 @@ function Quick({ quick, onQuick }: SettingsProps) {
                 <Warning size={15} weight="fill" />
                 {tr(`${quick.shortcut} 被别的程序占用了，换一个快捷键`, `Another program uses ${quick.shortcut}. Choose a different one`)}
               </span>
-            ) : undefined
+            ) : tr('开启后会注册全局快捷键。按下时会读取前台程序、所选文件及位置，检查快捷键与 Esc 状态，并将快捷键交还给 Office。', 'Registers a global shortcut. When pressed, it reads the active app, selected files and positions, checks the shortcut and Esc, and passes the shortcut back to Office.')
           }
           disabled={!desktop}
           checked={Boolean(desktop) && quick.enabled}
@@ -208,7 +208,7 @@ function Quick({ quick, onQuick }: SettingsProps) {
             )
           }>
           <div className="flex flex-wrap items-center gap-1.5">
-            <Choice label={tr('快捷键', 'Shortcut')} value={recording ? undefined : quick.shortcut} disabled={!desktop} options={SHORTCUTS.map((value) => ({ value: value as string | undefined, label: value }))} onChange={(shortcut) => void onQuick({ shortcut, enabled: true })} />
+            <Choice label={tr('快捷键', 'Shortcut')} value={recording ? undefined : quick.shortcut} disabled={!desktop} options={SHORTCUTS.map((value) => ({ value: value as string | undefined, label: value }))} onChange={(shortcut) => void onQuick({ shortcut })} />
             <Toggle label={recording ? tr('请按键', 'Press keys') : own ? quick.shortcut : tr('自己定', 'Your own')} on={recording || own} disabled={!desktop} onChange={() => setRecording(!recording)} />
           </div>
         </Setting>
@@ -437,7 +437,7 @@ export function Tools({ conv }: { conv: Pick<Converter, 'capabilities' | 'refres
       ok: Boolean(caps.ocrAvailable),
       looking: looking('ocr'),
       detail: tr(`能认${languages.join('、')}`, `Reads ${languages.join(', ')}`),
-      warn: caps.ocrAvailable && !readsChinese ? tr('没有中文识别包，图里的中文认不出来。在 Windows 设置的“语言”里添加中文就有了。', 'No Chinese recognition. Add Chinese under Language in the Windows settings.') : undefined,
+      warn: caps.ocrNativeIssue ? said(caps.ocrNativeIssue) : caps.ocrAvailable && !readsChinese ? tr('没有中文识别包，图里的中文认不出来。在 Windows 设置的“语言”里添加中文就有了。', 'No Chinese recognition. Add Chinese under Language in the Windows settings.') : undefined,
     },
     {
       name: 'LibreOffice',
@@ -461,7 +461,7 @@ export function Tools({ conv }: { conv: Pick<Converter, 'capabilities' | 'refres
                 {t.ok && t.detail && <p className="copyable text-[13px] text-soft">{t.detail}</p>}
                 {t.warn && <p className="mt-1 text-[13px] text-warn">{t.warn}</p>}
                 {t.looking && <p className="text-[13px] text-soft">{tr('正在看这台电脑上有没有', 'Looking for it on this computer')}</p>}
-                {!t.ok && !t.looking && !t.install && (
+                {!t.ok && !t.looking && !t.install && !t.warn && (
                   <p className="mt-1 text-[13px] text-warn">
                     {t.optional
                       ? tr('没有装。需要这些格式的话，装上 LibreOffice 再打开 Mutabo 就行。', 'Not installed. If you need these formats, install LibreOffice and open Mutabo again.')

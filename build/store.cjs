@@ -2,6 +2,6 @@
 const { build } = require('../package.json');
 module.exports = {
   ...build,
-  files: [...build.files, '!dist-electron/installedMenu.js'],
+  files: [...build.files, '!dist-electron/installedMenu.js', '!dist-electron/installed-menu.exe'],
   toolsets: { ...build.toolsets, winCodeSign: '1.1.0' },
 };

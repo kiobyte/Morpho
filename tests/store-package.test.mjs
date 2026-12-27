@@ -37,6 +37,10 @@ it('distinguishes WACK string matches from new executable names and native launc
   const normal = await check('const cmd = data.cmd; // colours in cmd.exe', reviewed);
   assert.equal(normal.status, 0, normal.stderr);
   assert.match(normal.stdout, /app\.js.+colours in cmd\.exe/);
+  for (const extra of [word('pwsh'), word('PowerShell').replace('app.asar', 'another.dll'), word('cmd').replace('app.asar', 'other/app.asar')]) {
+    const added = await check('const cmd = data.cmd', [...reviewed, extra]);
+    assert.equal(added.status, 1, extra);
+  }
   const changed = await check('spawn("cmd.exe", args)', [...reviewed, api('new.dll'), word('powershell.exe')]);
   assert.equal(changed.status, 1);
   for (const error of ['app.js refers to cmd.exe', 'new.dll', 'powershell.exe']) assert.ok(changed.stderr.includes(error), changed.stderr);
@@ -141,4 +145,26 @@ describe('Microsoft Store package', () => {
       await fs.rm(work, { recursive: true, force: true });
     }
   });
+});
+
+it('uses the same release and CI preflight and rejects missing helpers and old scripts', async t => {
+  const { required, verifyResources } = await import('../scripts/check-windows-package.mjs');
+  const workflow = await fs.readFile('.github/workflows/release-windows.yml', 'utf8');
+  const names = [...workflow.match(/\$requiredUnpacked = @\(([\s\S]+?)\)/)[1].matchAll(/'([^']+)'/g)].map(([, name]) => name);
+  assert.match(workflow, /node scripts\/check-windows-package.mjs @requiredUnpacked/);
+  assert.match(await fs.readFile('.github/workflows/ci-windows.yml', 'utf8'), /node scripts\/check-windows-package.mjs/);
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-release-'));
+  t.after(() => fs.rm(work, { recursive: true, force: true }));
+  for (const file of required) {
+    await fs.mkdir(path.dirname(path.join(work, file)), { recursive: true });
+    await fs.writeFile(path.join(work, file), 'sample');
+  }
+  verifyResources(work, names);
+  for (const file of ['dist-electron/explorer-helper.exe', 'dist-electron/installed-menu.exe', 'dist-server/server/engines/win-ocr.exe']) {
+    await fs.unlink(path.join(work, file));
+    assert.throws(() => verifyResources(work, names), /Missing unpacked resource/);
+    await fs.writeFile(path.join(work, file), 'sample');
+  }
+  await fs.writeFile(path.join(work, 'dist-electron/explorer-helper.ps1'), 'legacy');
+  assert.throws(() => verifyResources(work, names));
 });

@@ -26,12 +26,19 @@ jobs:
     timeout-minutes: 35
     env:
       CI: true
+      REQUIRE_AUDIO_ENCODERS: '1'
       FORCE_COLOR: '1'
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
       npm_config_node_linker: hoisted
 
     steps:
+      - name: Identify the disposable Windows account
+        shell: pwsh
+        run: |
+          if ('${{ runner.environment }}' -ne 'github-hosted') { throw 'A disposable Windows runner is required' }
+          Add-Content -Path $env:GITHUB_ENV -Value 'MUTABO_RUNNER=github-hosted'
+
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -63,57 +70,12 @@ jobs:
           node-version: 22
           cache: 'pnpm'
 
-      - name: Cache Windows FFmpeg binaries (for full test suite)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: C:\mutabo-ci-ffmpeg
-          key: win-ffmpeg-essentials-9.1
-
-      - name: Install FFmpeg (Gyan essentials) if not cached
-        shell: pwsh
-        run: |
-          $binDir = 'C:\mutabo-ci-ffmpeg'
-          $ffmpegExe = Join-Path $binDir 'ffmpeg.exe'
-          $ffprobeExe = Join-Path $binDir 'ffprobe.exe'
-          if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffprobeExe)) {
-            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-            $zipPath = Join-Path $env:RUNNER_TEMP 'ffmpeg-essentials.zip'
-            $urls = @(
-              'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip',
-              'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip'
-            )
-            $downloaded = $false
-            foreach ($url in $urls) {
-              try {
-                Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -MaximumRedirection 10
-                if ((Get-FileHash $zipPath -Algorithm SHA256).Hash -eq 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd') {
-                  $downloaded = $true
-                  break
-                }
-              } catch {
-                Write-Warning "Failed to download from ${url}: $($_.Exception.Message)"
-              }
-            }
-            if (-not $downloaded) { throw 'Unable to download Windows FFmpeg archive' }
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-            try {
-              foreach ($entry in $zip.Entries) {
-                if ($entry.Name -ieq 'ffmpeg.exe' -or $entry.Name -ieq 'ffprobe.exe') {
-                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $binDir $entry.Name), $true)
-                }
-              }
-            } finally {
-              $zip.Dispose()
-              Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
-            }
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value $binDir
-
       - name: Install hoisted dependencies (consistent across test & electron-builder)
         shell: pwsh
         run: |
           pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/windows-tools
 
       - name: Check production dependency advisories before packaging
         run: pnpm audit --prod
@@ -127,28 +89,15 @@ jobs:
       - name: Inspect unpacked file count & verify ASAR + unpacked native assets
         shell: pwsh
         run: |
-          $unpacked = (Resolve-Path 'release\win-unpacked').Path
-          $totalFiles = (Get-ChildItem -Path $unpacked -Recurse -File).Count
-          $asarFile = Join-Path $unpacked 'resources\app.asar'
-          $unpackedDir = Join-Path $unpacked 'resources\app.asar.unpacked'
-          if (-not (Test-Path $asarFile)) { throw "Missing app.asar at $asarFile" }
-          $asarMB = [Math]::Round((Get-Item $asarFile).Length / 1MB, 2)
-          $unpackedFiles = (Get-ChildItem -Path $unpackedDir -Recurse -File).Count
-          Write-Host "win-unpacked total files: $totalFiles (app.asar=$asarMB MB, app.asar.unpacked files=$unpackedFiles)"
-          if ($totalFiles -gt 400) {
-            throw "Too many loose files ($totalFiles) in win-unpacked — portable extraction would be slow!"
-          }
           $requiredUnpacked = @(
             'assets\icon.ico',
-            'dist-electron\explorer-helper.ps1',
-            'dist-server\server\engines\win-ocr.ps1',
+            'dist-electron\explorer-helper.exe',
+            'dist-electron\installed-menu.exe',
+            'dist-server\server\engines\win-ocr.exe',
             'node_modules\sharp\package.json',
             'node_modules\@embedpdf\pdfium\package.json'
           )
-          foreach ($rel in $requiredUnpacked) {
-            $full = Join-Path $unpackedDir $rel
-            if (-not (Test-Path $full)) { throw "Missing unpacked resource: $full" }
-          }
+          node scripts/check-windows-package.mjs @requiredUnpacked
 
       - name: Start the unpacked program and the portable one, and convert with them
         shell: pwsh

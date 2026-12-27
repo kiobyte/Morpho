@@ -303,6 +303,7 @@ export async function startMutaboServer(options: {
       ocrAvailable: ocr?.available ?? false,
       ocrEngine: ocr?.engine,
       ocrLanguages: ocr?.languages,
+      ocrNativeIssue: ocr?.nativeIssue,
       libreOfficeAvailable: lo?.available ?? false,
       libreOfficeVersion: lo?.version,
       libreOfficePath: lo?.command,
@@ -412,22 +413,32 @@ export async function startMutaboServer(options: {
     else res.json(opened);
   });
 
-  // 2a. The password of a file. Those that come together often share one, so it is tried on the `others` as well
+  // Only the additional file IDs explicitly selected by the user may share this password.
   app.post('/api/unlock', async (req, res) => {
     const { uploadId, others = [], password } = (req.body ?? {}) as { uploadId?: unknown; others?: unknown; password?: unknown };
-    if (typeof uploadId !== 'string' || typeof password !== 'string' || !password || /[\0\r\n]/.test(password) || !Array.isArray(others)) {
+    if (typeof uploadId !== 'string' || typeof password !== 'string' || !password || /[\0\r\n]/.test(password) || !Array.isArray(others) || !others.every((id) => typeof id === 'string')) {
       res.status(400).json({ error: '请输入密码' });
       return;
     }
+    const gone = new AbortController();
+    res.once('close', () => gone.abort());
     const opened = (record: StoredUpload) => serializeUpload(record, nativeSourcePaths.get(record.id));
     try {
-      const record = await manager.unlock(uploadId, password);
+      const record = await manager.unlock(uploadId, password, gone.signal);
       if (!record) {
         res.json({ files: [] });
         return;
       }
-      const more = await mapAtOnce(others.map(String), FILES_READ_AT_ONCE, (id) => manager.unlock(id, password).catch(() => null));
-      res.json({ files: [record, ...more].flatMap((r) => (r ? [opened(r)] : [])) });
+      const selected = [...new Set(others)].filter((id) => id !== uploadId);
+      const more = await mapAtOnce(selected, FILES_READ_AT_ONCE, async (id) => {
+        try {
+          const file = await manager.unlock(id, password, gone.signal);
+          return file ? { file: opened(file) } : { id, error: '密码不正确' };
+        } catch (err) {
+          return { id, error: reasonOf(err, '打不开这个文件') };
+        }
+      });
+      res.json({ files: [opened(record), ...more.flatMap((r) => r.file ? [r.file] : [])], failures: more.filter((r) => r.error) });
     } catch (err) {
       handleJobError(res, err, '打不开这个文件');
     }

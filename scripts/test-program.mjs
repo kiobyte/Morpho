@@ -4,6 +4,7 @@
  *
  *   node scripts/test-program.mjs release/win-unpacked/Mutabo.exe
  */
+import { requireDisposableWindows } from './windows-test-account.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -14,7 +15,7 @@ import { powershell, reachMain, sleep, until } from './drive-window.mjs';
 
 const [program] = process.argv.slice(2);
 assert.ok(program && existsSync(program), 'Usage: node scripts/test-program.mjs <Mutabo.exe>');
-assert.ok(process.env.CI, 'This would change your own settings');
+requireDisposableWindows();
 
 const DEBUG_PORT = 9341;
 const work = await fs.mkdtemp(path.join(os.tmpdir(), 'program-'));

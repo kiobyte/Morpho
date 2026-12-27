@@ -22,6 +22,7 @@ export interface OcrCapabilities {
   languages: string[];
   /** The recognizer Windows itself would pick for this user. */
   defaultLanguage?: string;
+  nativeIssue?: string;
   /** Longest side of a picture the engine accepts, in pixels. */
   maxDimension: number;
 }
@@ -136,34 +137,43 @@ interface WinOcrReply {
   lines?: string[];
 }
 
-/** The helper answers with one line of JSON. */
-async function runWinOcr(args: string[], signal?: AbortSignal, timeoutMs?: number): Promise<WinOcrReply> {
-  const res = await runSubprocess(winOcrProgram, args, signal, timeoutMs);
-  const line = res.stdout
-    .trim()
-    .split(/\r?\n/)
-    .reverse()
-    .find((l) => l.trim().startsWith('{'));
-  if (!line) throw new Error(res.stderr.trim() || 'Windows 原生 OCR 未返回有效结果');
-  return JSON.parse(line) as WinOcrReply;
+class NativeOcrError extends Error {}
+
+/** A single UTF-8 JSON reply and a successful process exit are both part of the protocol. */
+export function decodeNativeOcr(code: number | null, stdout: string, probe: boolean): WinOcrReply {
+  if (code === -1) throw new NativeOcrError('Windows 文字识别超时');
+  if (code !== 0) throw new NativeOcrError(`Windows 文字识别程序异常退出 (exit ${code})`);
+  let reply: WinOcrReply;
+  try {
+    reply = JSON.parse(stdout.trim());
+  } catch (error) {
+    throw new NativeOcrError('Windows 原生 OCR 未返回有效结果', { cause: error });
+  }
+  if (reply?.ok !== true || (probe
+    ? !Array.isArray(reply.languages) || !reply.languages.every(l => typeof l === 'string' && l.length > 0)
+    : typeof reply.text !== 'string' && !(Array.isArray(reply.lines) && reply.lines.every(l => typeof l === 'string')))) {
+    throw new NativeOcrError('Windows 原生 OCR 未返回有效结果');
+  }
+  return reply;
 }
 
-async function probeWindowsNativeOcr(): Promise<OcrCapabilities | null> {
-  if (!existsSync(winOcrProgram)) return null;
-  try {
-    const reply = await runWinOcr(['probe'], undefined, 12000);
-    const languages = (reply.languages ?? []).filter((s) => typeof s === 'string');
-    if (languages.length === 0) return null;
-    return {
-      available: true,
-      engine: 'windows-ocr',
-      languages,
-      defaultLanguage: reply.defaultLanguage || undefined,
-      maxDimension: reply.maxDimension || WINDOWS_MIN_MAX_DIMENSION,
-    };
-  } catch {
-    return null;
-  }
+async function runWinOcr(args: string[], signal?: AbortSignal, timeoutMs?: number): Promise<WinOcrReply> {
+  const res = await runSubprocess(winOcrProgram, args, signal, timeoutMs);
+  return decodeNativeOcr(res.code, res.stdout, args[0] === 'probe');
+}
+
+async function probeWindowsNativeOcr(): Promise<OcrCapabilities> {
+  if (!existsSync(winOcrProgram)) throw new NativeOcrError('缺少 Windows 文字识别程序，请修复安装');
+  const reply = await runWinOcr(['probe'], undefined, 12000);
+  const languages = reply.languages!;
+  if (languages.length === 0) throw new NativeOcrError('Windows 尚未安装文字识别语言包');
+  return {
+    available: true,
+    engine: 'windows-ocr',
+    languages,
+    defaultLanguage: reply.defaultLanguage || undefined,
+    maxDimension: reply.maxDimension || WINDOWS_MIN_MAX_DIMENSION,
+  };
 }
 
 async function probeTesseractOcr(): Promise<{ available: boolean; languages: string[] }> {
@@ -185,13 +195,17 @@ async function probeTesseractOcr(): Promise<{ available: boolean; languages: str
 async function findOcr(): Promise<OcrCapabilities> {
   probedAt = Date.now();
 
-  // Prefer zero-footprint native Windows 10/11 WinRT OCR on Windows
-  const win = process.platform === 'win32' ? await probeWindowsNativeOcr() : null;
-  if (win) return win;
-
-  // Fallback to locally installed Tesseract CLI (Linux/macOS/Windows Server)
+  let nativeIssue: string | undefined;
+  if (process.platform === 'win32') {
+    try {
+      return await probeWindowsNativeOcr();
+    } catch (error) {
+      nativeIssue = error instanceof NativeOcrError ? error.message : '无法启动 Windows 文字识别程序，请检查权限';
+    }
+  }
   const tess = await probeTesseractOcr();
   return {
+    nativeIssue,
     available: tess.available,
     engine: tess.available ? 'tesseract' : 'none',
     languages: tess.languages,
@@ -203,6 +217,7 @@ async function findOcr(): Promise<OcrCapabilities> {
 async function resolveRecognizer(language: OcrLanguage) {
   const attempt = (caps: OcrCapabilities) => {
     if (!caps.available) {
+      if (caps.nativeIssue) throw new NativeOcrError(caps.nativeIssue);
       throw new Error(
         process.platform === 'win32'
           ? '当前 Windows 系统未安装离线 OCR 语言包（可在 Windows 设置 → 时间和语言 → 语言和区域 中添加中文/英文语言包），也未检测到 Tesseract'
@@ -230,7 +245,6 @@ async function recognizeTile(
 ): Promise<string> {
   if (engine === 'windows-ocr') {
     const reply = await runWinOcr(['recognize', tilePath, code], signal, 60000);
-    if (!reply.ok) throw new Error(`Windows 原生 OCR 识别失败：${reply.error || '未知错误'}`);
     return reply.text ?? (reply.lines ?? []).join('\n');
   }
   const res = await runSubprocess('tesseract', [tilePath, 'stdout', '-l', code, '--psm', '3'], signal, 60000);
@@ -264,7 +278,7 @@ export async function recognizeImageFile(
         .filter(Boolean),
       engineUsed: caps.engine === 'windows-ocr' ? 'Windows.Media.Ocr (Native Offline)' : `Tesseract OCR (${code})`,
       languageUsed: code,
-      warnings: warning ? [warning] : [],
+      warnings: [caps.nativeIssue, warning].filter((w): w is string => Boolean(w)),
     };
   } finally {
     await Promise.all(tempFiles.map((file) => fs.unlink(file).catch(() => {})));

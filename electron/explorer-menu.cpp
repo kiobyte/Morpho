@@ -26,7 +26,7 @@ static std::wstring programFolder()
 }
 
 /** Ask Windows to activate this package's application with the list, also when the app is already running. */
-static HRESULT activate(const std::wstring &list)
+static HRESULT activate(const std::wstring &token)
 {
     wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
     UINT32 length = ARRAYSIZE(family);
@@ -42,7 +42,7 @@ static HRESULT activate(const std::wstring &list)
     if (status != ERROR_SUCCESS) return HRESULT_FROM_WIN32(status);
 
     const std::wstring id = std::wstring(family) + L"!" APPLICATION_ID;
-    const std::wstring args = L"\"--files=" + list + L"\"";
+    const std::wstring args = L"--selection=" + token;
     IApplicationActivationManager *manager = nullptr;
     HRESULT hr = CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&manager));
     if (FAILED(hr)) return hr;
@@ -54,13 +54,22 @@ static HRESULT activate(const std::wstring &list)
 }
 
 /** The switch in the settings of Mutabo. */
-static bool isTurnedOff()
+static std::wstring profile()
 {
     PWSTR folder = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &folder))) return false;
-    const std::wstring sign = std::wstring(folder) + L"\\Mutabo\\no-explorer-menu";
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr, &folder))) return {};
+    const std::wstring result = std::wstring(folder) + L"\\Mutabo";
     CoTaskMemFree(folder);
-    return GetFileAttributesW(sign.c_str()) != INVALID_FILE_ATTRIBUTES;
+    return result;
+}
+
+static bool isTurnedOff()
+{
+    const std::wstring folder = profile();
+    if (folder.empty()) return true;
+    if (GetFileAttributesW((folder + L"\\no-explorer-menu").c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    const DWORD error = GetLastError();
+    return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
 }
 
 static std::wstring pathAt(IShellItemArray *items, DWORD index)
@@ -83,7 +92,9 @@ static bool isKnown(const std::wstring &path)
     std::wstring ending = PathFindExtensionW(path.c_str());
     if (ending.empty()) return false;
     CharLowerW(&ending[0]);
-    return std::wstring(KNOWN_FILES).find(ending + L".") != std::wstring::npos;
+    if (std::wstring(KNOWN_FILES).find(ending + L".") == std::wstring::npos) return false;
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 /** One path on each line. They may be more than fit on a command line. */
@@ -95,7 +106,10 @@ static bool writeList(const std::wstring &file, const std::wstring &paths)
     DWORD written = 0;
     const BOOL done = WriteFile(handle, paths.data(), bytes, &written, nullptr);
     CloseHandle(handle);
-    return done && written == bytes;
+    if (done && written == bytes) return true;
+    DeleteFileW(file.c_str());
+    SetLastError(ERROR_WRITE_FAULT);
+    return false;
 }
 
 class ConvertCommand final : public IExplorerCommand
@@ -141,8 +155,7 @@ public:
         *state = ECS_HIDDEN;
         DWORD selected = 0;
         if (!items || FAILED(items->GetCount(&selected)) || isTurnedOff()) return S_OK;
-        // The menu waits for this. Whoever selects more than that many has one of them at the start
-        for (DWORD i = 0; i < selected && i < 50; i++)
+        for (DWORD i = 0; i < selected; i++)
         {
             if (!isKnown(pathAt(items, i))) continue;
             *state = ECS_ENABLED;
@@ -154,20 +167,33 @@ public:
     {
         DWORD selected = 0;
         if (!items || FAILED(items->GetCount(&selected))) return E_INVALIDARG;
+        if (isTurnedOff()) return E_ACCESSDENIED;
         std::wstring paths;
         for (DWORD i = 0; i < selected; i++)
         {
             const std::wstring path = pathAt(items, i);
-            if (!path.empty()) paths += path + L"\n";
+            if (!isKnown(path)) continue;
+            paths += path + L"\n";
+            if (paths.size() > 8 * 1024 * 1024 - 64) return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
         }
         if (paths.empty()) return S_OK;
 
-        wchar_t temp[MAX_PATH + 1];
-        if (!GetTempPathW(MAX_PATH + 1, temp)) return HRESULT_FROM_WIN32(GetLastError());
-        const std::wstring list = std::wstring(temp) + L"mutabo-files-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".txt";
-        if (!writeList(list, paths)) return HRESULT_FROM_WIN32(GetLastError());
+        GUID guid;
+        HRESULT hr = CoCreateGuid(&guid);
+        if (FAILED(hr)) return hr;
+        wchar_t text[39];
+        if (!StringFromGUID2(guid, text, 39)) return E_FAIL;
+        const std::wstring token(text + 1, 36);
+        const std::wstring root = profile();
+        if (root.empty()) return E_ACCESSDENIED;
+        const std::wstring folder = root + L"\\ExplorerInbox";
+        const int result = SHCreateDirectoryExW(nullptr, folder.c_str(), nullptr);
+        if (result != ERROR_SUCCESS && result != ERROR_ALREADY_EXISTS) return HRESULT_FROM_WIN32(result);
+        if (GetFileAttributesW(folder.c_str()) & FILE_ATTRIBUTE_REPARSE_POINT) return E_ACCESSDENIED;
+        const std::wstring list = folder + L"\\" + token + L".lst";
+        if (!writeList(list, L"Mutabo/1 " + token + L"\n" + paths)) return HRESULT_FROM_WIN32(GetLastError());
 
-        const HRESULT hr = activate(list);
+        hr = activate(token);
         if (FAILED(hr)) DeleteFileW(list.c_str());
         return hr;
     }

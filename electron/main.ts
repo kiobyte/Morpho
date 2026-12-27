@@ -20,7 +20,8 @@ import {
   acceleratorToVKeys,
   isOfficeProgram,
 } from './explorerBridge';
-import { filesToOpen } from './explorerMenu';
+import { clearExpiredSelections, filesToOpen } from './explorerMenu';
+import { setMenu, storeMenu, type Menu as ExplorerMenu } from './menuSettings';
 import { startupTask } from './startupTask';
 import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
 import { placeWheel, type Box } from './wheelPlacement';
@@ -111,7 +112,7 @@ let baseLoadUrl = '';
 const explorerBridge = new WindowsExplorerBridge();
 
 let quickSettings: QuickConvertSettings = {
-  enabled: true,
+  enabled: false,
   shortcut: 'Alt+Q',
   holdMode: 'smart',
   registered: false,
@@ -163,8 +164,6 @@ let isSessionEnding = false;
 let keepsInBackground = true;
 let explainedBackgroundMode = false;
 let wantsExplorerMenu = true;
-/** The entry as it was last written to the registry. */
-let explorerMenuEntry = '';
 
 function toUnpackedPath(p: string): string {
   return p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
@@ -339,25 +338,14 @@ async function loadQuickSettings(): Promise<void> {
   }
 }
 
-async function saveQuickSettings(): Promise<void> {
+async function writeSettings(file: string, value: object): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
   try {
-    const p = getQuickSettingsPath();
-    await fs.mkdir(path.dirname(p), { recursive: true });
-    await fs.writeFile(
-      p,
-      JSON.stringify(
-        {
-          enabled: quickSettings.enabled,
-          shortcut: quickSettings.shortcut,
-          holdMode: quickSettings.holdMode,
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
-  } catch {
-    // Ignore write failure
+    await fs.writeFile(temporary, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o600 });
+    await fs.rename(temporary, file);
+  } finally {
+    await fs.rm(temporary, { force: true });
   }
 }
 
@@ -371,20 +359,16 @@ async function loadBackgroundSettings(): Promise<void> {
     if (typeof raw.keepWatching === 'boolean') keepsInBackground = raw.keepWatching;
     explainedBackgroundMode = raw.explained === true;
     if (typeof raw.explorerMenu === 'boolean') wantsExplorerMenu = raw.explorerMenu;
-    if (typeof raw.explorerMenuEntry === 'string') explorerMenuEntry = raw.explorerMenuEntry;
-  } catch {
-    // Keep defaults
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      wantsExplorerMenu = false;
+      logStartup(`Cannot read background settings: ${(err as Error).message}`);
+    }
   }
 }
 
-async function saveBackgroundSettings(): Promise<void> {
-  await fs
-    .writeFile(
-      getBackgroundSettingsPath(),
-      JSON.stringify({ keepWatching: keepsInBackground, explained: explainedBackgroundMode, explorerMenu: wantsExplorerMenu, explorerMenuEntry }, null, 2),
-      'utf-8'
-    )
-    .catch(() => {});
+async function saveBackgroundSettings(explorerMenu = wantsExplorerMenu, keepWatching = keepsInBackground): Promise<void> {
+  await writeSettings(getBackgroundSettingsPath(), { keepWatching, explained: explainedBackgroundMode, explorerMenu });
 }
 
 /** The portable build unpacks to a temporary folder, so login has to start the original .exe. */
@@ -404,30 +388,40 @@ const startupTaskProgram = () => path.join(toUnpackedPath(__dirname), 'startup-t
 /** Other copies may be deleted or moved at any time, and would leave an entry behind that does nothing. */
 const wasInstalled = () => app.isPackaged && process.platform === 'win32' && existsSync(path.join(path.dirname(process.execPath), 'Uninstall Mutabo.exe'));
 
-/** Makes the menu of File Explorer what it is set to be. */
-async function applyExplorerMenu(): Promise<void> {
-  if (process.windowsStore) {
-    // explorer-menu.cpp looks for this
-    const sign = path.join(app.getPath('userData'), 'no-explorer-menu');
-    await (wantsExplorerMenu ? fs.rm(sign, { force: true }) : fs.writeFile(sign, '')).catch(() => {});
-    return;
-  }
-  if (!wasInstalled()) return;
+async function explorerMenuControl(): Promise<ExplorerMenu | undefined> {
+  if (process.windowsStore) return storeMenu(path.join(app.getPath('userData'), 'no-explorer-menu'));
+  if (!wasInstalled()) return undefined;
   const { addToMenu, isInMenu, removeFromMenu } = await import('./installedMenu');
-  const title = say('用 Mutabo 转换', 'Convert with Mutabo');
-  const entry = wantsExplorerMenu ? `${title} ${process.execPath}` : '';
-  if (entry === explorerMenuEntry && (!entry || (await isInMenu()))) return;
-  if (await (entry ? addToMenu(process.execPath, title) : removeFromMenu())) logStartup(entry ? 'menu of files: entry written' : 'menu of files: entry removed');
-  explorerMenuEntry = entry;
-  await saveBackgroundSettings();
+  return {
+    read: isInMenu,
+    write: (enabled) => enabled ? addToMenu(process.execPath, say('用 Mutabo 转换', 'Convert with Mutabo')) : removeFromMenu(),
+  };
 }
 
 let explorerMenuChange: Promise<void> = Promise.resolve();
-/** One after another, each with what is set by then. */
-const changeExplorerMenu = () => (explorerMenuChange = explorerMenuChange.then(applyExplorerMenu));
+function changeExplorerMenu(desired?: boolean): Promise<void> {
+  const apply = async () => {
+    const menu = await explorerMenuControl();
+    if (!menu) return;
+    const enabled = desired ?? wantsExplorerMenu;
+    const before = await menu.read();
+    if (enabled || before !== enabled) await setMenu(menu, enabled);
+    if (desired !== undefined) {
+      try {
+        await saveBackgroundSettings(enabled);
+        wantsExplorerMenu = enabled;
+      } catch (error) {
+        if (before !== enabled) await setMenu(menu, before);
+        throw error;
+      }
+    }
+  };
+  explorerMenuChange = explorerMenuChange.then(apply, apply);
+  return explorerMenuChange;
+}
 
 async function readBackgroundSettings(change?: 'on' | 'off'): Promise<BackgroundSettings> {
-  const explorerMenu = process.windowsStore || wasInstalled() ? wantsExplorerMenu : undefined;
+  const explorerMenu = await (await explorerMenuControl())?.read();
   if (process.windowsStore) {
     const task = await startupTask(startupTaskProgram(), change ?? 'read');
     return { explorerMenu, keepWatching: keepsInBackground, canOpenAtLogin: task !== null, openAtLogin: task?.on ?? false, loginLocked: task?.locked ?? false };
@@ -455,7 +449,7 @@ function hideToTray(): void {
   logStartup('main window hidden to tray');
   if (explainedBackgroundMode || !Notification.isSupported()) return;
   explainedBackgroundMode = true;
-  void saveBackgroundSettings();
+  void saveBackgroundSettings().catch((error) => logStartup(`Background settings: ${error.message}`));
   const { enabled, registered, shortcut } = quickSettings;
   new Notification({
     title: watchManager?.hasEnabledRules()
@@ -673,6 +667,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
     }
 
     const inspected = await explorerBridge.inspectSelection();
+    if (!quickSettings.enabled) return;
     const placement = placeOverlay(inspected.rects);
     const sessionId = ++overlaySessionId;
 
@@ -762,7 +757,12 @@ async function handleQuickShortcutTriggered(): Promise<void> {
 /** There are no files to select in Word, so there the shortcut does what it does without Mutabo. */
 async function passShortcutOn(): Promise<void> {
   globalShortcut.unregister(quickSettings.shortcut);
-  await explorerBridge.typeKeys(acceleratorToVKeys(quickSettings.shortcut)).catch(() => {});
+  try {
+    await explorerBridge.typeKeys(acceleratorToVKeys(quickSettings.shortcut));
+  } catch (error) {
+    logStartup(`Could not hand the shortcut back: ${(error as Error).message}`);
+  }
+  if (!quickSettings.enabled) return;
   // Held keys repeat, and would come back here
   onShortcutReleased(() => void registerQuickShortcut());
 }
@@ -1271,20 +1271,18 @@ listenToApp('mutabo:set-language', (_ev, next: unknown) => {
     language = next;
     refreshTrayMenu();
   }
-  changeExplorerMenu();
+  void changeExplorerMenu().catch((error) => logStartup(`Explorer menu: ${error.message}`));
 });
 
 handleFromApp('mutabo:background-get-settings', () => readBackgroundSettings());
 
 handleFromApp('mutabo:background-update-settings', async (_ev, patch: Partial<BackgroundSettings>) => {
   if (typeof patch?.keepWatching === 'boolean') {
+    await saveBackgroundSettings(wantsExplorerMenu, patch.keepWatching);
     keepsInBackground = patch.keepWatching;
-    await saveBackgroundSettings();
   }
   if (typeof patch?.explorerMenu === 'boolean') {
-    wantsExplorerMenu = patch.explorerMenu;
-    await saveBackgroundSettings();
-    await changeExplorerMenu();
+    await changeExplorerMenu(patch.explorerMenu);
   }
   return readBackgroundSettings(typeof patch?.openAtLogin === 'boolean' ? (patch.openAtLogin ? 'on' : 'off') : undefined);
 });
@@ -1294,17 +1292,20 @@ handleFromApp('mutabo:background-update-settings', async (_ev, patch: Partial<Ba
 handleFromApp('mutabo:quick-get-settings', () => ({ ...quickSettings }));
 
 handleFromApp('mutabo:quick-update-settings', async (_ev, patch: Partial<QuickConvertSettings>) => {
-  if (typeof patch.enabled === 'boolean') quickSettings.enabled = patch.enabled;
+  const next = { ...quickSettings };
+  if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
   if (typeof patch.shortcut === 'string' && patch.shortcut.trim()) {
-    quickSettings.shortcut = patch.shortcut.trim();
+    next.shortcut = patch.shortcut.trim();
   }
   if (patch.holdMode === 'smart' || patch.holdMode === 'hold' || patch.holdMode === 'toggle') {
-    quickSettings.holdMode = patch.holdMode;
+    next.holdMode = patch.holdMode;
   }
+  await writeSettings(getQuickSettingsPath(), { enabled: next.enabled, shortcut: next.shortcut, holdMode: next.holdMode });
+  quickSettings = next;
+  if (!next.enabled) stopKeyHoldWatcher();
   registerQuickShortcut();
   readyWheel();
   refreshTrayMenu();
-  await saveQuickSettings();
   return { ...quickSettings };
 });
 
@@ -1440,7 +1441,16 @@ function zoomTo(level: number): void {
   mainWindow.webContents.setZoomLevel(Math.max(-3, Math.min(level, largest)));
 }
 
-const startedWith = filesToOpen(process.argv.slice(app.isPackaged ? 1 : 2));
+function startupFiles(): string[] {
+  try {
+    return filesToOpen(process.argv.slice(app.isPackaged ? 1 : 2), process.windowsStore ? app.getPath('userData') : undefined);
+  } catch (error) {
+    logStartup(`Explorer handoff: ${(error as Error).message}`);
+    dialog.showErrorBox('Mutabo', app.getLocale().startsWith('zh') ? '未能读取右键菜单中的文件，请重新选择。' : 'Could not read the selection. Select the files again.');
+    return [];
+  }
+}
+const startedWith = startupFiles();
 const gotSingleInstanceLock = app.requestSingleInstanceLock({ files: startedWith });
 if (!gotSingleInstanceLock) {
   // Mutabo is running already and comes to the front. Or its folder cannot be written to, which would go unnoticed
@@ -1470,6 +1480,10 @@ if (!gotSingleInstanceLock) {
       language = app.getPreferredSystemLanguages()[0]?.toLowerCase().startsWith('zh') ? 'zh' : 'en';
       logStartup(`app ready (v${app.getVersion()}, exec=${process.execPath}, root=${resolveProjectRoot()})`);
       await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
+      if (process.windowsStore) {
+        try { clearExpiredSelections(app.getPath('userData')); }
+        catch (error) { logStartup(`Explorer inbox cleanup: ${(error as Error).message}`); }
+      }
       await loadQuickSettings();
       await loadBackgroundSettings();
       await loadWindowState();

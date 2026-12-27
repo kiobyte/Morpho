@@ -144,42 +144,27 @@ function runSevenZip(
     const proc = spawn(cmd, args, { cwd, windowsHide: true });
     let stdout = '';
     let stderr = '';
-    let settled = false;
-
-    const cleanup = () => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-    };
+    let force: NodeJS.Timeout | undefined;
     const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try {
-        proc.kill('SIGTERM');
-      } catch {}
-      setTimeout(() => {
-        try {
-          proc.kill('SIGKILL');
-        } catch {}
-      }, 250);
-      reject(new ConversionCancelledError());
+      // Wait for close before removing the job's directory. The process may still have files open.
+      if (proc.kill('SIGTERM')) force = setTimeout(() => proc.kill('SIGKILL'), 250);
     };
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-
-    proc.stdin.on('error', () => {}); // it did not ask
-    proc.stdin.end(password ? `${password}\n` : '');
-    proc.stdout.on('data', (d) => (stdout += d.toString('utf-8')));
-    proc.stderr.on('data', (d) => (stderr += d.toString('utf-8')));
-    proc.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    let failure: Error | undefined;
+    proc.stdin.on('error', (error: NodeJS.ErrnoException) => {
+      // A listing with unencrypted headers closes stdin without asking for a password.
+      if (error.code !== 'EPIPE') failure = error;
     });
-    proc.on('close', (code) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      if (code === 0) resolve({ stdout, stderr });
+    proc.stdin.end(password ? `${password}\n` : '');
+    proc.stdout.setEncoding('utf8').on('data', (d) => (stdout += d));
+    proc.stderr.setEncoding('utf8').on('data', (d) => (stderr += d));
+    proc.on('error', (error) => { failure = error; });
+    proc.once('close', (code) => {
+      clearTimeout(force);
+      signal?.removeEventListener('abort', onAbort);
+      if (signal?.aborted) reject(new ConversionCancelledError());
+      else if (failure) reject(failure);
+      else if (code === 0) resolve({ stdout, stderr });
       else reject(sevenZipFailure(code, stderr, stdout));
     });
   });
@@ -285,21 +270,41 @@ async function unpackOneFile(inputPath: string, format: string, destination: str
     return;
   }
   const args = ['x', '-y', '-bd', '-so', format === 'xz' ? '-txz' : '-tbzip2', '--', inputPath];
-  const proc = spawn(await resolveSevenZipCommand(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (signal?.aborted) throw new ConversionCancelledError();
+  const command = await resolveSevenZipCommand();
+  if (signal?.aborted) throw new ConversionCancelledError();
+  const proc = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let said = '';
-  proc.stderr.on('data', (chunk: Buffer) => (said += chunk.toString('utf-8')));
-  const ended = new Promise<number | null>((resolve, reject) => {
-    proc.on('error', reject);
-    proc.on('close', resolve);
+  proc.stderr.setEncoding('utf8').on('data', (chunk) => (said += chunk));
+  let failure: Error | undefined;
+  const ended = new Promise<number | null>((resolve) => {
+    proc.on('error', (err) => { failure = err; });
+    proc.once('close', resolve);
   });
-  ended.catch(() => {}); // the stream fails first
+  // Also cover the interval between stdout closing and process exit.
+  let force: NodeJS.Timeout | undefined;
+  const stop = () => {
+    if (!force && proc.exitCode == null && proc.signalCode == null && proc.kill('SIGTERM')) {
+      force = setTimeout(() => proc.kill('SIGKILL'), 250);
+    }
+  };
+  signal?.addEventListener('abort', stop, { once: true });
+  let code: number | null;
   try {
-    await pipeline(proc.stdout, budget.meter(), createWriteStream(destination), { signal });
-  } catch (err) {
-    proc.kill();
-    throw signal?.aborted ? new ConversionCancelledError() : err;
+    try {
+      await pipeline(proc.stdout, budget.meter(), createWriteStream(destination), { signal });
+    } catch (err) {
+      stop();
+      await ended;
+      throw signal?.aborted ? new ConversionCancelledError() : failure ?? err;
+    }
+    code = await ended;
+  } finally {
+    clearTimeout(force);
+    signal?.removeEventListener('abort', stop);
   }
-  const code = await ended;
+  if (signal?.aborted) throw new ConversionCancelledError();
+  if (failure) throw failure;
   if (code !== 0) throw sevenZipFailure(code, said);
 }
 
@@ -375,30 +380,28 @@ export async function inspectArchive(archivePath: string, format: string, passwo
   }
 }
 
-/** A wrong password is noticed sooner. What takes longer is a large archive that opens. */
 const LONGEST_TRY_MS = 20_000;
 
-/** Tries a password on the smallest entry that needs one. */
-export async function archiveOpensWith(archivePath: string, format: string, password: string, tempDir: string): Promise<boolean> {
-  const list = path.join(tempDir, `try-${nanoid(8)}.txt`);
+/** Listing and validation share a deadline. A listing alone cannot confirm access to the contents. */
+export async function verifyArchivePassword(
+  archivePath: string, format: string, password: string, cancel?: AbortSignal
+): Promise<{ entries: number } | null> {
+  const timeout = AbortSignal.timeout(LONGEST_TRY_MS);
+  const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
   try {
     const codePage = codePageArgs(format === 'zip' ? await readZipDirectory(archivePath) : []);
-    const { locked } = await listWithSevenZip(archivePath, password, codePage); // fails when the names are locked too
-    if (locked.length === 0) return true;
-    const smallest = locked.reduce((a, b) => (b.size > 0 && (b.size < a.size || a.size === 0) ? b : a));
-    await fs.writeFile(list, smallest.path, 'utf-8');
+    const { entries } = await listWithSevenZip(archivePath, password, codePage, signal);
     const cmd = await resolveSevenZipCommand();
-    const signal = AbortSignal.timeout(LONGEST_TRY_MS);
-    const test = (...only: string[]) => runSevenZip(cmd, ['t', '-y', '-bd', ...passwordArgs(password), ...codePage, ...only, '--', archivePath], undefined, signal, password);
-    const { stdout } = await test('-spd', '-scsUTF-8', `-i@${list}`);
-    if (/No files to process/.test(stdout)) await test(); // a name that cannot be written down
-    return true;
+    // Test every member, including archives containing files protected by different passwords.
+    const { stdout } = await runSevenZip(cmd, ['t', '-y', '-bd', ...passwordArgs(password), ...codePage, '--', archivePath], undefined, signal, password);
+    if (signal.aborted) throw new ConversionCancelledError();
+    if (/No files to process/.test(stdout) && entries.some((entry) => !entry.isDir)) throw new Error('压缩包内容未通过验证');
+    return { entries: entries.length };
   } catch (err) {
-    if (err instanceof LockedFileError) return false;
-    if (err instanceof ConversionCancelledError) return true;
+    if (cancel?.aborted) throw new ConversionCancelledError();
+    if (timeout.aborted) throw new Error('压缩包验证超时，文件仍处于锁定状态', { cause: err });
+    if (err instanceof LockedFileError) return null;
     throw err;
-  } finally {
-    await fs.rm(list, { force: true });
   }
 }
 
@@ -410,9 +413,10 @@ interface SevenZipListing {
   locked: Array<{ path: string; size: number }>;
 }
 
-export async function listWithSevenZip(archivePath: string, password?: string, codePage: string[] = []): Promise<SevenZipListing> {
+export async function listWithSevenZip(archivePath: string, password?: string, codePage: string[] = [], signal?: AbortSignal): Promise<SevenZipListing> {
+  if (signal?.aborted) throw new ConversionCancelledError();
   const cmd = await resolveSevenZipCommand();
-  const { stdout } = await runSevenZip(cmd, ['l', '-slt', ...passwordArgs(password), ...codePage, '--', archivePath], undefined, undefined, password);
+  const { stdout } = await runSevenZip(cmd, ['l', '-slt', ...passwordArgs(password), ...codePage, '--', archivePath], undefined, signal, password);
   const entries: ArchiveEntryInfo[] = [];
   const links: string[] = [];
   const locked: SevenZipListing['locked'] = [];
@@ -578,6 +582,7 @@ export async function convertArchive(
   originalName = '',
   password?: string
 ): Promise<ArchiveConvertResult> {
+  if (signal?.aborted) throw new ConversionCancelledError();
   const level = Math.min(9, Math.max(1, options.compressionLevel ?? 6));
   const modes: EntryModes = new Map();
   const extractDir = path.join(tempDir, `extract-${Date.now()}-${nanoid(6)}`);
@@ -590,6 +595,7 @@ export async function convertArchive(
   const bySevenZip = usesSevenZip(sourceFormat) || directory.some((entry) => entry.locked);
 
   try {
+    if (signal?.aborted) throw new ConversionCancelledError();
     onProgress?.(20, '正在解压');
 
     if (sourceFormat === 'zip' && !bySevenZip) {
@@ -635,7 +641,7 @@ export async function convertArchive(
       if (sourceFormat === 'zip' && !password) throw new LockedFileError();
       const cmd = await resolveSevenZipCommand();
       const codePage = codePageArgs(directory);
-      const { entries: listed, links } = await listWithSevenZip(inputPath, password, codePage);
+      const { entries: listed, links } = await listWithSevenZip(inputPath, password, codePage, signal);
       for (const entry of listed) budget.add(entry.size, 1);
       // 7-Zip gives up on links that lead outside, and on every link when Windows does not allow the user to create them
       const linkList = `${extractDir}.links.txt`;

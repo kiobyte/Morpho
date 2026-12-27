@@ -37,6 +37,7 @@
       "assets/**/*",
       "dist-electron/icon.*",
       "dist-electron/explorer-helper.exe",
+      "dist-electron/installed-menu.exe",
       "dist-electron/startup-task.exe",
       "dist-electron/explorer-menu.dll",
       "dist-server/server/engines/win-ocr.exe",

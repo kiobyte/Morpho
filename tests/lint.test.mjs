@@ -9,11 +9,15 @@ it('rejects shell launches but lets a direct program receive a command as data',
     run + 'run("PowerShell.EXE", ["-File", path])',
     run + 'run("cmd", ["/c", text])',
     run + 'run(program, args, { shell: true })',
+    run + 'const opts = {shell: true}; run(program, args, opts)',
+    run + 'const opts = {shell: true}; run(program, args, {...opts})',
+    run + 'const cmd = "PowerShell"; run(cmd, [])',
     'import * as cp from "child_process"; cp.execFileSync("C:\\\\Windows\\\\reg.exe", args)',
     'import cp from "node:child_process"; cp.exec(text)',
   ]) assert.equal(check(code).length, 1, code);
   assert.deepEqual(check(run + 'run("helper.exe", ["cmd", "PowerShell"], { shell: false })'), []);
-  assert.deepEqual(check(run + 'run("reg.exe", args)', 'electron/installedMenu.ts'), []);
+  assert.equal(check(run + 'run("reg.exe", args)', 'electron/installedMenu.ts').length, 1);
+  assert.deepEqual(check(run + 'const opts = {shell: false}; run(program, args, opts)'), []);
   assert.deepEqual(check('const cmd = /PowerShell/.exec(text)'), []);
 });
 

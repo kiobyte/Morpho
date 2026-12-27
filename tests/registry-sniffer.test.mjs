@@ -21,6 +21,7 @@ import {
   findFormatByFilename,
   detectFormatFromTextContent,
   getDefaultTargetForSource,
+  validatePreferredTargets,
   getCommonTargetsForSources,
 } from '../dist-server/server/registry/formats.js';
 import { sniffFileFormat } from '../dist-server/server/registry/fileSniffer.js';
@@ -70,6 +71,11 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
     for (const s of SAMPLE_PRESETS) {
       assert.ok(CONVERSION_MAP[s.format]?.includes(s.suggestedTarget), `Invalid sample preset ${s.id}`);
     }
+  });
+
+  it('rejects an unsupported preference before it can silently fall back', () => {
+    assert.throws(() => validatePreferredTargets({ png: 'mp3' }), /png -> mp3/);
+    validatePreferredTargets({ png: 'webp' });
   });
 
   it('getCommonTargetsForSources computes strict intersection', () => {

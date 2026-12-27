@@ -26,7 +26,7 @@ import { runDataJob } from './dataJob.js';
 import { convertDocument } from './docEngine.js';
 import { plainFailure } from './plainFailure.js';
 import {
-  archiveOpensWith,
+  verifyArchivePassword,
   convertArchive,
   inspectArchive,
   packSingleFileToArchive,
@@ -144,7 +144,7 @@ export class ConversionManager {
     }
   }
 
-  async probeFile(filePath: string, formatId: string, password?: string): Promise<Pick<StoredUpload, 'metadata' | 'textSnippet' | 'locked'>> {
+  async probeFile(filePath: string, formatId: string): Promise<Pick<StoredUpload, 'metadata' | 'textSnippet' | 'locked'>> {
     const cat = getCategoryForFormat(formatId);
     if (cat === 'image') {
       const metadata = await probeImageMetadata(filePath, formatId);
@@ -168,8 +168,8 @@ export class ConversionManager {
       }
     }
     if (['zip', '7z', 'rar', 'iso', 'cab'].includes(formatId)) {
-      const { entries, locked } = await inspectArchive(filePath, formatId, password);
-      return { metadata: { entries, format: formatId.toUpperCase() }, locked: password ? false : locked };
+      const { entries, locked } = await inspectArchive(filePath, formatId);
+      return { metadata: { entries, format: formatId.toUpperCase() }, locked };
     }
     if (['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'ndjson', 'ini', 'env', 'md', 'html', 'txt', 'srt', 'vtt', 'ass', 'css', 'base64', 'hex'].includes(formatId)) {
       try {
@@ -217,10 +217,12 @@ export class ConversionManager {
    * Tries a password on a file, and says whether it was the right one. From then on the file is like any other: an archive
    * is opened with the password each time, and of a PDF there is a temporary copy that has none.
    */
-  async unlock(uploadId: string, password: string): Promise<StoredUpload | null> {
+  async unlock(uploadId: string, password: string, signal?: AbortSignal): Promise<StoredUpload | null> {
     const upload = this.uploads.get(uploadId);
     if (!upload) throw new ConversionValidationError('源文件已失效，请重新添加', 404);
+    if (signal?.aborted) throw new ConversionCancelledError();
     if (upload.locked === false) return upload;
+    if (!upload.locked) throw new ConversionValidationError('文件未锁定', 400);
     if (upload.sourceFormat === 'pdf') {
       try {
         const open = await withPdfDocument(await fs.readFile(upload.filePath), (doc) => doc.saveDecrypted(), password);
@@ -232,12 +234,13 @@ export class ConversionManager {
         if (err instanceof LockedFileError) return null;
         throw err;
       }
-    } else if (await archiveOpensWith(upload.filePath, upload.sourceFormat, password, this.tempRoot)) {
-      upload.password = password;
+      Object.assign(upload, await this.probeFile(upload.filePath, upload.sourceFormat), { locked: false });
     } else {
-      return null;
+      const verified = await verifyArchivePassword(upload.filePath, upload.sourceFormat, password, signal);
+      if (!verified) return null;
+      if (signal?.aborted) throw new ConversionCancelledError();
+      Object.assign(upload, { password, locked: false, metadata: { ...upload.metadata, entries: verified.entries } });
     }
-    Object.assign(upload, await this.probeFile(upload.filePath, upload.sourceFormat, password), { locked: false });
     return upload;
   }
 

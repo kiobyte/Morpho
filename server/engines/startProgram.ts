@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 /** Like `spawn`, but every failure to start arrives as an "error" event. Windows calls a damaged program unknown, and `spawn` throws that. */
 export function startProgram(command: string, args: string[], options: SpawnOptionsWithoutStdio = {}): ChildProcessWithoutNullStreams {
   try {
-    return spawn(command, args, { windowsHide: true, ...options });
+    return spawn(command, args, { windowsHide: true, ...options, shell: false });
   } catch (err) {
     const proc = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => false });
     process.nextTick(() => proc.emit('error', err));

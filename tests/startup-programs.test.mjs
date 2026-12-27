@@ -233,3 +233,16 @@ describe('Looking for a program', () => {
     assert.equal(looks.length, 2);
   });
 });
+
+it('rejects failed, truncated and malformed Windows OCR replies even when they resemble success', async () => {
+  const { decodeNativeOcr } = await import('../dist-server/server/engines/ocrEngine.js');
+  const good = '{"ok":true,"languages":["zh-CN"]}';
+  assert.deepEqual(decodeNativeOcr(0, good, true).languages, ['zh-CN']);
+  assert.throws(() => decodeNativeOcr(1, good, true), /exit 1/);
+  assert.throws(() => decodeNativeOcr(-1, good, true), /超时/);
+  for (const malformed of ['{', '{"ok":false}', '{"ok":true}', '{"ok":true,"languages":[1]}', good + '\n' + good]) {
+    assert.throws(() => decodeNativeOcr(0, malformed, true), /未返回有效结果/);
+  }
+  assert.throws(() => decodeNativeOcr(0, good, false), /未返回有效结果/);
+  assert.equal(decodeNativeOcr(0, '{"ok":true,"text":"文字"}', false).text, '文字');
+});
