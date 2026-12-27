@@ -188,9 +188,11 @@ async function checkWheel(web, until) {
   await until('the next menu', menuVisible);
   await run(`{
     const menu = document.querySelector('[role=menu]');
-    window.movePointer = (offset) => {
+    // Exercise a partially opened wheel even when the runner finishes the animation before this test starts.
+    menu.style.transform = 'scale(0.65)';
+    window.movePointer = (radius) => {
       const { x, y, width, height } = menu.getBoundingClientRect();
-      menu.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x + width/2 + offset, clientY: y + height/2 }));
+      menu.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x + width/2, clientY: y + height/2 * (1 - radius) }));
     };
     void 0;
   }`);
@@ -199,7 +201,8 @@ async function checkWheel(web, until) {
   const label = () => run('document.querySelector("[role=menu]").textContent');
   await run('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))');
   assert.match(await label(), /2.*JPG/);
-  await run('window.movePointer(120)');
+  await run('window.movePointer(0.7)');
+  await until('pointing at PNG', async () => /JPG.*PNG/.test(await label()));
   await run('window.movePointer(0)');
   await until('returning to the centre', async () => /Close|关闭/.test(await label()));
 
