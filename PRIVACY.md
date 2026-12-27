@@ -12,12 +12,12 @@ Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电�
 
 - 你的文件只在你的电脑上处理，不会上传给我。
 - 不需要注册账号，没有广告，也没有统计或跟踪。
-- 只有你点击安装 FFmpeg 或 7-Zip 时，Mutabo 才会从互联网下载内容。
+- 只有你点击安装或更新 FFmpeg、7-Zip 时，Mutabo 才会从互联网下载内容。
 
 ## Mutabo 会读取什么
 
 - **你选择的文件：** 你添加、拖入或粘贴的内容，以及你设定监控的文件夹里的文件。读取它们是为了识别格式、显示预览和完成转换。
-- **资源管理器里选中的文件：** 你按下快转盘的快捷键时，Mutabo 会读取当前选中的文件和它们在屏幕上的位置。快转盘打开时，还会检查快捷键和 Esc 键是否按着。它不会记录你输入的内容。
+- **资源管理器里选中的文件：** 你按下快转盘的快捷键时，Mutabo 会读取当前选中的文件和它们在屏幕上的位置，以及最前面的窗口属于哪个程序。如果那是 Word 这样的 Office 程序，快捷键会交还给它。从按下到松开快捷键，以及快转盘打开的时候，Mutabo 还会检查快捷键和 Esc 键是否按着。它不会记录你输入的内容。
 - **电脑上的相关程序：** Mutabo 会检查有没有 FFmpeg、7-Zip、LibreOffice 和文字识别功能，用来判断哪些转换可用。
 
 文字识别由电脑上的 Windows 自带功能或已安装的识别程序在本机完成。
@@ -37,10 +37,10 @@ Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电�
 
 ## 什么时候会联网
 
-- **安装 FFmpeg：** 你点击安装后，从 gyan.dev 或 github.com 下载；用来解压它的 7-Zip 小工具从 github.com、sourceforge.net 或 7-zip.org 下载。
-- **安装 7-Zip：** 你点击安装后，从 github.com、sourceforge.net 或 7-zip.org 下载。
+- **安装或更新 FFmpeg：** 你点击以后，从 gyan.dev 或 github.com 下载；用来解压它的 7-Zip 小工具从 github.com 或 sourceforge.net 下载。
+- **安装或更新 7-Zip：** 你点击以后，从 github.com、sourceforge.net 或 7-zip.org 下载。
 
-下载时，这些网站会像你平常访问网页一样看到你的 IP 地址等连接信息，并按各自的隐私政策处理。Mutabo 不会把你的文件、文件名或转换记录发给它们。不想联网下载，不点安装就可以，不依赖它们的功能照常使用。
+下载时，这些网站会像你平常访问网页一样看到你的 IP 地址等连接信息，并按各自的隐私政策处理。Mutabo 不会把你的文件、文件名或转换记录发给它们。Mutabo 不保存这些网站的 Cookie。不想联网下载，不点安装和更新就可以，不依赖它们的功能照常使用。
 
 Mutabo 的窗口和转换功能之间通过电脑内部的地址（127.0.0.1）通信，这些数据不会离开你的电脑。
 
@@ -85,12 +85,12 @@ Mutabo is made by kiobyte, an individual developer, and converts files on your o
 
 - Your files are processed on your computer and are never uploaded to me.
 - There is no account, no advertising, and no analytics or tracking.
-- Mutabo downloads something from the internet only when you choose to install FFmpeg or 7-Zip.
+- Mutabo downloads something from the internet only when you choose to install or update FFmpeg or 7-Zip.
 
 ## What Mutabo reads
 
 - **Files you choose:** anything you add, drop or paste, and the files in folders you ask it to watch. It reads them to recognise their format, show previews and convert them.
-- **Files selected in File Explorer:** when you press the quick wheel shortcut, Mutabo reads which files are selected and where they are on the screen. While the wheel is open, it also checks whether the shortcut keys and Esc are held down. It does not record what you type.
+- **Files selected in File Explorer:** when you press the quick wheel shortcut, Mutabo reads which files are selected, where they are on the screen, and which program the window in front belongs to. If that is an Office program such as Word, the shortcut is handed back to it. From the moment you press the shortcut until you let go, and while the wheel is open, Mutabo also checks whether the shortcut keys and Esc are held down. It does not record what you type.
 - **Related programs on your computer:** Mutabo checks for FFmpeg, 7-Zip, LibreOffice and text recognition to find out which conversions are available.
 
 Text recognition runs on your computer, using the feature built into Windows or a recognition program you have installed.
@@ -110,10 +110,10 @@ This information is not separately encrypted. It is protected by the permissions
 
 ## When Mutabo goes online
 
-- **Installing FFmpeg:** after you choose to install it, it is downloaded from gyan.dev or github.com. The small 7-Zip tool that unpacks it is downloaded from github.com, sourceforge.net or 7-zip.org.
-- **Installing 7-Zip:** after you choose to install it, it is downloaded from github.com, sourceforge.net or 7-zip.org.
+- **Installing or updating FFmpeg:** after you choose to do so, it is downloaded from gyan.dev or github.com. The small 7-Zip tool that unpacks it is downloaded from github.com or sourceforge.net.
+- **Installing or updating 7-Zip:** after you choose to do so, it is downloaded from github.com, sourceforge.net or 7-zip.org.
 
-As with any website you visit, these sites can see connection details such as your IP address, and handle them under their own privacy policies. Mutabo does not send them your files, file names or conversion history. If you do not want these downloads, do not choose to install them. Features that do not depend on them keep working.
+As with any website you visit, these sites can see connection details such as your IP address, and handle them under their own privacy policies. Mutabo does not send them your files, file names or conversion history. Mutabo does not keep cookies from these sites. If you do not want these downloads, do not choose to install or update them. Features that do not depend on them keep working.
 
 Mutabo's window and its conversion engine talk to each other through an address inside your computer (127.0.0.1). That data does not leave your computer.
 

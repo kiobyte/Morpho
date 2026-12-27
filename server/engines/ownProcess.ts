@@ -49,7 +49,7 @@ const WORKER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'eng
 /** Programs that the worker has started itself get this long to be ended. */
 const CANCEL_GRACE_MS = 400;
 
-/** A busy worker does not notice that the app has ended, and would go on for as long as its conversion takes. */
+/** A busy worker notices a little late that the app has ended. */
 const workers = new Set<ChildProcess>();
 process.once('exit', () => {
   for (const worker of workers) worker.kill('SIGKILL');

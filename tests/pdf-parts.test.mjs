@@ -3,7 +3,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { PDFArray, PDFDocument, PDFHexString, PDFName, PDFRef, StandardFonts } from 'pdf-lib';
+import { degrees, PDFArray, PDFDocument, PDFHexString, PDFName, PDFRef, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
 
 import { compressPdf, imagesToPdf, mergePdfs, splitPdf } from '../dist-server/server/engines/pdfToolboxEngine.js';
@@ -97,6 +97,14 @@ describe('Parts of a PDF', () => {
     const split = await splitPdf(signed.filePath, signed.originalName, out, { splitMode: 'burst' });
     assert.match(split.warnings.join(), /数字签名/);
     assert.equal((await splitPdf(plain.filePath, plain.originalName, out, { splitMode: 'burst' })).warnings, undefined);
+
+    // A blank form that Adobe's free reader may fill in is signed by Adobe, not by a person
+    const form = await PDFDocument.create();
+    form.addPage([200, 200]);
+    const rights = form.context.register(form.context.obj({ Type: 'Sig', ByteRange: [0, 1, 2, 3], Contents: text('x') }));
+    form.catalog.set(N('Perms'), form.context.obj({ UR3: rights }));
+    const blank = await save(form, '表格.pdf');
+    assert.equal((await splitPdf(blank.filePath, blank.originalName, out, { splitMode: 'burst' })).warnings, undefined);
   });
 
   it('says which pictures it cannot make smaller', async () => {
@@ -130,6 +138,36 @@ describe('Parts of a PDF', () => {
     [['Name', 'City'], ['Anna', 'Rome'], ['Bob', 'Oslo']].forEach((row, i) => row.forEach((cell, k) => put(cell, 40 + k * 260, 740 - i * 24, 12)));
     const read = await withPdfDocument(await doc.save(), (pdf) => pdf.getPageText(0));
     assert.deepEqual(read.split(/\n+/), ['Sheet', 'Name City', 'Anna Rome', 'Bob Oslo']);
+  });
+
+  it('keeps the lines of text that is turned, where no spaces are stored', async () => {
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const page = doc.addPage([595, 842]);
+    ['Bill of material for the pump', 'Drawn by the workshop in May'].forEach((line, i) => {
+      let y = 700;
+      for (const word of line.split(' ')) {
+        page.drawText(word, { x: 300 - i * 20, y, size: 12, font, rotate: degrees(-90) });
+        y -= font.widthOfTextAtSize(`${word} `, 12);
+      }
+    });
+    const read = await withPdfDocument(await doc.save(), (pdf) => pdf.getPageText(0));
+    assert.deepEqual(read.split(/\n+/), ['Bill of material for the pump', 'Drawn by the workshop in May']);
+  });
+
+  it('takes photos that are put together in an unusual way', async () => {
+    const jpeg = await sharp({ create: { width: 60, height: 40, channels: 3, background: '#f00' } }).jpeg().toBuffer();
+    // Any part of a JPEG may have filling in front
+    const filled = Buffer.concat([jpeg.subarray(0, 2), Buffer.from([0xff, 0xff]), jpeg.subarray(2)]);
+    const files = await Promise.all([jpeg, filled].map(async (bytes, i) => {
+      const filePath = path.join(converter.work, `filled-${i}.jpg`);
+      await fs.writeFile(filePath, bytes);
+      return { filePath, originalName: 'photo.jpg', sourceFormat: 'jpg' };
+    }));
+    const out = path.join(converter.work, 'filled.pdf');
+    await imagesToPdf(files, out, { pageSize: 'original' }, converter.work);
+    assert.equal((await load(out)).getPageCount(), 2);
+    assert.match((await converter.convert('filled.jpg', filled, 'pdf')).bytes.toString('latin1'), /^%PDF/);
   });
 
   it('puts photos in as they are and upright, however the phone was held', async () => {

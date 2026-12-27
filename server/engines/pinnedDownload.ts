@@ -57,6 +57,7 @@ async function downloadFrom(url: string, partPath: string, { onChunk, signal }: 
     const resp = await request(url, {
       redirect: 'follow',
       cache: 'no-store',
+      credentials: 'omit', // the app's browser would keep the cookies of these sites
       signal: signal ? AbortSignal.any([stalled.signal, signal]) : stalled.signal,
       ...(size > 0 ? { headers: { Range: `bytes=${size}-` } } : {}),
     });
@@ -88,6 +89,8 @@ async function downloadFrom(url: string, partPath: string, { onChunk, signal }: 
  * stays there as a `.part` file, and the next attempt goes on from it.
  */
 export async function downloadPinned(file: PinnedDownload, destPath: string, options: DownloadOptions = {}): Promise<void> {
+  // It has arrived before, but could not be put to use
+  if ((await readPart(destPath)).hash.digest('hex') === file.sha256) return;
   const partPath = `${destPath}.part`;
   const failures = new Map<string, string>();
   let mirrors = file.mirrors;

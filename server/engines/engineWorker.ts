@@ -1,3 +1,4 @@
+import { Worker } from 'node:worker_threads';
 import { configureDocumentPrinter } from './docEngine.js';
 import { configureFfmpegDirectories } from './ffmpegLocator.js';
 import { fromPlainError, toPlainError, type EngineJob, type PlainError, type WorkerMessage, type WorkerRequest } from './ownProcess.js';
@@ -8,6 +9,17 @@ const send = (message: WorkerMessage): Promise<void> =>
 
 // The app is gone and nobody waits for the result; a regular exit would first finish the encoding
 process.on('disconnect', () => process.kill(process.pid, 'SIGKILL'));
+// In the middle of a long calculation that message is not read. Another thread notices all the same
+new Worker(
+  `setInterval(() => {
+    try {
+      process.kill(${process.ppid}, 0);
+    } catch (err) {
+      if (err.code === 'ESRCH') process.kill(process.pid, 'SIGKILL');
+    }
+  }, 2000);`,
+  { eval: true }
+).unref();
 
 const cancelled = new AbortController();
 const prints = new Map<number, (error?: PlainError) => void>();

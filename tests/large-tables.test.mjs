@@ -1,6 +1,7 @@
 // Large tables are converted beside the app, not inside of it, and end up complete.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import v8 from 'node:v8';
@@ -52,6 +53,36 @@ describe('Large tables', () => {
     const from = performance.now();
     await assert.rejects(runDataJob(input, 'csv', 'xlsx', path.join(c.work, 'cancel.xlsx'), {}, c.work, undefined, cancel.signal), { name: 'ConversionCancelledError' });
     assert.ok(performance.now() - from < 3000);
+  });
+
+  it('do not go on when the app has been ended from outside', async () => {
+    const input = await fileOf('orphan.csv', table(900_000));
+    const output = path.join(c.work, 'orphan.xlsx');
+    const app = await fileOf('app.mjs', `
+      import cp from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      const { fork } = cp;
+      let worker;
+      cp.fork = (...args) => (worker = fork(...args));
+      syncBuiltinESMExports();
+      const { runInOwnProcess } = await import(${JSON.stringify(new URL('../dist-server/server/engines/ownProcess.js', import.meta.url).href)});
+      const job = ${JSON.stringify({ engine: 'data', inputPath: input, sourceFormat: 'csv', targetFormat: 'xlsx', outputPath: output, options: {}, tempDir: c.work })};
+      await runInOwnProcess(job, () => 'crashed', () => console.log(worker.pid));
+    `);
+    const running = spawn(process.execPath, [app], { stdio: ['ignore', 'pipe', 'inherit'] });
+    const worker = await new Promise((resolve) => running.stdout.once('data', (line) => resolve(parseInt(line, 10))));
+    await new Promise((done) => setTimeout(done, 300)); // in the middle of it
+    running.kill('SIGKILL');
+    const isThere = () => {
+      try {
+        return process.kill(worker, 0);
+      } catch {
+        return false;
+      }
+    };
+    for (let i = 0; i < 100 && isThere(); i++) await new Promise((done) => setTimeout(done, 100));
+    assert.ok(!isThere(), 'the worker has ended too');
+    await assert.rejects(fs.access(output));
   });
 
   it('are printed by the app, which has the window for it', async () => {

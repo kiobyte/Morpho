@@ -344,6 +344,8 @@ async function mapFrames<T, R>(
 
 /** Below these, blocks and smears show at first sight, and a smaller picture of better quality looks better. */
 const LEAST_QUALITY: Record<string, number> = { jpg: 40, webp: 35, avif: 30, png: 40 };
+/** For a picture that has to have a certain size, as many forms ask of a passport photo. */
+const LEAST_QUALITY_AT_SIZE = 5;
 const QUALITY_STEPS = 4;
 const SCALE_STEPS = 6;
 
@@ -400,6 +402,10 @@ async function compressImageToTargetSize(
   if (fits(finest)) return finest;
   let smallest = least < most ? await encode(picture, least) : finest;
   if (fits(smallest)) return refine(picture, smallest, most);
+  if (options.width || options.height) {
+    const poorest = await encode(picture, Math.min(least, LEAST_QUALITY_AT_SIZE));
+    if (fits(poorest)) return refine(picture, poorest, least);
+  }
 
   const quality = Math.min(most, least + 12);
   let scale = 1;

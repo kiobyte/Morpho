@@ -35,14 +35,33 @@ const ODD_LETTER = /[\u013f\u0140\u0180-\u02ba\u02bd-\u0373\u03cf-\u03ff\u0460-\
 function isMostlyIntact(text: string): boolean {
   let bad = 0;
   let good = 0;
-  let odd = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c === 0xfffd) bad++;
     else if (c > 0x7f) good++;
-    if (c >= 0x13f && c <= 0x5c7 && ODD_LETTER.test(text[i])) odd++;
   }
-  return bad * 20 <= good && odd * 3 < Math.max(good, 1);
+  return bad * 20 <= good;
+}
+
+/** So many different characters do not turn out to be sound UTF-8 by chance. */
+const TOO_MANY_BY_CHANCE = 13;
+
+/**
+ * Whether what looks like UTF-8 may be a few words of Chinese in the old encoding, or one that fills a column: "目前" would
+ * be "Ŀǰ", and "模式" would be "ģʽ". Within words of Latin letters, as in Pinyin or Vietnamese, such letters are meant.
+ */
+function maySayChinese(text: string): boolean {
+  let others = 0;
+  let odd = 0;
+  let inWords = 0;
+  const different = new Set<string>();
+  for (const { 0: letter, index } of text.matchAll(/[^\0-\x7f\ufffd]/g)) {
+    if (different.add(letter).size >= TOO_MANY_BY_CHANCE) return false;
+    others++;
+    if (ODD_LETTER.test(letter)) odd++;
+    if (/[a-z]/.test(text.slice(Math.max(0, index - 1), index + 2))) inWords++;
+  }
+  return odd > 0 && odd * 3 >= others && inWords * 2 <= others;
 }
 
 /** Accented letters of Western single-byte text stand alone between ASCII letters; Chinese bytes come in pairs. */
@@ -68,19 +87,20 @@ function charsetOf(buf: Buffer, home: string): string {
   if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return 'utf-16be';
   const utf16 = guessBomlessUtf16(buf);
   if (utf16) return utf16;
-  if (isMostlyIntact(new TextDecoder('utf-8').decode(buf))) return 'utf-8';
-  // A few Chinese words are sound UTF-8 as well: "目前" would be "Ŀǰ", and "模式" would be "ģʽ"
-  if (isUtf8(buf) && guessLegacyCharset(buf, home) !== 'gb18030') return 'utf-8';
 
   const declared = buf.subarray(0, 2048).toString('latin1').match(DECLARED_CHARSET)?.[1];
+  const text = new TextDecoder('utf-8').decode(buf);
+  if (isMostlyIntact(text)) {
+    if (/^utf-?8$/i.test(declared ?? '') || !maySayChinese(text) || guessLegacyCharset(buf, home) !== 'gb18030') return 'utf-8';
+  }
   if (declared && !/^utf-?(8|16)/i.test(declared) && tryDecode(buf.subarray(0, 0), declared) !== null) return declared;
 
   const guessed = guessLegacyCharset(buf, home);
   if (guessed) return guessed;
   const [singleByte, eastAsian] = home.startsWith('windows-') ? [home, 'gb18030'] : ['windows-1252', home];
   if (singleByte === 'windows-1252' && !looksSingleByte(buf)) {
-    const text = tryDecode(buf, eastAsian);
-    if (text !== null && isMostlyIntact(text)) return eastAsian;
+    const wide = tryDecode(buf, eastAsian);
+    if (wide !== null && isMostlyIntact(wide)) return eastAsian;
   }
   return singleByte;
 }
