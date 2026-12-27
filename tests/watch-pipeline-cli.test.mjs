@@ -12,8 +12,6 @@ import * as XLSX from 'xlsx';
 import JSZip from 'jszip';
 import { PDFDocument } from 'pdf-lib';
 
-sharp.cache(false);
-
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -526,25 +524,33 @@ test('Standalone mutabo-cli: formats, info, image convert (crop+target-kb+waterm
   }
 });
 
-test('Standalone mutabo-cli: stopped in the middle, it leaves neither files nor FFmpeg behind', { skip: process.platform === 'win32' && 'Windows ends a program without telling it' }, async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-cli-stop-'));
-  try {
-    const film = path.join(tmpDir, 'long.mp4');
-    await execFileAsync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=60', '-c:v', 'libx264', '-preset', 'ultrafast', film]);
-    const work = path.join(tmpDir, 'temp');
-    await fs.mkdir(work);
-    const cli = spawn(process.execPath, [path.join(PROJECT_ROOT, 'dist-server', 'cli', 'mutabo.js'), 'convert', film, '--to', 'webm'], { env: { ...process.env, TMPDIR: work } });
-    const ended = once(cli, 'exit');
-    const running = async () => (await execFileAsync('ps', ['-eo', 'stat,args'])).stdout.split('\n').filter((line) => line.includes(film) && !line.startsWith('Z') && /ffmpeg/.test(line)).length;
-    for (let i = 0; i < 100 && !(await running()); i++) await new Promise((r) => setTimeout(r, 100));
-    assert.equal(await running(), 1);
-    cli.kill('SIGTERM');
-    assert.deepEqual(await ended, [143, null]);
-    for (let i = 0; i < 30 && (await running()); i++) await new Promise((r) => setTimeout(r, 100));
-    assert.equal(await running(), 0);
-    assert.deepEqual(await fs.readdir(work), []);
-    assert.deepEqual((await fs.readdir(tmpDir)).sort(), ['long.mp4', 'temp']);
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
-});
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+  test(`Standalone mutabo-cli: ${signal} leaves neither files nor FFmpeg behind`, {
+    skip: process.platform === 'win32' && 'Windows ends a program without telling it',
+    timeout: 60_000,
+  }, async (t) => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-cli-stop-'));
+    try {
+      const film = path.join(tmpDir, 'long.mp4');
+      await execFileAsync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=60', '-c:v', 'libx264', '-preset', 'ultrafast', film]);
+      const work = path.join(tmpDir, 'temp');
+      await fs.mkdir(work);
+      const cli = spawn(process.execPath, [path.join(PROJECT_ROOT, 'dist-server', 'cli', 'mutabo.js'), 'convert', film, '--to', 'webm'], { env: { ...process.env, TMPDIR: work } });
+      t.after(() => {
+        if (cli.exitCode === null && !cli.signalCode) cli.kill('SIGKILL');
+      });
+      const ended = once(cli, 'exit');
+      const running = async () => (await execFileAsync('ps', ['-eo', 'stat,args'])).stdout.split('\n').filter((line) => line.includes(film) && !line.startsWith('Z') && /ffmpeg/.test(line)).length;
+      for (let i = 0; i < 100 && !(await running()); i++) await new Promise((r) => setTimeout(r, 100));
+      assert.equal(await running(), 1);
+      cli.kill(signal);
+      assert.deepEqual(await ended, [code, null]);
+      for (let i = 0; i < 30 && (await running()); i++) await new Promise((r) => setTimeout(r, 100));
+      assert.equal(await running(), 0);
+      assert.deepEqual(await fs.readdir(work), []);
+      assert.deepEqual((await fs.readdir(tmpDir)).sort(), ['long.mp4', 'temp']);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+}

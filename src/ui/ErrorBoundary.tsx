@@ -3,17 +3,17 @@ import { tr } from '../i18n/lang';
 
 /** A mistake in one page must not leave the window blank. */
 export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: string }, { error: Error | null }> {
-  state = { error: null as Error | null };
+  override state = { error: null as Error | null };
 
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
 
-  componentDidUpdate(before: { resetKey?: string }) {
+  override componentDidUpdate(before: { resetKey?: string }) {
     if (this.state.error && before.resetKey !== this.props.resetKey) this.setState({ error: null });
   }
 
-  render() {
+  override render() {
     const { error } = this.state;
     if (!error) return this.props.children;
     return (

@@ -4,7 +4,7 @@ import type {
   SamplePreset,
 } from '../../shared/types.js';
 
-export const FORMAT_REGISTRY: FormatDefinition[] = [
+const definitions = [
   // ==================== IMAGE ====================
   {
     id: 'png',
@@ -1174,22 +1174,28 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     canOutput: true,
     engine: 'Mutabo CSS Formatter',
   },
-];
+] as const satisfies readonly FormatDefinition[];
 
-const IMAGE_INPUTS = ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'svg', 'heif', 'tga', 'ppm', 'qoi', 'jp2', 'psd', 'raw'];
-const IMAGE_OUTPUTS = ['webp', 'avif', 'png', 'jpg', 'gif', 'ico', 'tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2', 'pdf', 'svg', 'txt', 'md', 'docx', 'ascii', 'base64', 'datauri', 'hash'];
+// Keep literal IDs and direction flags for checking the matrix, but let callers look up arbitrary user input.
+type Entry = (typeof definitions)[number];
+type InputId = Extract<Entry, { canInput: true }>['id'];
+type OutputId = Extract<Entry, { canOutput: true }>['id'];
+type BidirectionalId = InputId & OutputId;
+export const FORMAT_REGISTRY: FormatDefinition[] = [...definitions];
 
-const VIDEO_INPUTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp'];
-/** Only read, never written. */
-const OLD_VIDEO_INPUTS = ['mpg', 'rmvb', 'mxf'];
-const VIDEO_ONLY_OUTPUTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp', 'gif', 'webp', 'apng'];
-const AUDIO_ALL = ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'aiff', 'ac3', 'wma', 'mp2', 'amr'];
-/** Only read, never written. */
-const RARE_AUDIO_INPUTS = ['ape', 'wv', 'dsf', 'caf', 'mka'];
-const VIDEO_FRAME_OUTPUTS = ['png', 'jpg', 'bmp', 'tiff'];
+const IMAGE_INPUTS: InputId[] = ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'svg', 'heif', 'tga', 'ppm', 'qoi', 'jp2', 'psd', 'raw'];
+const OPTIMIZABLE_IMAGES: BidirectionalId[] = ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'svg'];
+const IMAGE_OUTPUTS: OutputId[] = ['webp', 'avif', 'png', 'jpg', 'gif', 'ico', 'tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2', 'pdf', 'svg', 'txt', 'md', 'docx', 'ascii', 'base64', 'datauri', 'hash'];
+const OLD_VIDEO_INPUTS: InputId[] = ['mpg', 'rmvb', 'mxf'];
+const RARE_AUDIO_INPUTS: InputId[] = ['ape', 'wv', 'dsf', 'caf', 'mka'];
 
-const DATA_INPUTS = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjson', 'ini', 'env'];
-const DATA_OUTPUTS = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjson', 'ini', 'env', 'html', 'md', 'pdf', 'txt', 'sql', 'ts'];
+const VIDEO_INPUTS: BidirectionalId[] = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp'];
+const VIDEO_ONLY_OUTPUTS: OutputId[] = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp', 'gif', 'webp', 'apng'];
+const AUDIO_ALL: BidirectionalId[] = ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'aiff', 'ac3', 'wma', 'mp2', 'amr'];
+const VIDEO_FRAME_OUTPUTS: OutputId[] = ['png', 'jpg', 'bmp', 'tiff'];
+
+const DATA_INPUTS: BidirectionalId[] = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjson', 'ini', 'env'];
+const DATA_OUTPUTS: OutputId[] = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjson', 'ini', 'env', 'html', 'md', 'pdf', 'txt', 'sql', 'ts'];
 
 /**
  * Exhaustive, 100% domain-pure conversion matrix:
@@ -1197,16 +1203,15 @@ const DATA_OUTPUTS = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjs
  * impossible cross-domain paths (e.g. PDF -> audio, audio -> image, image -> audio) NEVER appear.
  */
 function buildConversionMap(): Record<string, string[]> {
-  const map: Record<string, string[]> = {};
+  const map: Partial<Record<InputId, OutputId[]>> = {};
 
   // 1. Images -> All raster formats + PDF/SVG/OCR(TXT/MD/DOCX)/ASCII/Base64/DataURI (+ Video/APNG for animated GIF)
   for (const src of IMAGE_INPUTS) {
-    const extra = src === 'gif' ? ['mp4', 'webm', 'mov', 'mkv', 'apng'] : [];
+    const extra: OutputId[] = src === 'gif' ? ['mp4', 'webm', 'mov', 'mkv', 'apng'] : [];
     const ordered = [...IMAGE_OUTPUTS.filter((t) => t !== src), ...extra];
     // Allow same-format re-encoding/optimization at the end of core formats for optimizable formats
-    if (['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'svg'].includes(src)) {
-      ordered.push(src);
-    }
+    const same = OPTIMIZABLE_IMAGES.find((id) => id === src);
+    if (same) ordered.push(same);
     map[src] = Array.from(new Set(ordered));
   }
 
@@ -1274,7 +1279,7 @@ function buildConversionMap(): Record<string, string[]> {
   map['targz'] = ['zip', 'tar', '7z', 'json', 'hash'];
   map['gz'] = ['zip', 'txt', 'hash'];
   map['7z'] = ['zip', 'targz', 'tar', 'json', 'hash'];
-  for (const src of ['rar', 'xz', 'bz2', 'zst', 'iso', 'cab']) map[src] = ['zip', 'targz', 'tar', '7z', 'json', 'hash'];
+  for (const src of ['rar', 'xz', 'bz2', 'zst', 'iso', 'cab'] as const) map[src] = ['zip', 'targz', 'tar', '7z', 'json', 'hash'];
 
   // 8. Code & Encodings
   map['css'] = ['css', 'txt', 'hash'];
@@ -1514,7 +1519,7 @@ export function detectFormatFromTextContent(content: string): string {
 
 export function getDefaultTargetForSource(sourceFormat: string): string {
   const targets = CONVERSION_MAP[sourceFormat] || ['zip', 'base64'];
-  const preferredMap: Record<string, string> = {
+  const preferredMap: Record<string, OutputId> = {
     png: 'webp',
     jpg: 'webp',
     webp: 'png',
@@ -1600,7 +1605,7 @@ export function getDefaultTargetForSource(sourceFormat: string): string {
     base64: 'txt',
     hex: 'txt',
     css: 'css',
-  };
+  } satisfies Record<InputId, OutputId>;
 
   const preferred = preferredMap[sourceFormat];
   if (preferred && targets.includes(preferred)) return preferred;

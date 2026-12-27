@@ -13,10 +13,12 @@ pnpm install
 | 命令 | 作用 |
 | --- | --- |
 | `pnpm run dev` | 开发模式：Vite、本地引擎和桌面窗口，改动即时生效 |
+| `pnpm run lint` | 检查模块名冲突、临时路径、pnpm 构建许可、README 链接和生产依赖许可证 |
 | `pnpm run typecheck` | 检查界面、引擎和桌面外壳的类型 |
 | `pnpm run build` | 生产构建 |
 | `pnpm run desktop` | 构建后启动桌面应用 |
-| `pnpm test` | 类型检查、构建和全部测试 |
+| `pnpm test` | lint、类型检查、构建和全部测试 |
+| `pnpm run test:integrations` | Linux 专项测试，先运行 `pnpm exec tsc -p tsconfig.server.json`，有跳过或待办就失败 |
 | `pnpm run test:quick` | 只跑格式识别和接口测试，需要先构建 |
 | `pnpm run dist:installer` | 打包 Windows 安装版和便携版，结果在 `release/` |
 | `pnpm run dist:store` | 打包微软商店版，只能在 Windows 上运行 |
@@ -66,7 +68,9 @@ pnpm install
 
 ## 测试
 
-修复问题时请附上能重现它的测试。测试只能写临时文件夹，不要碰用户的 `Documents`。提交到 `main` 和发起拉取请求时，GitHub Actions 会在 Windows 上跑全部测试。
+修复问题时请附上能重现它的检查。能通过类型或 lint 表达的约束优先放在那里。转换结果、并发顺序和界面操作需要行为断言。测试只能写临时文件夹，不要碰用户的 `Documents`。可在[历史故障清单](docs/REGRESSIONS.md)中按症状找对应的测试。
+
+提交到 `main` 和发起拉取请求时，GitHub Actions 会在 Windows 上跑全部测试。Linux 任务使用 FFmpeg、7-Zip、LibreOffice Writer 和带英语数据的 Tesseract，确保可选工具和进程中断测试确实执行。新增依赖这些程序的测试文件时，记得加入[专项测试组](scripts/test-integrations.mjs)。在无显示器的 Linux 上可用 `xvfb-run -a pnpm test` 运行 Electron 测试。
 
 ## 发布
 

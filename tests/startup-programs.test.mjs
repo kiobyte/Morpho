@@ -17,19 +17,23 @@ const ffmpeg = ({ args }) => args[0] === '-version';
 const encoders = ({ args }) => args.includes('-encoders');
 const sevenZip = ({ args }) => args[0] === 'i';
 const office = ({ args }) => args[0] === '--version';
+const officeWorker = ({ args }) => args.includes('--convert-to');
+const probe = ({ args }) => args.includes('-show_streams');
 const ocr = ({ args }) => args.includes('probe') || args.includes('--list-langs');
 
 /** The programs that are looked for answer only when the test says so. */
 const started = [];
 const realSpawn = childProcess.spawn;
 childProcess.spawn = (command, args, options) => {
-  if (![ffmpeg, encoders, sevenZip, office, ocr].some((which) => which({ args }))) return realSpawn(command, args, options);
-  const program = Object.assign(new EventEmitter(), { command, args, stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => {} });
+  if (command !== 'taskkill' && ![ffmpeg, encoders, sevenZip, office, officeWorker, ocr, probe].some((which) => which({ args }))) return realSpawn(command, args, options);
+  const program = Object.assign(new EventEmitter(), {
+    command, args, options, pid: 1000 + started.length, stdout: new EventEmitter(), stderr: new EventEmitter(),
+    kill() { this.killed = true; },
+  });
   started.push(program);
   return program;
 };
 syncBuiltinESMExports();
-process.env.MUTABO_SOFFICE_PATH = process.execPath; // a program that is there, on every system
 
 const { startMutaboServer } = await import('../dist-server/server/createApp.js');
 const { Detection } = await import('../dist-server/server/engines/detection.js');
@@ -47,7 +51,14 @@ describe('The programs on this computer at startup', () => {
   let work;
   before(async () => {
     work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-startup-'));
-    app = await startMutaboServer({ projectRoot: process.cwd(), port: 0, serveDist: false, userDataDir: work, managedBinDir: path.join(work, 'bin') });
+    const bin = path.join(work, 'bin');
+    await fs.mkdir(bin);
+    const windows = process.platform === 'win32';
+    // A reduced managed build must not win over a full installation.
+    await fs.writeFile(path.join(bin, windows ? '7za.exe' : '7za'), '');
+    await fs.writeFile(path.join(bin, 'soffice.com'), '');
+    process.env.MUTABO_SOFFICE_PATH = windows ? path.join(bin, 'soffice.exe') : process.execPath;
+    app = await startMutaboServer({ projectRoot: process.cwd(), port: 0, serveDist: false, userDataDir: work, managedBinDir: bin });
   });
   after(async () => {
     started.forEach((program) => program.emit('close', 1)); // none may keep its time limit running
@@ -77,6 +88,8 @@ describe('The programs on this computer at startup', () => {
 
     await ask('?waiting=');
     assert.deepEqual([ffmpeg, sevenZip, office, ocr].map((which) => started.filter(which).length), [1, 1, 1, 1], 'a second window shares the look');
+    assert.doesNotMatch(path.basename(started.find(sevenZip).command), /^7za(\.exe)?$/i);
+    if (process.platform === 'win32') assert.equal(started.find(office).command, path.join(work, 'bin', 'soffice.com'));
   });
 
   it('tells the window about each program as soon as it is known, and others only when all are', async () => {
@@ -118,6 +131,38 @@ describe('The programs on this computer at startup', () => {
   it('answers at once when the window waits for nothing that is still looked for', async () => {
     assert.deepEqual((await ask('?waiting=ffmpeg,nonsense')).looking, []);
     assert.deepEqual((await ask('?waiting=nonsense')).looking, []);
+  });
+
+  it('stops the Office worker and releases its private profile on cancellation', async () => {
+    const { convertOfficeViaLibreOffice } = await import('../dist-server/server/engines/officeLocator.js');
+    if (!started.some((p) => office(p) && p.ended)) await answer(office, 'LibreOffice 24.2');
+    const temp = path.join(work, 'office');
+    const controller = new AbortController();
+    const conversion = convertOfficeViaLibreOffice('file.doc', 'pdf', 'file.pdf', temp, controller.signal);
+    const worker = await until(() => started.find(officeWorker));
+    controller.abort();
+    await assert.rejects(conversion, { name: 'ConversionCancelledError' });
+    if (process.platform === 'win32') {
+      const call = started.find((p) => p.command === 'taskkill');
+      assert.ok(call?.args.includes('/T') && call.args.includes(String(worker.pid)), 'stop the process tree started by soffice.com');
+    } else {
+      assert.ok(worker.killed);
+    }
+    assert.deepEqual(await fs.readdir(temp), []);
+  });
+
+  it('bounds both metadata and stream probes when an external program hangs', async () => {
+    const { probeMediaMetadata } = await import('../dist-server/server/engines/mediaEngine.js');
+    const { probeStreams } = await import('../dist-server/server/engines/mediaStreams.js');
+    const metadata = probeMediaMetadata('a.wav');
+    await answer(probe, '', 1);
+    assert.equal(await metadata, undefined);
+    const streams = probeStreams('b.wav');
+    await answer(probe, '{"streams":[]}');
+    assert.deepEqual(await streams, []);
+    for (const { command, options } of started.filter((p) => ffmpeg(p) || probe(p))) {
+      assert.ok(options.timeout > 0 && options.timeout <= 60_000, `${command} needs a finite time limit`);
+    }
   });
 
   it('offers to install a program only once it is known to be missing', async () => {

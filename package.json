@@ -17,9 +17,10 @@
     "dist:installer": "pnpm run build && electron-builder --win --x64 --publish never",
     "dist:store": "pnpm run build && node scripts/build-startup-task.mjs && node scripts/build-explorer-menu.mjs && electron-builder --win appx --x64 --publish never --config.toolsets.winCodeSign=1.1.0",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
-    "lint": "oxlint",
+    "lint": "oxlint && node scripts/lint.mjs && node scripts/generate-third-party-notices.mjs --check",
     "test": "pnpm run lint && pnpm run typecheck && pnpm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "notices": "node scripts/generate-third-party-notices.mjs",
+    "test:integrations": "node scripts/test-integrations.mjs",
     "test:quick": "node --test --test-concurrency=1 tests/registry-sniffer.test.mjs tests/api-concurrency-security.test.mjs"
   },
   "build": {

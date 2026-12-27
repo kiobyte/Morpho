@@ -13,6 +13,25 @@ const require = createRequire(import.meta.url);
 const { parseStartupState } = require('../dist-electron/startupTask.js');
 const { build } = JSON.parse(await fs.readFile('package.json', 'utf-8'));
 
+it('keeps production JavaScript chunks within the 500 kB Vite warning threshold', async () => {
+  const dir = path.join('dist', 'assets');
+  const chunks = (await fs.readdir(dir, { recursive: true })).filter((file) => file.endsWith('.js'));
+  assert.ok(chunks.length > 0);
+  for (const file of chunks) {
+    const { size } = await fs.stat(path.join(dir, file));
+    assert.ok(size <= 500_000, `${file} is ${size} bytes after minification`);
+  }
+});
+
+it('keeps the upgrade identity and packages native helpers outside ASAR', () => {
+  assert.equal(build.appId, 'com.morpho.desktop', 'the installer must find releases from before the rename');
+  assert.equal(build.asar, true);
+  for (const helper of ['dist-electron/explorer-helper.ps1', 'dist-server/server/engines/win-ocr.ps1']) {
+    assert.ok(build.asarUnpack.includes(helper), helper);
+    assert.ok(existsSync(helper), helper);
+  }
+});
+
 describe('Microsoft Store package', () => {
   it('understands every state of the startup task', () => {
     assert.deepEqual(parseStartupState('Enabled\r\n'), { on: true, locked: false });

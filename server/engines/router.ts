@@ -244,7 +244,7 @@ export class ConversionManager {
   async registerOutputAsNewUpload(jobId: string): Promise<StoredUpload> {
     const out = this.outputs.get(jobId);
     if (!out) throw new Error('找不到对应的转换产物');
-    const copyPath = path.join(this.uploadsDir, `chain-${Date.now()}-${path.basename(out.outputPath)}`);
+    const copyPath = path.join(this.uploadsDir, `chain-${nanoid()}${path.extname(out.outputPath)}`);
     await fs.copyFile(out.outputPath, copyPath);
     const sniffed = await sniffFileFormat(copyPath, out.outputName, out.mimeType);
     return this.registerUpload(copyPath, out.outputName, sniffed.formatId, out.mimeType, sniffed.detection);

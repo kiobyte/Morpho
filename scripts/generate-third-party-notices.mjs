@@ -65,6 +65,12 @@ if (blocked.length > 0) {
   process.exit(1);
 }
 
+// CI checks the dependency tree without rewriting tracked files.
+if (process.argv.includes('--check')) {
+  console.log(`Checked licenses of ${all.length} packages`);
+  process.exit(0);
+}
+
 const licenseTexts = (dir) =>
   fs
     .readdirSync(dir)

@@ -1,0 +1,199 @@
+// Exercise the built main, preload and renderer together. Set every writable location before loading main.
+const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const http = require('node:http');
+const path = require('node:path');
+const { setTimeout: sleep } = require('node:timers/promises');
+
+const work = process.argv.at(-1);
+for (const key of ['appData', 'userData', 'sessionData', 'documents']) app.setPath(key, work);
+delete process.env.MUTABO_DEV_URL;
+delete process.env.MUTABO_SMOKE_PING_FILE;
+dialog.showErrorBox = (title, reason) => { throw new Error(`${title}: ${reason}`); };
+
+async function check() {
+  // Keep the old origin for local storage, even though the engine must actually listen elsewhere.
+  let requests = 0;
+  const other = http.createServer((_req, res) => {
+    requests++;
+    res.writeHead(409).end();
+  });
+  await new Promise((resolve, reject) => other.once('error', reject).listen(38471, '127.0.0.1', resolve));
+  let overlay;
+  ipcMain.once('mutabo:quick-overlay-ready', (event) => { overlay = event.sender; });
+  require('../../dist-electron/main.js');
+
+  const until = async (label, read) => {
+    const deadline = Date.now() + 30_000;
+    while (Date.now() < deadline) {
+      const result = await read();
+      if (result) return result;
+      await sleep(50);
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+
+  const windows = () => BrowserWindow.getAllWindows();
+  const main = await until('a visible window', () => windows().find((w) => w.isVisible()));
+  const run = (code) => main.webContents.executeJavaScript(code);
+  assert.equal(new URL(main.webContents.getURL()).origin, 'http://127.0.0.1:38471');
+  assert.equal((await run('window.mutaboDesktop.getQuickSettings()')).shortcut, 'Alt+U');
+  assert.equal((await run('window.mutaboDesktop.getInfo()')).defaultOutputDir, path.join(work, 'Mutabo Output'));
+  await until('both windows', () => windows().length === 2);
+  for (const win of windows()) {
+    const web = win.webContents;
+    const prefs = web.getLastWebPreferences();
+    assert.equal(prefs.contextIsolation, true);
+    assert.equal(prefs.nodeIntegration, false);
+    assert.equal(prefs.sandbox, true);
+    assert.equal(web.session.isSpellCheckerEnabled(), false);
+    assert.deepEqual(web.session.getSpellCheckerLanguages(), []);
+  }
+  await until('navigation', () => run('!!document.querySelector("nav button")'));
+  await run(`[...document.querySelectorAll('nav button')].find(b => /^(Pipelines|流水线)$/.test(b.textContent)).click()`);
+  await until('pipeline inputs', () => run('!!document.querySelector("section input[aria-label]")'));
+  await run(`[...document.querySelectorAll('button[aria-pressed]')].find(b => /Change picture format|换图片格式/.test(b.textContent)).click()`);
+  const number = 'document.querySelector(\'input[type="number"][min="10"]\')';
+  await until('file size input', () => run(`!!${number}`));
+  // React must leave the initial 7 alone while the user is typing 75 into a field with a minimum of 10.
+  const type = (digits) => run(`{
+    const input = ${number};
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '${digits}');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }`);
+  await type('7');
+  assert.equal(await run(`${number}.value`), '7');
+  await type('75');
+  await run(`${number}.blur()`);
+  assert.equal(await run(`${number}.value`), '75');
+
+  const drop = () => run(`{
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File(['name,age\\nAri,5'], 'orders.csv', { type: 'text/csv' }));
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer, cancelable: true }));
+  }`);
+  const hasFile = () => run('!!document.querySelector(\'section [title="orders.csv"]\')');
+  await drop();
+  await until('the dropped file in the pipeline', hasFile);
+  await run(`[...document.querySelectorAll('section button')].find(b => /^(Clear|清空)$/.test(b.textContent)).click()`);
+  await until('an empty list', async () => !(await hasFile()));
+  await drop();
+  await until('the second drop', hasFile);
+
+  // Hold only the last request. Leaving the page should be blocked exactly for the lifetime of that run.
+  const canLeave = () => run("window.dispatchEvent(new Event('beforeunload', { cancelable: true }))");
+  assert.equal(await canLeave(), true);
+  await run(`{
+    const original = window.fetch;
+    window.fetch = (url, opts) => url === '/api/pipelines/run'
+      ? new Promise(done => window.finishRun = () => done(Response.json({ cancelled: true })))
+      : original(url, opts);
+    [...document.querySelectorAll('button')].find(b => /^(Run 1 file|跑一遍 1 个文件)$/.test(b.textContent)).click();
+  }`);
+  await until('the close guard', async () => !(await canLeave()));
+  await run('window.finishRun()');
+  await until('the close guard to be removed', canLeave);
+  await run(`[...document.querySelectorAll('section button')].find(b => /^(Save as mine|存为我的)$/.test(b.textContent)).click()`);
+  const remove = '[...document.querySelectorAll("li button[aria-label]")].find(b => /^(Delete |删除「)/.test(b.ariaLabel))';
+  await until('a saved pipeline', () => run(`!!${remove}`));
+  const savedCount = () => run('fetch("/api/pipelines").then(r => r.json()).then(data => data.pipelines.length)');
+  await run(`${remove}.click()`);
+  await until('a confirmation', () => run('!!document.querySelector("[role=dialog]")'));
+  assert.equal(await savedCount(), 1);
+  await run(`[...document.querySelectorAll('[role=dialog] button')].find(b => /^(Delete|删除)$/.test(b.textContent)).click()`);
+  await until('confirmed deletion', async () => (await savedCount()) === 0);
+  main.webContents.setZoomLevel(5);
+  main.setContentSize(980, 640);
+  await until('window controls to fit at high zoom', () => run('innerWidth >= 800'));
+  await checkWheel(await until('quick wheel', () => overlay), until);
+  assert.equal(requests, 0, 'the unrelated listener received app traffic');
+  other.close();
+  await fs.writeFile(path.join(work, 'desktop-result'), 'passed');
+  app.quit();
+}
+
+async function checkWheel(web, until) {
+  const run = (code) => web.executeJavaScript(code);
+  let dismissed = 0;
+  ipcMain.on('mutabo:quick-overlay-dismiss', () => dismissed++);
+  const files = ['a', 'b'].map((uploadId) => ({
+    uploadId, originalName: `${uploadId}.jpg`, sourceFormat: 'jpg', sourceLabel: 'JPG', category: 'image',
+  }));
+  const group = { uploadIds: ['a', 'b'], targets: [{ id: 'png', category: 'image', label: 'PNG' }], totalTargets: 1 };
+  // Keep animation frames running, but control the idle timer without waiting eight real seconds.
+  await run(`{
+    const schedule = window.setTimeout;
+    const cancel = window.clearTimeout;
+    const pending = new Map();
+    let id = 0;
+    window.setTimeout = (fn, ms, ...args) => {
+      if (ms < 1000 || !ms) return schedule(fn, ms, ...args);
+      pending.set(--id, () => fn(...args));
+      return id;
+    };
+    window.clearTimeout = (id) => pending.delete(id) || cancel(id);
+    window.advanceIdle = () => {
+      const callbacks = [...pending.values()];
+      pending.clear();
+      callbacks.forEach(fn => fn());
+    };
+    void 0;
+  }`);
+  const open = (sessionId) => web.send('mutabo:quick-overlay-data', {
+    sessionId, status: 'ready', files, together: group, apart: [group], unusable: 0,
+    place: { x: 320, y: 320, hole: 80, outer: 190, from: 0, sweep: 2 * Math.PI, room: 6, around: true, bar: 520, width: 640, height: 640 },
+  });
+  const menuVisible = () => run('!!document.querySelector("[role=menuitem]")');
+  open(1);
+  await until('the wheel menu', menuVisible);
+  await run('window.advanceIdle()');
+  await until('idle dismissal', () => dismissed === 1);
+  // We feed the hidden overlay directly, so complete the normal hide handshake here too.
+  web.send('mutabo:quick-overlay-data', null);
+  await until('the closed menu', async () => !(await menuVisible()));
+  open(2);
+  await until('the next menu', menuVisible);
+  await run(`{
+    const menu = document.querySelector('[role=menu]');
+    window.movePointer = (offset) => {
+      const { x, y, width, height } = menu.getBoundingClientRect();
+      menu.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x + width/2 + offset, clientY: y + height/2 }));
+    };
+    void 0;
+  }`);
+  // Opening under the pointer does not mean "close". Leaving and coming back does.
+  await run('window.movePointer(0)');
+  const label = () => run('document.querySelector("[role=menu]").textContent');
+  await run('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))');
+  assert.match(await label(), /2.*JPG/);
+  await run('window.movePointer(120)');
+  await run('window.movePointer(0)');
+  await until('returning to the centre', async () => /Close|关闭/.test(await label()));
+
+  // The old wheel reports a final pointer leave while it fades out. Its idle timer must not close a busy one.
+  await run(`{
+    window.calls = [];
+    window.fetch = (url) => {
+      window.calls.push(url);
+      return new Promise(() => {});
+    };
+    const target = document.querySelector('[role=menuitem]');
+    target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    target.dispatchEvent(new PointerEvent('pointerout', { bubbles: true }));
+  }`);
+  await until('both conversions', () => run('window.calls.filter(url => url.startsWith("/api/convert")).length === 2'));
+  await run('window.advanceIdle()');
+  // A round trip to the main process lets an earlier dismissal, if any, arrive first.
+  await run('window.mutaboDesktop.getQuickSettings()');
+  assert.equal(dismissed, 1);
+  await run("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
+  await until('explicit dismissal', () => dismissed === 2);
+  assert.equal(await run('window.calls.filter(url => url.startsWith("/api/cancel/")).length'), 2);
+}
+
+check().catch((err) => {
+  console.error(err);
+  app.exit(1);
+});

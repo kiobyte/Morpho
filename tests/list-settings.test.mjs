@@ -5,12 +5,15 @@ import fs from 'node:fs/promises';
 import { createServer } from 'vite';
 import { PipelineEngine } from '../dist-server/server/engines/pipelineEngine.js';
 import { createConverter } from './helpers/convert.mjs';
+import { FORMAT_REGISTRY } from '../dist-server/server/registry/formats.js';
+import { audioBitratesFor, sampleRatesFor, videoCodecsFor } from '../dist-server/shared/mediaLimits.js';
 
 describe('Settings of the files in the list', () => {
   let vite;
   let withTarget;
   let similarTo;
   let differs;
+  let makeDefaultOptions;
   const KINDS = { webp: 'image', png: 'image', avif: 'image', pdf: 'document', mp4: 'video', gif: 'image' };
   const kindOf = (format) => KINDS[format];
   const capabilities = { conversionMap: { jpg: ['webp', 'png', 'avif', 'pdf'], bmp: ['webp', 'pdf'], mp4: ['gif', 'mp4'] } };
@@ -19,7 +22,7 @@ describe('Settings of the files in the list', () => {
   before(async () => {
     globalThis.window ??= new EventTarget();
     vite = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, ws: false, watch: null } });
-    ({ withTarget, similarTo, differs } = await vite.ssrLoadModule('/src/hooks/useConverter.ts'));
+    ({ withTarget, similarTo, differs, makeDefaultOptions } = await vite.ssrLoadModule('/src/hooks/useConverter.ts'));
   });
   after(() => vite.close());
 
@@ -93,6 +96,20 @@ describe('Settings of the files in the list', () => {
     assert.match(reasonOf(new TypeError('Failed to fetch'), ''), /^转换引擎没有响应/);
     assert.equal(reasonOf(new Error('磁盘空间不足'), ''), '磁盘空间不足');
     assert.equal(reasonOf('?', 'did not work'), 'did not work');
+  });
+
+  it('starts with settings the encoders accept and one file per page when splitting a PDF', () => {
+    assert.equal(makeDefaultOptions('pdf', 'pdf').pdfSplitMode, 'burst');
+    assert.equal(makeDefaultOptions('opus').sampleRate, 48000);
+    for (const { id } of FORMAT_REGISTRY.filter((f) => f.canOutput)) {
+      const { sampleRate, audioBitrate, channels, videoCodec } = makeDefaultOptions(id);
+      if (sampleRate) assert.ok(sampleRatesFor(id).includes(sampleRate), id);
+      if (audioBitrate) assert.ok(audioBitratesFor(id, sampleRate, channels === 'mono' ? 1 : 2).includes(audioBitrate), id);
+      if (videoCodec) assert.ok(videoCodecsFor(id).includes(videoCodec), id);
+    }
+    for (const id of ['mov', 'm4v']) {
+      for (const codec of ['vp9', 'av1']) assert.ok(!videoCodecsFor(id).includes(codec), id);
+    }
   });
 
   it('takes size, watermark and the like along to another format of the same kind', () => {

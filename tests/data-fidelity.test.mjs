@@ -230,6 +230,9 @@ describe('Data fidelity', () => {
     const docx = await convert('a.rtf', '{\\rtf1\\ansi\\uc1 \\u20320?\\u22909? LibreOffice\\par}', 'docx');
     assert.match(docx.result.engineUsed, /LibreOffice/);
     assert.match((await convert('b.docx', docx.bytes, 'txt')).text, /你好 LibreOffice/);
+    const pdf = await convert('b.docx', docx.bytes, 'pdf');
+    assert.match(pdf.result.engineUsed, /LibreOffice/);
+    assert.match(await withPdfDocument(pdf.bytes, (doc) => doc.getPageText(0)), /LibreOffice/);
   });
 
   describe('command line', () => {

@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import sharp from 'sharp';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFName, StandardFonts } from 'pdf-lib';
 
 import { detectLibreOffice } from '../dist-server/server/engines/officeLocator.js';
 import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
@@ -81,6 +81,28 @@ describe('Documents', () => {
       assert.match(first, /First page/);
       assert.match(second, /Second page/);
       assert.equal((await fields(out)).length, 2);
+    });
+
+    it('points internal links at the corresponding copy of a page, without embedding excluded pages', async () => {
+      const doc = await PDFDocument.create();
+      const first = doc.addPage();
+      const second = doc.addPage();
+      const link = doc.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 60, 15], Dest: [second.ref, 'Fit'] });
+      first.node.addAnnot(doc.context.register(link));
+      const filePath = pdf('links.pdf');
+      await fs.writeFile(filePath, await doc.save());
+      const merged = pdf('copies.pdf');
+      await mergePdfs([1, 2].map(() => ({ filePath, originalName: 'links.pdf' })), merged);
+      const copies = await PDFDocument.load(await fs.readFile(merged));
+      for (const i of [0, 2]) {
+        const annotation = copies.getPage(i).node.Annots().lookup(0);
+        assert.equal(annotation.lookup(PDFName.of('Dest')).get(0), copies.getPage(i + 1).ref);
+      }
+      const out = pdf('one.pdf');
+      await splitPdf(filePath, 'links.pdf', out, { pageRange: '1', splitMode: 'extract' });
+      const single = await PDFDocument.load(await fs.readFile(out));
+      const pages = single.context.enumerateIndirectObjects().filter(([, obj]) => obj.get?.(PDFName.of('Type')) === PDFName.of('Page'));
+      assert.equal(pages.length, 1);
     });
 
     it('keeps form fields when merging and splitting, even with equal names', async () => {

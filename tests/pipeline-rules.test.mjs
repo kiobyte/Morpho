@@ -54,6 +54,16 @@ describe('Pipelines', () => {
     assert.match(JSON.stringify(run.skippedFiles), /t\.csv/);
   });
 
+  it('keeps unmatched inputs for steps following a merge', async () => {
+    const { run } = await post('/api/pipelines/run', {
+      uploadIds: ids,
+      steps: [{ id: 'photos', type: 'images-to-pdf' }, { id: 'table', type: 'data-convert', targetFormat: 'json' }],
+    });
+    assert.deepEqual(run.outputs.map((o) => o.outputFormat), ['pdf', 'json']);
+    assert.deepEqual(run.skippedFiles, []);
+    assert.deepEqual(await (await fetch(server.url + run.outputs[1].downloadUrl)).json(), [{ a: 1, b: 2 }]);
+  });
+
   it('fails when no file suits the step instead of passing files through', async () => {
     const res = await post('/api/pipelines/run', { uploadIds: [ids[0]], steps: [{ id: 's1', type: 'pdf-compress' }] });
     assert.ok(res.status >= 400);

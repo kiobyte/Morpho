@@ -24,9 +24,9 @@ function ffmpegBuild(kind: '7z' | 'zip', sha256: string): PinnedDownload {
 }
 
 /** 35 MB, but it takes another program to open it. */
-const WIN_FFMPEG_7Z = ffmpegBuild('7z', '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c');
+export const WIN_FFMPEG_7Z = ffmpegBuild('7z', '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c');
 /** 113 MB, for computers that do not get or do not run that program. */
-const WIN_FFMPEG_ZIP = ffmpegBuild('zip', 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd');
+export const WIN_FFMPEG_ZIP = ffmpegBuild('zip', 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd');
 
 let managedBinDir =
   process.env.MUTABO_BIN_DIR ||

@@ -11,10 +11,10 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { findHeadlessBrowser } from '../dist-server/server/engines/docEngine.js';
-import { configureFfmpegDirectories, ffmpegInstaller, ffmpegUpdate } from '../dist-server/server/engines/ffmpegLocator.js';
+import { WIN_FFMPEG_ZIP, WIN_FFMPEG_7Z, configureFfmpegDirectories, ffmpegInstaller, ffmpegUpdate } from '../dist-server/server/engines/ffmpegLocator.js';
 import { detectFfmpeg, resetFfmpegCache } from '../dist-server/server/engines/mediaEngine.js';
 import { configureDownloads, downloadPinned } from '../dist-server/server/engines/pinnedDownload.js';
-import { configureSevenZipDirectories, detectSevenZip, sevenZipInstaller, sevenZipUpdate } from '../dist-server/server/engines/sevenZipLocator.js';
+import { WIN_7ZR, WIN_7ZIP_SETUP, configureSevenZipDirectories, detectSevenZip, sevenZipInstaller, sevenZipUpdate } from '../dist-server/server/engines/sevenZipLocator.js';
 import { InstallCancelledError, ToolInstaller } from '../dist-server/server/engines/toolInstaller.js';
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { createConverter } from './helpers/convert.mjs';
@@ -118,6 +118,20 @@ describe('Untrusted documents', () => {
 });
 
 describe('Downloaded programs', () => {
+  it('pins every installer and bootstrap mirror to a specific release', () => {
+    for (const file of [WIN_FFMPEG_7Z, WIN_FFMPEG_ZIP, WIN_7ZR, WIN_7ZIP_SETUP]) {
+      assert.match(file.sha256, /^[a-f0-9]{64}$/, file.fileName);
+      const mirrors = file.mirrors.map((address) => new URL(address));
+      assert.ok(new Set(mirrors.map((url) => url.hostname)).size >= 2, file.fileName);
+      for (const url of mirrors) {
+        assert.equal(url.protocol, 'https:');
+        assert.ok(url.pathname.split('/').includes(file.fileName), url.href);
+        // 7zr.exe has no version in its name. A "latest" mirror breaks the digest at the next release.
+        assert.match(url.pathname, /(?:^|[/-])v?\d+(?:\.\d+)+(?:[/-]|$)|\/7z\d{4}-/, url.href);
+      }
+    }
+  });
+
   it('are only kept when their content is the expected one', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-pinned-'));
     const mirror = await listen((req, res) => {

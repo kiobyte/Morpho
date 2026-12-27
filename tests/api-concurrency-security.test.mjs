@@ -34,6 +34,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
       projectRoot: workBase,
       port: 0,
       serveDist: false,
+      defaultOutputDir: path.join(workBase, 'default'),
       authToken: AUTH_TOKEN,
     });
     baseUrl = handle.url;
@@ -227,7 +228,20 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     assert.equal((await rChain.json()).file.sourceFormat, 'yaml');
   });
 
-  it('survives concurrent same-millisecond PNG->BMP, ZIP->TARGZ & MD->PDF conversions', async () => {
+  it('gives simultaneous uses of one result independent input files', async (t) => {
+    const sample = await fetch(`${baseUrl}/api/sample/sample-config-json`, { method: 'POST', headers: authHeaders() });
+    const { file } = await sample.json();
+    const { manager } = handle;
+    const { jobId } = await manager.runConversion(file.id, 'yaml');
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const copies = await Promise.all(Array.from({ length: 6 }, () => manager.registerOutputAsNewUpload(jobId)));
+    assert.equal(new Set(copies.map((copy) => copy.filePath)).size, copies.length);
+    const original = await fs.readFile(manager.outputs.get(jobId).outputPath);
+    for (const copy of copies) assert.deepEqual(await fs.readFile(copy.filePath), original);
+  });
+
+  it('survives concurrent PNG->BMP and MD->PDF conversions', async () => {
     const rImg = await fetch(`${baseUrl}/api/sample/sample-poster-png`, { method: 'POST', headers: authHeaders() });
     const { file: imgFile } = await rImg.json();
     const imgResults = await Promise.all(
