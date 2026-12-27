@@ -4,7 +4,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
 import { nanoid } from 'nanoid';
 import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
-import sharp from 'sharp';
+import sharp, { type Sharp } from 'sharp';
 import JSZip from 'jszip';
 import type {
   ArchiveEntryInfo,
@@ -16,11 +16,11 @@ import type {
 } from '../../shared/types.js';
 import { zipDate } from './archiveEngine.js';
 import { parsePdfPageRange } from '../../shared/pdfRange.js';
-import { pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
+import { embedJpeg, embedOriginalJpeg, pictureSizeInPoints, type OriginalJpeg } from './pdfImagePage.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import { compressImagesInPlace } from './pdfImageCompressor.js';
 import { plainFailure } from './plainFailure.js';
-import { PdfPageCollector, dropUnreachableObjects } from './pdfPageCopy.js';
+import { isSigned, PdfPageCollector, dropUnreachableObjects } from './pdfPageCopy.js';
 import { PdfPasswordRequiredError, withPdfDocument } from './pdfiumEngine.js';
 
 export interface PdfToolboxResult {
@@ -87,6 +87,8 @@ async function pause(signal?: AbortSignal): Promise<void> {
   assertNotCancelled(signal);
 }
 
+const signedNotice = (what: string): string => `${what}带有数字签名，内容一改动签名就会失效；需要有效签名时请用原文件`;
+
 /**
  * Load a PDF into pdf-lib for page-level editing. pdf-lib cannot decrypt, so encrypted files (and files whose
  * structure it cannot parse) are first rewritten by PDFium. Files that need a password to open are rejected.
@@ -139,6 +141,7 @@ export async function mergePdfs(
   onProgress?.(10, `正在初始化合并管线 (${inputs.length} 份 PDF)`);
 
   const merged = await PdfPageCollector.create();
+  const signed: string[] = [];
   let totalPages = 0;
 
   for (let i = 0; i < inputs.length; i++) {
@@ -148,6 +151,7 @@ export async function mergePdfs(
     const srcDoc = await loadPdfForEditing(bytes).catch((err) => {
       throw err instanceof PdfPasswordRequiredError ? new PdfPasswordRequiredError(item.originalName) : err;
     });
+    if (isSigned(srcDoc)) signed.push(item.originalName);
     const indices = srcDoc.getPageIndices();
     await merged.addPages(srcDoc, indices, () => pause(signal));
     totalPages += indices.length;
@@ -173,8 +177,27 @@ export async function mergePdfs(
       entries: inputs.length,
       format: 'PDF',
     },
+    warnings: signed.length > 0 ? [signedNotice(signed.join('、'))] : undefined,
     commandSummary: `pdf-merge inputs=${inputs.length} pages=${totalPages}`,
   };
+}
+
+/** From this quality on, photos go into a PDF as they are. */
+const ORIGINAL_JPEG_QUALITY = 85;
+
+/** The picture goes into the PDF as it is, so nothing else would notice that half of it is missing. */
+async function readWholeJpeg(filePath: string): Promise<Buffer> {
+  await sharp(filePath).resize(64, 64, { fit: 'inside' }).toBuffer();
+  return fs.readFile(filePath);
+}
+
+async function embedEncoded(doc: PDFDocument, pipeline: Sharp, encoding: 'png' | number): Promise<Omit<OriginalJpeg, 'density'>> {
+  const { data, info } = await (encoding === 'png'
+    ? pipeline.png({ compressionLevel: 7 })
+    : pipeline.flatten({ background: '#ffffff' }).jpeg({ quality: encoding, mozjpeg: true })
+  ).toBuffer({ resolveWithObject: true });
+  const image = await (encoding === 'png' ? doc.embedPng(data) : embedJpeg(doc, data));
+  return { width: info.width, height: info.height, draw: (page, box) => page.drawImage(image, box) };
 }
 
 /**
@@ -232,40 +255,23 @@ export async function imagesToPdf(
 
       for (let sourcePage = 0; sourcePage < pageCount; sourcePage++) {
         assertNotCancelled(signal);
-        const pipeline = sharp(srcPath, { density, page: sourcePage }).autoOrient();
-        let embedded;
-        let imgW: number;
-        let imgH: number;
-
-        if (usePng) {
-          const { data, info } = await pipeline.png({ compressionLevel: 7 }).toBuffer({ resolveWithObject: true });
-          imgW = info.width || 800;
-          imgH = info.height || 600;
-          embedded = await pdfDoc.embedPng(data);
-        } else {
-          const { data, info } = await pipeline
-            .flatten({ background: '#ffffff' })
-            .jpeg({ quality, mozjpeg: true })
-            .toBuffer({ resolveWithObject: true });
-          imgW = info.width || 800;
-          imgH = info.height || 600;
-          embedded = await embedJpeg(pdfDoc, data);
-        }
+        // Encoding a photo again takes seconds and costs quality; only a smaller file is worth that
+        const original =
+          imgInput.sourceFormat === 'jpg' && (usePng || quality >= ORIGINAL_JPEG_QUALITY)
+            ? await embedOriginalJpeg(pdfDoc, await readWholeJpeg(srcPath), { stripMetadata: true })
+            : null;
+        const picture = original ?? (await embedEncoded(pdfDoc, sharp(srcPath, { density, page: sourcePage }).autoOrient(), usePng ? 'png' : quality));
 
         if (pageSize === 'original') {
-          const size = pictureSizeInPoints(imgW / oversampling, imgH / oversampling, oversampling > 1 ? undefined : imageMeta.density);
-          pdfDoc.addPage([size.width, size.height]).drawImage(embedded, { x: 0, y: 0, ...size });
+          const size = pictureSizeInPoints(picture.width / oversampling, picture.height / oversampling, oversampling > 1 ? undefined : imageMeta.density);
+          picture.draw(pdfDoc.addPage([size.width, size.height]), { x: 0, y: 0, ...size });
         } else {
           const [pageW, pageH] = pageSize === 'Letter' ? [612, 792] : [595.28, 841.89];
-          const page = pdfDoc.addPage([pageW, pageH]);
           const availW = Math.max(32, pageW - margin * 2);
           const availH = Math.max(32, pageH - margin * 2);
-          const scale = Math.min(availW / imgW, availH / imgH);
-          const drawW = imgW * scale;
-          const drawH = imgH * scale;
-          const x = (pageW - drawW) / 2;
-          const y = (pageH - drawH) / 2;
-          page.drawImage(embedded, { x, y, width: drawW, height: drawH });
+          const scale = Math.min(availW / picture.width, availH / picture.height);
+          const [width, height] = [picture.width * scale, picture.height * scale];
+          picture.draw(pdfDoc.addPage([pageW, pageH]), { x: (pageW - width) / 2, y: (pageH - height) / 2, width, height });
         }
       }
     } catch (err) {
@@ -336,6 +342,7 @@ export async function splitPdf(
 
   const { pages, zeroBasedIndices, segments } = parsed.value;
   const stem = originalName.replace(/\.pdf$/i, '') || 'document';
+  const warnings = isSigned(srcDoc) ? [signedNotice('原文件')] : undefined;
 
   if (splitMode === 'extract') {
     assertNotCancelled(signal);
@@ -355,6 +362,7 @@ export async function splitPdf(
         pages: pages.length,
         format: 'PDF',
       },
+      warnings,
       commandSummary: `pdf-split mode=extract range="${options.pageRange || 'all'}" (${pages.length}/${totalPages} pages)`,
     };
   }
@@ -419,6 +427,7 @@ export async function splitPdf(
       format: 'ZIP',
     },
     archiveEntries,
+    warnings,
     commandSummary: `pdf-split mode=${splitMode} range="${options.pageRange || 'all'}" files=${archiveEntries.length}`,
   };
 }
@@ -449,19 +458,20 @@ export async function compressPdf(
   const totalPages = doc.getPageCount();
   if (totalPages < 1) throw new Error('源 PDF 不包含任何有效页面');
 
-  const changedImages = await compressImagesInPlace(
+  const pictures = await compressImagesInPlace(
     doc,
     { dpi, quality, grayscale },
     (done, total) => onProgress?.(15 + Math.round((done / total) * (options.rasterize ? 30 : 75)), `正在压缩第 ${done + 1}/${total} 张图片`),
     () => assertNotCancelled(signal)
   );
   let result = await saveCompact(doc);
-  let engineUsed = changedImages > 0 ? `Image Recompression (${settings})` : 'Lossless Structural Rebuild';
+  let engineUsed = pictures.changed > 0 ? `Image Recompression (${settings})` : 'Lossless Structural Rebuild';
 
   if (options.rasterize) {
     const raster = await rasterizePages(srcBytes, { dpi, quality, grayscale }, onProgress, signal);
     if (grayscale || raster.length < result.length) {
       result = raster;
+      Object.assign(pictures, { untouched: 0, untouchedBytes: 0 });
       engineUsed = `PDFium + MozJPEG (${settings})`;
     }
   }
@@ -474,6 +484,15 @@ export async function compressPdf(
   if (!mustKeep) engineUsed = 'Unchanged (already compact)';
   await fs.writeFile(outputPath, mustKeep ? result : srcBytes);
 
+  const warnings: string[] = [];
+  if (!mustKeep) warnings.push('这份 PDF 已经足够紧凑，没有可压缩的空间，输出与源文件相同');
+  if (pictures.untouched > 0 && grayscale) {
+    warnings.push(`有 ${pictures.untouched} 张图片用的是印刷颜色或特殊格式，没有变成黑白；打开“整页变成图片”就能全部变黑白`);
+  } else if (pictures.untouchedBytes > result.length / 5) {
+    warnings.push(`有 ${pictures.untouched} 张图片用的是印刷颜色或特殊格式，保持了原样；想再小一些，可以打开“整页变成图片”`);
+  }
+  if (mustKeep && isSigned(doc)) warnings.push(signedNotice('原文件'));
+
   onProgress?.(100, `PDF 压缩完成 (${totalPages} 页)`);
   return {
     outputPath,
@@ -484,8 +503,8 @@ export async function compressPdf(
       pages: totalPages,
       format: 'PDF',
     },
-    warnings: mustKeep ? undefined : ['这份 PDF 已经足够紧凑，没有可压缩的空间，输出与源文件相同'],
-    commandSummary: `pdf-compress dpi=${dpi} q=${quality}${grayscale ? ' grayscale=1' : ''}${options.rasterize ? ' rasterize=1' : ''} images=${changedImages} pages=${totalPages}`,
+    warnings,
+    commandSummary: `pdf-compress dpi=${dpi} q=${quality}${grayscale ? ' grayscale=1' : ''}${options.rasterize ? ' rasterize=1' : ''} images=${pictures.changed} pages=${totalPages}`,
   };
 }
 

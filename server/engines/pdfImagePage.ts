@@ -1,7 +1,7 @@
-import { degrees, type PDFDocument, type PDFImage } from 'pdf-lib';
+import { degrees, type PDFDocument, type PDFImage, type PDFPage } from 'pdf-lib';
 import sharp from 'sharp';
 
-/** Clockwise page rotation that shows a JPEG upright. Mirrored orientations have to be re-encoded instead. */
+/** Clockwise rotation that shows a JPEG upright. Mirrored orientations have to be re-encoded instead. */
 const PAGE_ROTATION: Record<number, number> = { 1: 0, 3: 180, 6: 90, 8: 270 };
 
 function isSrgbProfile(icc: Buffer): boolean {
@@ -9,7 +9,7 @@ function isSrgbProfile(icc: Buffer): boolean {
 }
 
 /**
- * Page rotation with which the JPEG can go into a PDF untouched, or null when its pixels have to be converted first:
+ * Rotation with which the JPEG can go into a PDF untouched, or null when its pixels have to be converted first:
  * CMYK and wide-gamut pictures would show wrong colours, because the PDF image carries no colour profile.
  */
 async function originalJpegRotation(jpeg: Buffer): Promise<number | null> {
@@ -59,19 +59,54 @@ export function embedJpeg(doc: PDFDocument, jpeg: Buffer): Promise<PDFImage> {
   return doc.embedJpg(new Uint8Array(jpeg));
 }
 
-/** Adds a page showing the JPEG exactly as it is stored, without a new round of compression. */
+/** A JPEG in a PDF exactly as it is stored, without a new round of compression. */
+export interface OriginalJpeg {
+  /** Size in pixels as it is meant to be seen, turned upright. */
+  width: number;
+  height: number;
+  density?: number;
+  draw(page: PDFPage, box: { x: number; y: number; width: number; height: number }): void;
+}
+
+/** Null when the picture cannot be shown without converting its pixels first. */
+export async function embedOriginalJpeg(
+  doc: PDFDocument,
+  jpeg: Buffer,
+  options: { stripMetadata?: boolean } = {}
+): Promise<OriginalJpeg | null> {
+  const rotation = await originalJpegRotation(jpeg);
+  if (rotation === null) return null;
+  const { density } = await sharp(jpeg).metadata();
+  const image = await embedJpeg(doc, options.stripMetadata ? withoutJpegMetadata(jpeg) : jpeg);
+  const isTurned = rotation % 180 !== 0;
+  return {
+    width: isTurned ? image.height : image.width,
+    height: isTurned ? image.width : image.height,
+    density,
+    draw(page, { x, y, width, height }) {
+      // It turns around its lower left corner, which has to go to where that corner ends up
+      const right = rotation === 180 || rotation === 270;
+      const up = rotation === 90 || rotation === 180;
+      page.drawImage(image, {
+        x: right ? x + width : x,
+        y: up ? y + height : y,
+        width: isTurned ? height : width,
+        height: isTurned ? width : height,
+        rotate: degrees(-rotation),
+      });
+    },
+  };
+}
+
+/** Adds a page of the size of the JPEG. */
 export async function addOriginalJpegPage(
   doc: PDFDocument,
   jpeg: Buffer,
   options: { stripMetadata?: boolean } = {}
 ): Promise<{ width: number; height: number } | null> {
-  const rotation = await originalJpegRotation(jpeg);
-  if (rotation === null) return null;
-  const { density } = await sharp(jpeg).metadata();
-  const image = await embedJpeg(doc, options.stripMetadata ? withoutJpegMetadata(jpeg) : jpeg);
-  const size = pictureSizeInPoints(image.width, image.height, density);
-  const page = doc.addPage([size.width, size.height]);
-  page.drawImage(image, { x: 0, y: 0, ...size });
-  page.setRotation(degrees(rotation));
-  return rotation % 180 === 0 ? size : { width: size.height, height: size.width };
+  const picture = await embedOriginalJpeg(doc, jpeg, options);
+  if (!picture) return null;
+  const size = pictureSizeInPoints(picture.width, picture.height, picture.density);
+  picture.draw(doc.addPage([size.width, size.height]), { x: 0, y: 0, ...size });
+  return size;
 }

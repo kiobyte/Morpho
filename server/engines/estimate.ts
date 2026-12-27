@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import sharp from 'sharp';
 import type { ConversionOptions } from '../../shared/types.js';
-import { computeCropRect, encodeAs, normalizeInputForSharp, parseCropAspectRatio } from './imageEngine.js';
+import { computeCropRect, encodeAs, normalizeInputForSharp, parseCropAspectRatio, PHOTO_FORMATS } from './imageEngine.js';
 
 /** Formats whose size depends on what the picture shows. */
 const ESTIMATED = ['jpg', 'png', 'webp', 'avif'];
@@ -96,7 +96,7 @@ export async function estimateImageSizes(
   const sizes = await Promise.all(
     wanted.map(async (target) => {
       const raw = sharp(taken.pixels, { raw: { width: taken.width, height: taken.height, channels: taken.channels } });
-      const { length } = await encodeAs(raw, target, quality, options).toBuffer();
+      const { length } = await encodeAs(raw, target, quality, options, { isPhoto: PHOTO_FORMATS.has(sourceFormat) }).toBuffer();
       const size = Math.round(length * taken.share);
       return [target, options.targetSizeKB ? Math.min(size, options.targetSizeKB * 1024) : size] as const;
     })

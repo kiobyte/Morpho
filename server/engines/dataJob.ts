@@ -17,18 +17,19 @@ export async function runDataJob(
   options: ConversionOptions,
   tempDir: string,
   onProgress?: (percent: number, message: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  documentName?: string
 ): Promise<DataConvertResult> {
   if (signal?.aborted) throw new ConversionCancelledError();
   const { size } = await fs.stat(inputPath);
   if (size > (sourceFormat === 'xlsx' ? PACKED_LONG_JOB_BYTES : LONG_JOB_BYTES)) {
     const result = await runInOwnProcess<DataConvertResult>(
-      { engine: 'data', inputPath, sourceFormat, targetFormat, outputPath, options, tempDir },
+      { engine: 'data', inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, documentName },
       () => '这份表格太大，内存不够，没有转换成。可以把它分成几份再转',
       onProgress,
       signal
     );
     if (result) return result;
   }
-  return convertData(inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, onProgress, signal);
+  return convertData(inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, onProgress, signal, documentName);
 }

@@ -179,21 +179,42 @@ export class PdfiumDocument {
       const textPage = m.FPDFText_LoadPage(page);
       if (!textPage) return '';
       const box = rt.wasmExports.malloc(32);
+      /** The room a character takes in its line, which is the same height for a dot and a letter. */
+      const roomOf = (i: number): TextRoom | null => {
+        if (!m.FPDFText_GetLooseCharBox(textPage, i, box)) return null;
+        const [left, top, right, bottom] = [0, 4, 8, 12].map((at) => rt.getValue(box + at, 'float'));
+        return { left, top, right, bottom };
+      };
       try {
         const lines: TextLine[] = [];
         let line = newLine();
+        let last = -1; // the character before this one that can be seen
+        let between = '';
         const total = m.FPDFText_CountChars(textPage);
         for (let i = 0; i < total; i++) {
           const code = m.FPDFText_GetUnicode(textPage, i);
           if (code === 0x0a || code === 0x0d) {
-            if (line.text) lines.push(line);
-            line = newLine();
+            if (line.text) between = '\n';
             continue;
           }
           if (code === 0 || code === 0xfffe || code === 0xffff) continue;
+          if (code === 0x20 && !between && line.text && m.FPDFText_IsGenerated(textPage, i) === 1) {
+            between = ' ';
+            continue;
+          }
+          if (between && code > 0x20) {
+            between = betweenRooms(last < 0 ? null : roomOf(last), roomOf(i), between);
+            if (between === '\n') {
+              lines.push(line);
+              line = newLine();
+            } else if (!line.text.endsWith(' ')) line.text += between;
+            between = '';
+          }
           // PDFium marks a hyphen it inserted at a line break as U+0002
           line.text += code === 0x02 ? '-' : String.fromCodePoint(code);
-          if (code > 0x20 && m.FPDFText_GetCharBox(textPage, i, box, box + 8, box + 16, box + 24)) {
+          if (code > 0x20) {
+            last = i;
+            if (!m.FPDFText_GetCharBox(textPage, i, box, box + 8, box + 16, box + 24)) continue;
             line.bottom = Math.min(line.bottom, rt.getValue(box + 16, 'double'));
             line.top = Math.max(line.top, rt.getValue(box + 24, 'double'));
             line.fontSize = Math.max(line.fontSize, m.FPDFText_GetFontSize(textPage, i));
@@ -287,6 +308,26 @@ interface TextLine {
   top: number;
   bottom: number;
   fontSize: number;
+}
+
+interface TextRoom {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/**
+ * What stands between two characters. On pages with little text PDFium can take the columns of a table for vertical
+ * writing. It then breaks lines between neighbours, and runs lines together.
+ */
+function betweenRooms(before: TextRoom | null, after: TextRoom | null, found: string): string {
+  if (!before || !after) return found;
+  const height = Math.min(before.top - before.bottom, after.top - after.bottom);
+  const shared = Math.min(before.top, after.top) - Math.max(before.bottom, after.bottom);
+  const gap = after.left - before.right;
+  if (found === '\n') return shared > height * 0.6 && gap > -height * 0.1 ? (gap < height * 0.15 ? '' : ' ') : found;
+  return shared <= 0 && after.top < before.top && after.left < before.right ? '\n' : found;
 }
 
 const newLine = (): TextLine => ({ text: '', top: -Infinity, bottom: Infinity, fontSize: 0 });

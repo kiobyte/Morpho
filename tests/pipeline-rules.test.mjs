@@ -60,6 +60,27 @@ describe('Pipelines', () => {
     assert.ok(res.error);
   });
 
+  it('goes on with the other files when one is damaged', async () => {
+    const paths = [];
+    for (let i = 0; i < 5; i++) {
+      const file = path.join(work, `many-${i}.png`);
+      const picture = await sharp({ create: { width: 60, height: 60, channels: 3, background: { r: i * 40, g: 90, b: 90 } } }).png().toBuffer();
+      // Cut off after the header, so that it still counts as a picture
+      await fs.writeFile(file, i === 1 ? picture.subarray(0, 60) : picture);
+      paths.push(file);
+    }
+    const { files } = await post('/api/register-paths', { paths });
+    const steps = [{ id: 's1', type: 'image-convert', targetFormat: 'webp' }];
+    const { run } = await post('/api/pipelines/run', { uploadIds: files.map((f) => f.id), steps });
+    assert.deepEqual(run.outputs.map((o) => o.originalName ?? path.parse(o.savedPath).name).map((name) => name.match(/many-\d/)[0]), ['many-0', 'many-2', 'many-3', 'many-4']);
+    assert.deepEqual(run.failedFiles.map((f) => f.name), ['many-1.png']);
+    assert.ok(run.failedFiles[0].error);
+
+    const alone = await post('/api/pipelines/run', { uploadIds: [files[1].id], steps });
+    assert.ok(alone.status >= 400);
+    assert.equal(alone.error, run.failedFiles[0].error);
+  });
+
   it('saves each result next to its own source', async () => {
     const { run } = await post('/api/pipelines/run', {
       uploadIds: ids.slice(0, 2),

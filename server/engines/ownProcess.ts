@@ -18,6 +18,8 @@ export interface EngineJob {
   outputPath: string;
   options: ConversionOptions;
   tempDir: string;
+  /** The name the user knows the file by. */
+  documentName?: string;
 }
 
 export type WorkerRequest =

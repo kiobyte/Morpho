@@ -479,6 +479,11 @@ function Results({ pipeline, conv, onInspect }: { pipeline: PipelineStore; conv:
           <h2 className="pb-2 text-[21px] font-extrabold tracking-[-0.01em]">
             {tr(`得到 ${result.outputs.length} 个文件，用时 ${seconds(result.totalDurationMs)}`, `${plural(result.outputs.length, 'file')} in ${seconds(result.totalDurationMs)}`)}
           </h2>
+          {result.failedFiles.map(({ name, error }, i) => (
+            <p key={i} className="copyable pb-2 text-bad">
+              {tr(`${name} 没有转好：${said(error)}`, `${name} was not converted: ${said(error)}`)}
+            </p>
+          ))}
           {result.skippedFiles.length > 0 && (
             <p className="pb-2 text-warn">
               {tr(

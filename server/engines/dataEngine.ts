@@ -15,6 +15,7 @@ import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { EXACT_YAML, parseJson, toJson } from './exactNumbers.js';
 import { countUncalculated, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
+import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 import { generateTypeScript } from './typeInference.js';
 import { buildXml, parseXml, reformatXml } from './xmlText.js';
@@ -299,7 +300,7 @@ async function printTables(
     for (const [i, { landscape, cells, body }] of prints.entries()) {
       if (signal?.aborted) throw new ConversionCancelledError();
       const html = `<!doctype html>
-<html lang="zh-CN">
+${htmlOpening(body.join(''))}
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(title)}</title>
@@ -349,7 +350,7 @@ function generateHtmlTables(tables: DataTable[], title: string, theme: Conversio
     .join('\n  ');
 
   return `<!doctype html>
-<html lang="zh-CN">
+${htmlOpening(body)}
 <head>
 <meta charset="utf-8" />
 <title>${escapeHtml(title)}</title>
@@ -633,8 +634,10 @@ export async function convertData(
   options: ConversionOptions,
   tempDir: string,
   onProgress?: (pct: number, msg: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  documentName = path.basename(inputPath)
 ): Promise<DataConvertResult> {
+  const title = documentName.replace(/\.[^.]+$/, '');
   onProgress?.(20, `解析 ${sourceFormat.toUpperCase()} 结构化语法树`);
   const pretty = options.pretty ?? true;
   const indent = options.indent ?? 2;
@@ -699,7 +702,7 @@ export async function convertData(
         for (const table of parts) {
           const ws = toSheet(table, () => cut++);
           if (sourceFormat === 'csv' || sourceFormat === 'tsv') applyExcelNumbers(ws, table);
-          XLSX.utils.book_append_sheet(wb, ws, sheetName(table.name || 'MutaboData', used));
+          XLSX.utils.book_append_sheet(wb, ws, sheetName(table.name || title, used));
         }
         if (parts.length > 1) {
           warnings.push(`表格有 ${whole.rows.length} 行，Excel 一个工作表最多 ${EXCEL_LIMITS.rows} 行，已分到 ${parts.length} 个工作表`);
@@ -752,7 +755,7 @@ export async function convertData(
   }
 
   if (targetFormat === 'pdf') {
-    await printTables(tables, `Data Export (${sourceFormat.toUpperCase()})`, outputPath, options, tempDir, warnings, onProgress, signal);
+    await printTables(tables, title, outputPath, options, tempDir, warnings, onProgress, signal);
     onProgress?.(100, 'PDF 数据报表生成完成');
     return {
       outputPath,
@@ -838,7 +841,7 @@ export async function convertData(
       break;
     }
     case 'html':
-      outputText = generateHtmlTables(tables, `Mutabo Table (${sourceFormat.toUpperCase()})`, options.pdfTheme);
+      outputText = generateHtmlTables(tables, title, options.pdfTheme);
       break;
     case 'md':
       outputText = generateMarkdownTables(tables);
