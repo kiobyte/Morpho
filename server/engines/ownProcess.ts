@@ -95,6 +95,7 @@ function start<Result>(
     child.on('message', (message: WorkerMessage<Result>) => {
       switch (message.type) {
         case 'ready':
+          if (signal?.aborted) break;
           started = true;
           send({ type: 'start', job, managedBinDir: getManagedBinDir(), canPrint: Boolean(print) });
           break;
@@ -118,7 +119,7 @@ function start<Result>(
     });
     child.on('error', () => {
       if (child.pid === undefined) workers.delete(child);
-      if (!started) settle(() => resolve(null));
+      if (!started) settle(() => signal?.aborted ? reject(new ConversionCancelledError()) : resolve(null));
     });
     child.on('exit', (code, exitSignal) => {
       clearTimeout(grace);
@@ -145,6 +146,8 @@ export async function runInOwnProcess<Result>(
   const tempDir = path.join(job.tempDir, `${job.engine}-${nanoid(8)}`);
   await fs.mkdir(tempDir, { recursive: true });
   try {
+    // Cancellation during setup predates the abort listener in start(). Do not launch an orphan job.
+    if (signal?.aborted) throw new ConversionCancelledError();
     return await start<Result>({ ...job, tempDir }, crashed, onProgress, signal);
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});

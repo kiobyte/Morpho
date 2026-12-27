@@ -1,6 +1,7 @@
 // Files are recognized for what they are, keep their names, and lose nothing on the way through.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { ChildProcess } from 'node:child_process';
 import { hasVorbis } from './helpers/ffmpeg.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -14,6 +15,7 @@ import * as XLSX from 'xlsx';
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { packSingleFileToArchive } from '../dist-server/server/engines/archiveEngine.js';
 import { runFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
+import { runInOwnProcess } from '../dist-server/server/engines/ownProcess.js';
 import { probeStreams } from '../dist-server/server/engines/mediaStreams.js';
 import { sniffFileFormat } from '../dist-server/server/registry/fileSniffer.js';
 import { formatOutputFilename } from '../dist-server/shared/namingTemplate.js';
@@ -108,7 +110,12 @@ describe('File detection', () => {
 
 describe('Pictures', () => {
   let c;
-  before(async () => (c = await createConverter('pictures')));
+  let largePhoto;
+  before(async () => {
+    c = await createConverter('pictures');
+    largePhoto = path.join(c.work, 'large.jpg');
+    await sharp({ create: { width: 5000, height: 3600, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 40 } } }).jpeg().toFile(largePhoto);
+  });
   after(() => c.dispose());
   const pageSize = async (bytes) => {
     const { width, height } = (await PDFDocument.load(bytes)).getPage(0).getSize();
@@ -160,23 +167,49 @@ describe('Pictures', () => {
     }
   });
 
-  it('really stops a long encoding when it is cancelled', async () => {
-    const file = path.join(c.work, 'large.jpg');
-    await sharp({ create: { width: 5000, height: 3600, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 40 } } }).jpeg().toFile(file);
-    const upload = await c.manager.registerUpload(file, 'large.jpg', 'jpg', '');
+  it('does not start a worker if cancelled while preparing its directory', async (t) => {
+    const controller = new AbortController();
+    const spawn = t.mock.method(ChildProcess.prototype, 'spawn');
+    const pending = runInOwnProcess({
+      engine: 'image', sourceFormat: 'jpg', targetFormat: 'avif', options: {},
+      tempDir: c.manager.tempRoot, inputPath: path.join(c.work, 'unused.jpg'), outputPath: path.join(c.work, 'unused.avif'),
+    }, String, undefined, controller.signal);
+    controller.abort();
+    await assert.rejects(pending, { name: 'ConversionCancelledError' });
+    assert.equal(spawn.mock.callCount(), 0);
+    assert.deepEqual((await fs.readdir(c.manager.tempRoot)).filter(f => f.startsWith('image-')), []);
+  });
+
+  it('really stops a long encoding when it is cancelled', { timeout: 60_000 }, async (t) => {
+    const upload = await c.manager.registerUpload(largePhoto, 'large.jpg', 'jpg', '');
+    const encoding = Promise.withResolvers();
+    const started = ({ progress, stageMessage }) => {
+      if (progress < 100 && stageMessage.includes('AVIF')) encoding.resolve('encoding');
+    };
+    c.manager.events.on('job-large', started);
+    t.after(() => c.manager.events.off('job-large', started));
     const run = c.manager.runConversion(upload.id, 'avif', {}, 'job-large').then(() => 'finished', (err) => err.name);
-    await new Promise((r) => setTimeout(r, 1500));
-    const cancelled = Date.now();
-    assert.equal(c.manager.cancelJob('job-large'), true);
+    assert.equal(await Promise.race([encoding.promise, run]), 'encoding');
+
+    // Advance only the cancellation deadline. Use the real kill and wait for the OS to reap the worker.
+    const kill = t.mock.method(ChildProcess.prototype, 'kill');
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    try {
+      assert.equal(c.manager.cancelJob('job-large'), true);
+      t.mock.timers.tick(1999);
+    } finally {
+      t.mock.timers.reset();
+    }
+    const stop = kill.mock.calls.find(call => call.arguments[0] === 'SIGKILL');
+    assert.ok(stop?.result, 'the running encoder must receive a termination signal within two seconds');
     assert.equal(await run, 'ConversionCancelledError');
-    assert.ok(Date.now() - cancelled < 2000);
+    assert.ok(stop.this.exitCode !== null || stop.this.signalCode !== null, 'the encoder is still running');
     assert.deepEqual(await fs.readdir(c.manager.outputsDir).then((l) => l.filter((f) => f.includes('large'))), []);
     assert.deepEqual((await fs.readdir(c.manager.tempRoot)).filter((f) => f.startsWith('image-')), []);
   });
 
   it('gets the same result from the separate process', async () => {
-    const file = path.join(c.work, 'large.jpg');
-    const { bytes, result } = await c.convert('large.jpg', file, 'jpg', { targetSizeKB: 900, width: 2600 });
+    const { bytes, result } = await c.convert('large.jpg', largePhoto, 'jpg', { targetSizeKB: 900, width: 2600 });
     assert.equal((await sharp(bytes).metadata()).width <= 2600, true);
     assert.ok(result.outputSize <= 900 * 1024);
   });
