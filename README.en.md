@@ -27,9 +27,12 @@ Nothing is uploaded. No account, no ads.
 - **Drop it in and convert**: pick a format with the mouse wheel, the arrow keys, by dragging, or just type its name. For pictures you see roughly how large the result will be before you start.
 - **Compare right away**: the original and the result side by side, or only what differs. Listen to sounds in sync, leaf through PDFs, read text and data in two columns.
 - **Quick wheel**: select files in File Explorer and press `Alt+Q`. A wheel opens around them; click a format and it is done. Several files at once are fine, even of different kinds.
+- **Menu of files**: right-click one or more files in File Explorer and choose "Convert with Mutabo".
 - **Pipelines**: put several steps in a row, such as "crop to a square, squeeze to 200 KB, pack as ZIP".
 - **Watched folders**: "when a picture appears in this folder, make it a WEBP". New files are converted by themselves, even with the window closed.
 - **PDF tools**: merge, split and compress, and read the text of scans offline.
+- **Video and audio**: squeeze to a size you choose, such as 25 MB; turn, crop, change the volume, cut out a part, or join several into one.
+- **Files with a password**: type it in and PDFs and archives convert like any other. The password is used this once and never saved.
 - **Graphics card support**: encode video with NVENC, QSV or AMF, or change only the container without compressing again.
 - **Command line**: the same engine for your scripts, see the [command line guide](docs/CLI.md) (in Chinese).
 
@@ -73,12 +76,12 @@ The app comes in English and Chinese; you can switch in the settings.
 
 | Kind | Formats | Read only |
 | --- | --- | --- |
-| Pictures | PNG, JPG, WebP, AVIF, GIF, TIFF, BMP, ICO, SVG, TGA, PPM, QOI, JP2 | HEIF |
-| Video | MP4, WebM, MKV, MOV, AVI, FLV, APNG, WMV, OGV, M4V, TS, 3GP | |
-| Audio | MP3, WAV, FLAC, AAC, M4A, OGG, OPUS, AIFF, AC3, WMA, MP2, AMR | |
-| Documents and subtitles | PDF, DOCX, Markdown, HTML, TXT, SRT, WebVTT, ASS | PPTX, DOC, ODT, RTF |
+| Pictures | PNG, JPG, WebP, AVIF, GIF, TIFF, BMP, ICO, SVG, TGA, PPM, QOI, JP2 | HEIF, PSD, camera RAW (CR2, NEF, ARW, DNG and others) |
+| Video | MP4, WebM, MKV, MOV, AVI, FLV, APNG, WMV, OGV, M4V, TS, 3GP | MPG, VOB, RMVB, MXF |
+| Audio | MP3, WAV, FLAC, AAC, M4A, OGG, OPUS, AIFF, AC3, WMA, MP2, AMR | APE, WV, DSD, CAF, MKA |
+| Documents and subtitles | PDF, DOCX, Markdown, HTML, TXT, SRT, WebVTT, ASS | PPTX, DOC, ODT, RTF, EPUB |
 | Data and spreadsheets | JSON, YAML, TOML, XML, CSV, TSV, XLSX, NDJSON, INI, .env | |
-| Archives | ZIP, TAR, TAR.GZ, GZ, 7Z | RAR |
+| Archives | ZIP, TAR, TAR.GZ, GZ, 7Z | RAR, XZ, BZ2, ZST, ISO, CAB |
 | Code and encodings | CSS, Base64, hex dump; can also make SQL, TypeScript types, data URIs, checksums and ASCII art | |
 
 Some formats need a separate program. If it is missing, Mutabo tells you when it is needed:
@@ -86,7 +89,7 @@ Some formats need a separate program. If it is missing, Mutabo tells you when it
 | Program | Used for | How to get it |
 | --- | --- | --- |
 | FFmpeg | Video and audio | One click in Mutabo |
-| 7-Zip | 7Z and RAR | One click in Mutabo |
+| 7-Zip | 7Z, RAR, XZ, BZ2, ISO and CAB, and archives with a password | One click in Mutabo |
 | LibreOffice | PPTX, DOC, ODT | [Install it yourself](https://www.libreoffice.org/) |
 
 ## Privacy and security
@@ -149,7 +152,7 @@ pnpm run dev
 | Command | What it does |
 | --- | --- |
 | `pnpm run dev` | Development mode with live reload |
-| `pnpm test` | Type check, build and all tests |
+| `pnpm test` | Code checks, build and all tests |
 | `pnpm run dist:installer` | Builds the Windows installer and the portable versions |
 
 Made with Electron, React 19, TypeScript, Vite, Express and WebGL2.
