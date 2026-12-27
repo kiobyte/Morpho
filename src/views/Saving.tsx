@@ -89,8 +89,10 @@ export function NamingField({ value, disabled, onChange }: { value: string; disa
       placeholder={templateInWords(DEFAULT_NAMING_TEMPLATE, lang)}
       onChange={({ target }) => {
         const next = templateFromWords(target.value);
-        const before = target.value.slice(0, target.selectionStart ?? undefined);
-        cursor.current = templateInWords(next, lang) === target.value ? null : templateInWords(templateFromWords(before), lang).length;
+        const words = templateInWords(next, lang);
+        // What follows the cursor stays, but for the rest of a part that was completed from within
+        const after = target.value.slice(target.selectionStart ?? undefined).replace(/^[a-zA-Z\u4e00-\u9fff]*(?=(?::0?\d+)?\})/, '');
+        cursor.current = words === target.value ? null : words.length - templateInWords(templateFromWords(after), lang).length;
         onChange(next);
       }}
     />

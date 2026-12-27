@@ -251,8 +251,6 @@ export function useConverter() {
   const listsRef = useRef<List[]>([{ gone: false }]);
   /** Brings back the list that was emptied last. */
   const undoRef = useRef<{ run: () => void; until: number } | null>(null);
-  /** What a list that is gone would still have got. */
-  const unreadRef = useRef<Array<{ picked: Picked; target?: string }>>([]);
   /** Whether the page goes along with the files as they are converted, and which one it is at. Picking another one ends that. */
   const followRef = useRef<{ on: boolean; id: string | null }>({ on: false, id: null });
 
@@ -366,6 +364,7 @@ export function useConverter() {
   const addFiles = useCallback(
     async (picked: Picked, explicitTarget?: string, more = false) => {
       setUploading(true);
+      let list: List | undefined;
       try {
         const { files, skipped, rest } = await readFiles(
           picked,
@@ -373,9 +372,9 @@ export function useConverter() {
             addItems(batch.map((f) => hydrateUploaded(f, explicitTarget)), more);
             more = true;
           },
-          () => listsRef.current[listsRef.current.length - 1]
+          () => (list = listsRef.current[listsRef.current.length - 1])
         );
-        if (rest) unreadRef.current.push({ picked: rest, target: explicitTarget });
+        if (rest) (list!.unread ??= []).push({ picked: rest, target: explicitTarget });
         reportSkipped(files.length, skipped);
       } catch (err) {
         showToast(reasonOf(err, tr('没能读取文件', 'Could not read the files')), 'error');
@@ -616,8 +615,6 @@ export function useConverter() {
   const startOver = useCallback(() => {
     for (const list of listsRef.current) list.gone = true;
     listsRef.current = [{ gone: false }];
-    undoRef.current = null;
-    unreadRef.current = [];
     setConvertOnceRead(false);
     soundEngine.playClick(380);
     items.forEach((it) => stopJob(it.id));
@@ -640,7 +637,7 @@ export function useConverter() {
       setSelectedId(selectedId);
       setToast((now) => (now?.action ? null : now));
       soundEngine.playSnap();
-      for (const { picked, target } of unreadRef.current.splice(0)) void addFiles(picked, target, true);
+      for (const { picked, target } of lists.flatMap((list) => list.unread?.splice(0) ?? [])) void addFiles(picked, target, true);
     };
     undoRef.current = { run, until: Date.now() + UNDO_MS };
     showToast(tr(`清空了 ${items.length} 个文件`, `Took ${plural(items.length, 'file')} off the list`), 'info', { label: tr('撤销', 'Undo'), run: () => void takeBack() });
@@ -889,7 +886,9 @@ export function useConverter() {
   const convertQueue = useCallback(
     async (targets: UploadedFileItem[], asked: boolean) => {
       const at = selectedIdRef.current;
-      const follow = { on: targets.length > 1 && (asked || targets.some((it) => it.id === at)), id: at };
+      // Files that go on by themselves join those that are followed already
+      const joins = !asked && followRef.current.on;
+      const follow = joins ? followRef.current : { on: asked || (targets.length > 1 && targets.some((it) => it.id === at)), id: at };
       followRef.current = follow;
       targets.forEach((item) => cancelledItemIdsRef.current.delete(item.id));
       const listed = itemsRef.current;
@@ -916,7 +915,7 @@ export function useConverter() {
       // Whoever is at another file by now is left there
       const first = follow.on && itemsRef.current.find((it) => failures.has(it.id));
       if (first) setSelectedId(first.id);
-      follow.on = false;
+      if (!joins) follow.on = false;
       return { ...count, stopped: last === 'cancelled' };
     },
     [convertSingleItem]

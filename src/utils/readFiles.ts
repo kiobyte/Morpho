@@ -19,6 +19,8 @@ export interface ReadResult {
 /** The list that files are read for. It is `gone` once it was emptied, unless that is taken back. */
 export interface List {
   gone: boolean;
+  /** What it would still have got. */
+  unread?: Array<{ picked: Picked; target?: string }>;
 }
 
 /** Long lists are read in parts, a small one first, so that some files are there right away. The server takes at most 100 per upload. */

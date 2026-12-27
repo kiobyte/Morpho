@@ -18,11 +18,11 @@ export function keepFocusInside(e: KeyboardEvent<HTMLElement>) {
   to?.focus();
 }
 
-/** Gives the focus back to what had it before a layer opened or, when that is gone, to what the page shows now. */
-export function giveFocusBack(before: Element | null): void {
+/** Gives the focus back to what had it before a layer opened or, when that is gone, to what the page shows now. The `layer` is still there while it fades. */
+export function giveFocusBack(before: Element | null, layer: Element | null = null): void {
   if (before instanceof HTMLElement && before !== document.body && before.isConnected) before.focus({ preventScroll: true });
   const { activeElement } = document;
-  if (activeElement && activeElement !== document.body) return;
+  if (activeElement && activeElement !== document.body && !layer?.contains(activeElement)) return;
   const lands = document.querySelectorAll<HTMLElement>('main [data-land]');
   (lands[lands.length - 1] ?? document.querySelector<HTMLElement>('main'))?.focus({ preventScroll: true });
 }
@@ -119,8 +119,9 @@ export function Popover({
   useEffect(() => {
     if (!shown || !at) return;
     const button = anchor.current;
+    const layer = box.current;
     if (!box.current?.contains(document.activeElement)) box.current?.querySelector<HTMLElement>(focusable)?.focus({ preventScroll: true });
-    return () => giveFocusBack(button);
+    return () => giveFocusBack(button, layer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when it opens
   }, [shown, Boolean(at)]);
 
@@ -170,7 +171,8 @@ export function Dialog({
     const before = document.activeElement as HTMLElement | null;
     const target = box.current?.querySelector<HTMLElement>('[autofocus], textarea, input') ?? box.current?.querySelector<HTMLElement>(focusable);
     target?.focus({ preventScroll: true });
-    return () => giveFocusBack(before);
+    const layer = box.current;
+    return () => giveFocusBack(before, layer);
   }, [shown]);
 
   return createPortal(
