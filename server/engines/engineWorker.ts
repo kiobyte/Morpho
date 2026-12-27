@@ -13,7 +13,7 @@ process.on('disconnect', () => process.kill(process.pid, 'SIGKILL'));
 new Worker(
   `setInterval(() => {
     try {
-      process.kill(${process.ppid}, 0);
+      process.kill(${Number(process.argv[2])}, 0);
     } catch (err) {
       if (err.code === 'ESRCH') process.kill(process.pid, 'SIGKILL');
     }

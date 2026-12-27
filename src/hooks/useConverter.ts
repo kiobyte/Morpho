@@ -812,7 +812,10 @@ export function useConverter() {
   const convertQueue = useCallback(
     async (targets: UploadedFileItem[]) => {
       targets.forEach((item) => cancelledItemIdsRef.current.delete(item.id));
-      targets.forEach((item) => numberOf(item.id)); // in the order of the list
+      const listed = itemsRef.current;
+      // Without a result the numbers are in no name yet, and go by the order of the list as it is now
+      if (!listed.some((it) => it.result || abortControllersRef.current.has(it.id))) batchSeqRef.current.clear();
+      targets.forEach((item) => numberOf(item.id));
       const queue = [...targets];
       const count = { done: 0, failed: 0, cancelled: 0 };
       const worker = async () => {

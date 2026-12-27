@@ -43,7 +43,7 @@ function isMostlyIntact(text: string): boolean {
   return bad * 20 <= good;
 }
 
-/** So many different characters do not turn out to be sound UTF-8 by chance. */
+/** So many different characters do not turn out to be sound UTF-8 by chance, unless others next to them are not. */
 const TOO_MANY_BY_CHANCE = 13;
 
 /**
@@ -56,12 +56,13 @@ function maySayChinese(text: string): boolean {
   let inWords = 0;
   const different = new Set<string>();
   for (const { 0: letter, index } of text.matchAll(/[^\0-\x7f\ufffd]/g)) {
-    if (different.add(letter).size >= TOO_MANY_BY_CHANCE) return false;
+    different.add(letter);
     others++;
     if (ODD_LETTER.test(letter)) odd++;
     if (/[a-z]/.test(text.slice(Math.max(0, index - 1), index + 2))) inWords++;
   }
-  return odd > 0 && odd * 3 >= others && inWords * 2 <= others;
+  const broken = text.split('\ufffd').length - 1;
+  return different.size < TOO_MANY_BY_CHANCE + broken * 2 && odd > 0 && odd * 3 >= others && inWords * 2 <= others;
 }
 
 /** Accented letters of Western single-byte text stand alone between ASCII letters; Chinese bytes come in pairs. */
