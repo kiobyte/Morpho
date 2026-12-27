@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import http from 'node:http';
 import { nanoid } from 'nanoid';
+import { MAX_PREVIEW_PIXELS, pictureTooLarge } from '../shared/preview.js';
 import type {
   ConversionOptions,
   ConversionResult,
@@ -1164,13 +1165,43 @@ export async function startMutaboServer(options: {
     const output = kind === 'output' ? manager.outputs.get(id) : undefined;
     const filePath = upload?.filePath ?? output?.outputPath;
     const format = upload?.sourceFormat ?? output?.outputFormat;
-    if (!filePath || !format || !hasPicture(format) || !existsSync(filePath)) {
+    if (!filePath || !format || !hasPicture(format)) {
       res.status(404).end();
       return;
     }
+    const size = req.query.full === '1' ? 'full' : req.query.wide === '1' ? 'wide' : 'small';
+    const { page } = req.query;
+    let index = 0;
+    if (page !== undefined) {
+      if (upload?.sourceFormat !== 'pdf' || typeof page !== 'string' || !/^(0|[1-9]\d*)$/.test(page) || Number(page) >= (upload.metadata?.pages ?? 0)) {
+        res.status(404).end();
+        return;
+      }
+      index = Number(page);
+    }
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
     try {
-      const picture = await pictures.pictureOf(id, filePath, format, req.query.full === '1' ? 'full' : req.query.wide === '1' ? 'wide' : 'small');
-        res.sendFile(picture, { dotfiles: 'allow' });
+      const file = await fs.stat(filePath);
+      if (!file.isFile()) {
+        res.status(404).end();
+        return;
+      }
+      // Desktop uploads stay in place and can grow after registration. Check before reading even the first page.
+      // Full-size images are used for comparison after conversion and keep their own limits.
+      const preview = upload && (format === 'pdf' || (size !== 'full' && getCategoryForFormat(format) === 'image'));
+      if (preview && pictureTooLarge(file.size, upload.metadata)) {
+        res.status(413).end();
+        return;
+      }
+      // The first page is already kept for the background. Later pages are only drawn on demand.
+      if (index > 0) {
+        const drawn = await drawPdfPage(filePath, index, 'wide');
+        if (drawn) res.type('webp').send(drawn);
+        else res.status(404).end();
+        return;
+      }
+      const picture = await pictures.pictureOf(id, filePath, format, size, preview ? MAX_PREVIEW_PIXELS : undefined);
+      res.sendFile(picture, { dotfiles: 'allow' });
     } catch {
       // A broken or locked file: the interface shows its plain form
       res.status(404).end();

@@ -8,6 +8,7 @@ import { PDFDocument, rgb } from 'pdf-lib';
 import sharp from 'sharp';
 
 import { startMutaboServer } from '../dist-server/server/createApp.js';
+import { MAX_PREVIEW_BYTES } from '../dist-server/shared/preview.js';
 
 describe('Pictures of files', () => {
   let app;
@@ -94,10 +95,25 @@ describe('Pictures of files', () => {
     assert.equal((await ask(broken?.id ?? 'nobody', {})).status, 404);
   });
 
-  it('draws the first page of a PDF and every page of a result on its own', async () => {
+  it('can turn the pages of an upload before converting it and still inspect the result', async () => {
     const file = await upload('two.pdf', await twoPages());
-    const first = await image(`/api/picture/upload/${file.id}`);
+    assert.equal(file.metadata.pages, 2);
+    const source = `/api/picture/upload/${file.id}`;
+    const first = await image(source);
     assert.equal(first.width, first.height * 2);
+    const before = app.manager.outputs.size;
+    const preview = await fetch(`${app.url}${source}?wide=1&page=1`);
+    assert.equal(preview.status, 200);
+    assert.equal(preview.headers.get('content-type'), 'image/webp');
+    assert.equal(preview.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(preview.headers.get('content-security-policy'), /sandbox/);
+    assert.match(preview.headers.get('cache-control'), /no-store/);
+    const page = await sharp(Buffer.from(await preview.arrayBuffer())).metadata();
+    assert.deepEqual([page.width, page.height], [1024, 2048]);
+    assert.equal(app.manager.outputs.size, before);
+    for (const wrong of ['2', '-1', '0.5', 'x', '', '1&page=0', '1e0']) {
+      assert.equal((await fetch(`${app.url}${source}?page=${wrong}`)).status, 404, wrong);
+    }
 
     const result = await convert(file.id, 'pdf', { pdfCompressPreset: 'balanced' });
     const { pages } = await (await fetch(`${app.url}/api/pages/${result.jobId}`)).json();
@@ -107,6 +123,39 @@ describe('Pictures of files', () => {
     for (const wrong of ['2', '-1', '0.5', 'x']) assert.equal((await fetch(`${app.url}/api/pages/${result.jobId}/${wrong}?width=300`)).status, 404, wrong);
     // An absurd width is brought down to something that can be drawn
     assert.ok((await image(`/api/pages/${result.jobId}/0?width=999999`)).width <= 2400);
+  });
+
+  it('rechecks size even for a cached first page and only accepts page numbers for PDF uploads', async () => {
+    const photo = await upload('small.png', await sharp({ create: { width: 8, height: 8, channels: 3, background: 'red' } }).png().toBuffer());
+    assert.equal((await fetch(`${app.url}/api/picture/upload/${photo.id}?page=0`)).status, 404);
+    const file = await upload('growing.pdf', await twoPages());
+    const source = `/api/picture/upload/${file.id}`;
+    await image(source);
+    const original = app.manager.uploads.get(file.id).filePath;
+    await fs.truncate(original, MAX_PREVIEW_BYTES + 1);
+    for (const suffix of ['', '?wide=1', '?wide=1&page=1']) {
+      assert.equal((await fetch(app.url + source + suffix)).status, 413, suffix);
+    }
+    await fs.unlink(original);
+    assert.equal((await fetch(app.url + source)).status, 404);
+  });
+
+  it('limits pictures by pixels and bytes without blocking the conversion', async () => {
+    const drawing = await upload('large.svg', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="7000"><rect width="10" height="10"/></svg>'));
+    assert.equal((await fetch(`${app.url}/api/picture/upload/${drawing.id}?wide=1`)).status, 413);
+    const photo = await upload('padded.png', await sharp({ create: { width: 16, height: 16, channels: 3, background: 'red' } }).png().toBuffer());
+    await fs.truncate(app.manager.uploads.get(photo.id).filePath, MAX_PREVIEW_BYTES + 1);
+    assert.equal((await fetch(`${app.url}/api/picture/upload/${photo.id}?wide=1`)).status, 413);
+    assert.equal((await convert(photo.id, 'webp')).outputFormat, 'webp');
+  });
+
+  it('shows the start of a long text but converts it to the end', async () => {
+    const text = await upload('long.txt', Buffer.from('one line\n'.repeat(1000) + 'the end'));
+    assert.equal(text.textSnippet.length, 6000);
+    assert.equal(text.metadata.chars, 9007);
+    const result = await convert(text.id, 'md');
+    const full = await fetch(app.url + result.previewUrl);
+    assert.match(await full.text(), /the end/);
   });
 
   it('answers 404 for files without a picture, damaged ones and unknown ones', async () => {
