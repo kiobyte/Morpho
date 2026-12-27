@@ -14,7 +14,17 @@ function controls(win, until) {
     await run(`${button}.click()`);
   };
   const frames = () => run('new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))');
-  return { run, find, wait, click, frames };
+  // Motion keeps the outgoing layer mounted briefly. Measure the new layer only after it settles.
+  const settled = async (selector) => {
+    await wait(selector, `document.querySelector('${selector}')`);
+    await frames();
+    await wait(`${selector} to settle`, `(() => {
+      const layers = document.querySelectorAll('${selector}');
+      return layers.length === 1 && Number(getComputedStyle(layers[0]).opacity) === 1 &&
+        !layers[0].getAnimations().some(a => a.playState === 'running');
+    })()`);
+  };
+  return { run, find, wait, click, frames, settled };
 }
 
 async function checkWebSettings(main, until) {
@@ -82,7 +92,7 @@ function contrast(button) {
 }
 
 async function checkImage(main, work, ui) {
-  const { run, wait, find, frames, click } = ui;
+  const { run, wait, find, settled, click } = ui;
   const load = (...files) => main.webContents.send('mutabo:load-native-paths', files.map(file => path.join(work, file)));
   const action = `document.querySelector('button[title="Ctrl+Enter"]')`;
   const all = /^All \d+|^全部 \d+/;
@@ -95,8 +105,7 @@ async function checkImage(main, work, ui) {
   load(filename);
   await wait('conversion controls', action);
   load('missing-file.png');
-  await wait('skipped file notification', `document.querySelector('[role=status] .toast')`);
-  await frames();
+  await settled('[role=status] .toast');
   const layout = await run(`(() => {
     const name = document.querySelector('aside h1');
     const box = name.getBoundingClientRect();
@@ -109,12 +118,14 @@ async function checkImage(main, work, ui) {
   assert.equal(label, filename);
   assert.ok(title.endsWith(filename) && width >= 120 && height >= line - 1, JSON.stringify(layout));
   assert.ok(clear && visible, 'notification covers the action or the action is off-screen');
+  await click(/^(Close|关闭)$/, '[role=status] .toast button');
+  await wait('the first notification to close', '!document.querySelector("[role=status] .toast")');
   await ratio(/^(Settings|设置)$/, 3);
   await ratio(all, 4.5);
   const choose = async (format) => {
     await click(all);
     await wait('format menu', 'document.querySelector("[role=dialog] button")');
-    await frames();
+    await settled('[role=dialog]');
     const bounds = await run(`(() => {
       const el = document.querySelector('[role=dialog]');
       const r = el.getBoundingClientRect();
@@ -127,18 +138,22 @@ async function checkImage(main, work, ui) {
   await choose('JPG');
   await run(`${action}.click()`);
   await wait('first conversion', find(again));
-  await wait('completed file name', 'document.querySelector(\'section p[title$=".jpg"]\')');
-  assert.ok(await run('document.querySelector(\'section p[title$=".jpg"]\').clientWidth >= 120'));
+  await wait('the result to replace the progress screen', `document.querySelectorAll('section [data-land]').length === 1 &&
+    document.querySelector('section [data-land=done] p[title$=".jpg"]')`);
+  assert.ok(await run(`document.querySelector('section [data-land=done] p[title$=".jpg"]').clientWidth >= 120`));
   load('missing-result.png');
-  await wait('a notification over the result page', 'document.querySelector("[role=status] .toast")');
-  await frames();
-  assert.ok(await run(`(() => {
+  await settled('[role=status] .toast');
+  const { toast, buttons } = await run(`(() => {
     const toast = document.querySelector('[role=status] .toast').getBoundingClientRect();
-    return [...document.querySelectorAll('section button')].every(b => {
-      const r = b.getBoundingClientRect();
-      return !r.width || toast.bottom <= r.top || toast.top >= r.bottom || toast.right <= r.left || toast.left >= r.right;
-    });
-  })()`), 'the notification obscures a result action');
+    const buttons = [...document.querySelectorAll('section [data-land=done] button')].map(b =>
+      ({ label: b.ariaLabel || b.innerText, box: b.getBoundingClientRect().toJSON() }));
+    return { toast: toast.toJSON(), buttons };
+  })()`);
+  assert.ok(buttons.length > 0);
+  for (const { label, box } of buttons) {
+    assert.ok(toast.bottom <= box.top || toast.top >= box.bottom || toast.right <= box.left || toast.left >= box.right,
+      `notification obscures "${label}": ${JSON.stringify({ toast, box })}`);
+  }
   await ratio(again, 4.5);
   await click(again);
   await choose('WEBP');
