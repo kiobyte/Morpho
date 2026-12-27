@@ -71,7 +71,7 @@ pnpm install
 ## 发布
 
 1. 改 `package.json` 里的 `version` 和 `scripts/generate-release-notes.mjs` 里的更新内容。
-2. 推送标签，例如 `v2.3.0`。
+2. 推送标签，例如 `v2.4.0`。
 3. GitHub Actions 会跑测试、打包、实际启动一次打包好的程序，再装上一个版本、用新安装包升级，确认设置都还在，然后发布安装包和校验值。
 
 ### 微软商店版

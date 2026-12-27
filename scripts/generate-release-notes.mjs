@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const [tag = 'v2.3.0', releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
+const [tag = 'v2.4.0', releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
 
 const resolvedReleaseDir = path.resolve(releaseDir);
 const entries = await fs.readdir(resolvedReleaseDir);
@@ -41,15 +41,14 @@ ${fileRows.join('\n')}
 安装包没有数字签名，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”，点“更多信息”，再点“仍要运行”。转换视频和音频要用 FFmpeg，电脑上没有的话，Mutabo 会在用到时给出安装按钮。
 
 ### 这一版的变化
-**有了新名字：Mutabo**
-- 软件原来叫 Morpho，现在叫 Mutabo，拉丁语“我会改变”的意思；图标和用法都没变
-- 装过 Morpho 的话直接安装就行，旧版会被替换掉，设置、预设、流水线和监控规则都会带过来
-- 新转好的文件默认放在“文档”里的 Mutabo Output；以前的结果还在 Morpho Output 里，不会动
-- 便携版的文件名也换了，旧的那个可以自己删掉
-
 **修好的问题**
-- 主题、语言、转换记录和保存位置，关掉软件再打开以后不会再丢
-- 全新安装后第一次启动不再自己去网上下载拼写检查用的词典
+- 很大的表格不会再让整个软件卡住，超过一张工作表的行数会自动分到下一张
+- 中文、日文、韩文、俄文等旧编码的文本和表格，不会再转成乱码
+- 扫描的 PDF 里只有几页有文字时，其余的页也会识别，不会漏掉
+- 竖着拍的视频选 720p 时，不会再被缩得更小；手机拍的 HDR 视频转换后颜色不再发灰
+- 改了设置重新转换，会更新原来保存的那个文件，不再多出一份；你动过的文件不会被覆盖
+- 界面意外停止时会自己恢复，不会留下一个白窗口；小屏幕上窗口也放得下
+- 快转盘用不了的时候会告诉你原因
 
 ### SHA-256 校验值
 \`\`\`text

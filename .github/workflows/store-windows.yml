@@ -7,6 +7,10 @@ on:
       - 'build/**'
       - 'electron/**'
       - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'server/**'
+      - 'shared/**'
+      - 'src/**'
       - 'scripts/test-store-package.mjs'
       - '.github/workflows/store-windows.yml'
   workflow_dispatch:
