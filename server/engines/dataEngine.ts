@@ -14,7 +14,7 @@ import { mergePdfs } from './pdfToolboxEngine.js';
 import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { EXACT_YAML, parseJson, toJson } from './exactNumbers.js';
-import { countUncalculated, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
+import { countUncalculated, EXCEL_LIMITS, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 import { generateTypeScript } from './typeInference.js';
@@ -377,9 +377,9 @@ const titlesAsHtml = (table: DataTable) => titleTexts(table).map((text) => `<p c
 
 function generateMarkdownTable(table: DataTable): string {
   const { rows } = table;
-  if (rows.length === 0) return '_Empty dataset_\n';
   const cell = (value: unknown) => String(value ?? '').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
   const cols = columnsOf(table);
+  if (cols.length === 0) return '';
   const line = (values: unknown[]) => `| ${values.map(cell).join(' | ')} |`;
   return [...titleTexts(table).map((text) => `${text}\n`), line(headingsOf(table)), line(cols.map(() => '---')), ...rows.map((r) => line(cols.map((c) => r[c])))].join('\n') + '\n';
 }
@@ -504,9 +504,6 @@ function applyExcelNumbers(ws: XLSX.WorkSheet, table: DataTable): void {
     });
   });
 }
-
-/** What fits into a sheet and into one of its cells. */
-const EXCEL_LIMITS = { rows: 1_048_576, columns: 16_384, characters: 32_767 };
 
 /** Excel opens no sheet with more rows than it knows, so a longer table goes on in the next one. */
 function splitForExcel(table: DataTable): DataTable[] {
@@ -685,6 +682,9 @@ export async function convertData(
     warnings.push(`表头上面的 ${titles.length} 行说明文字没有放进结果：${titles.slice(0, 3).join('、')}`);
   }
   let recordCount = tables.reduce((sum, t) => sum + t.rows.length, 0);
+  if (recordCount === 0 && sheets.some((sheet) => sheet.columns?.length) && !TABLE_TARGETS.includes(targetFormat)) {
+    warnings.push('表格里只有一行，它被当作标题，所以结果里没有数据');
+  }
   if (leftOut.length > 0 && (targetFormat === 'sql' || TABLE_TARGETS.includes(targetFormat))) {
     warnings.push(`表格只包含列表里的记录，这些内容未导出：${leftOut.join('、')}`);
   }

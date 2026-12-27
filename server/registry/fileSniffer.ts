@@ -482,7 +482,13 @@ export async function sniffFileFormat(
     if (start.startsWith('mimetypeapplication/vnd.oasis.opendocument.spreadsheet')) {
       return finalize('xlsx', 'container', 'OpenDocument ODS 表格容器', 'ODF OpenDocument Spreadsheet', originalName);
     }
-    const names = new Set(await readZipDirectory(filePath).then((list) => list.map((entry) => entry.name), () => []));
+    const directory = await readZipDirectory(filePath).catch(() => null);
+    // Half a Word file is still a ZIP by its first bytes, but nobody knows it as one
+    const named = directory ? undefined : findFormatByFilename(originalName, mimeType);
+    if (named && ['docx', 'xlsx', 'pptx', 'odt'].includes(named)) {
+      return finalize(named, 'extension', `内部目录缺失，按扩展名识别 (.${getRawExtension(originalName)})`, `Unreadable container, taken by its name (.${getRawExtension(originalName)})`, originalName);
+    }
+    const names = new Set(directory?.map((entry) => entry.name));
     if (names.has('content.xml') && names.has('mimetype') && /\.od[ts]$/i.test(originalName)) {
       return /t$/i.test(originalName)
         ? finalize('odt', 'container', 'OpenDocument ODT 文档容器', 'ODF OpenDocument Text container', originalName)

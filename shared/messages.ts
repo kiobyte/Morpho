@@ -193,6 +193,7 @@ const ENGLISH: Record<string, string> = {
 
   // Archives
   '该压缩包已设置密码加密，暂不支持无密码直接解包': 'This archive has a password and cannot be opened without it',
+  '这个压缩包用了少见的压缩方法，解不开': 'This archive uses a rare way of packing that cannot be unpacked here',
   '7-Zip 执行失败 (exit {})': '7-Zip did not finish (exit {})',
   '文件已损坏或不完整，读不出内容。可能是没有下载完': 'The file is damaged or incomplete. Perhaps the download did not finish',
   '这台电脑上的 FFmpeg 做不出这种格式。到“设置”里的“转换用的组件”重新装一次就能用': 'The FFmpeg on this computer cannot make this format. Install it again in Settings under Components',
@@ -267,7 +268,7 @@ const ENGLISH: Record<string, string> = {
   '该办公文档格式（PPTX / DOC / ODT）需要本机安装 LibreOffice。装好后重新打开 Mutabo 就能用。':
     'PPTX, DOC and ODT need LibreOffice on this computer. Open Mutabo again after installing it.',
   'LibreOffice 转换失败 (exit {})': 'LibreOffice did not finish (exit {})',
-  'LibreOffice 未产出预期的 .{} 文件': 'LibreOffice did not make a .{} file',
+  'LibreOffice 打不开这个文件。它可能已经损坏，或者设置了密码': 'LibreOffice cannot open this file. It may be damaged or have a password',
   '找不到这份 PDF': 'The PDF is no longer there',
   '无法读取这份 PDF': 'The PDF cannot be read',
   '{}设置了打开密码，无法读取内容。请先用阅读器解除密码后再转换。': '{} has a password. Remove it in a PDF reader first.',
@@ -403,6 +404,7 @@ const ENGLISH: Record<string, string> = {
   下载长时间没有响应: 'the download does not answer',
   'SHA-256 校验不匹配': 'the download does not match its checksum',
   '无法下载 {}（{}）': 'Could not download {} ({})',
+  '表格里只有一行，它被当作标题，所以结果里没有数据': 'The table has a single row, which was taken for its headings, so there is no data in the result',
   已取消安装: 'Installation cancelled',
   '下载的安装包里没有 {}': 'The download holds no {}',
   '{} 正在使用，换不了。等正在进行的转换结束后再试': '{} is in use. Try again once the conversions that are under way have ended',
