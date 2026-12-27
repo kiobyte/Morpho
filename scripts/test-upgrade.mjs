@@ -109,6 +109,9 @@ const loginEntries = () =>
     .split(/\r?\n/)
     .filter((line) => /(Morpho|Mutabo)\.exe/.test(line));
 
+/** What "Convert with Mutabo" in the menu of files starts; empty if it is not there. */
+const menuCommand = () => powershell(`(Get-ItemProperty -LiteralPath 'HKCU:\\Software\\Classes\\*\\shell\\Mutabo\\command' -ErrorAction SilentlyContinue).'(default)'`);
+
 for (const name of ['Morpho', 'Mutabo']) await fs.rm(path.join(process.env.APPDATA, name), { recursive: true, force: true });
 install(await fetchLatestSetup());
 const before = installed();
@@ -134,6 +137,11 @@ assert.equal(background.openAtLogin, true);
 const login = loginEntries();
 assert.equal(login.length, 1, `Expected one entry: ${login}`);
 assert.ok(login[0].toLowerCase().includes(after.exe.toLowerCase()), `Opens something else at login: ${login}`);
+await until('the entry in the menu of files', () => menuCommand() === `"${after.exe}" "%1"`);
+await app.run('app.updateBackgroundSettings({ explorerMenu: false })');
+assert.equal(menuCommand(), '');
+await app.run('app.updateBackgroundSettings({ explorerMenu: true })');
+assert.notEqual(menuCommand(), '');
 await app.run(`localStorage.setItem('upgrade-test', 'kept')`);
 await sleep(4000);
 await app.close();
@@ -147,4 +155,6 @@ assert.equal(await app.run(`localStorage.getItem('upgrade-test')`), 'kept', 'The
 await app.run(`localStorage.removeItem('upgrade-test')`);
 await app.run('app.updateBackgroundSettings({ openAtLogin: false })');
 await app.close();
+spawnSync(path.join(path.dirname(after.exe), 'Uninstall Mutabo.exe'), ['/S', '/currentuser']);
+await until('everything to be uninstalled', () => !existsSync(after.exe) && menuCommand() === '');
 console.log(`${before.name} ${before.version} -> ${after.name} ${after.version}: PASSED`);

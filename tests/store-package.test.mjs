@@ -33,6 +33,17 @@ describe('Microsoft Store package', () => {
     assert.ok(build.asarUnpack.includes('dist-electron/startup-task.exe'), 'Windows cannot start a program inside app.asar');
   });
 
+  it('has the library for the menu of files where the package looks for it', async () => {
+    const manifest = await fs.readFile(path.join('build', build.appx.customManifestPath), 'utf-8');
+    const source = await fs.readFile('electron/explorer-menu.cpp', 'utf-8');
+    const [, id, library] = /<com:Class Id="([\da-f-]+)" Path="([^"]+)"/.exec(manifest);
+    assert.ok(manifest.includes(`<desktop5:Verb Id="MutaboConvert" Clsid="${id}" />`));
+    const numbers = /CLSID MENU = (.+);/.exec(source)[1].match(/0x[\da-f]+/g).map((n) => n.slice(2));
+    assert.equal(numbers.join(''), id.replaceAll('-', ''));
+    const unpacked = build.asarUnpack.find((file) => file.endsWith('explorer-menu.dll'));
+    assert.equal(library, `app\\resources\\app.asar.unpacked\\${unpacked.replaceAll('/', '\\')}`);
+  });
+
   it('leaves nothing out of the package that the engine loads', () => {
     const libraries = ['docx', 'docx/html', 'xlsx', 'xlsx/dist/cpexcel.full.mjs', 'pdf-lib', '@pdf-lib/fontkit', 'mammoth', 'svgo'];
     const script = `

@@ -44,7 +44,7 @@ export function Settings(props: SettingsProps) {
     ['quick', tr('快转盘', 'Quick wheel'), <Quick key="quick" {...props} />],
     ['presets', tr('预设', 'Presets'), <Presets key="presets" {...props} />],
     ['looks', tr('外观、语言和声音', 'Look, language, sound'), <Looks key="looks" {...props} />],
-    ...(desktop ? [['background', tr('后台', 'In the background'), <Background key="background" />] as [Part, string, ReactNode]] : []),
+    ...(desktop ? [['background', tr('后台和右键菜单', 'Background and menu'), <Background key="background" />] as [Part, string, ReactNode]] : []),
     ['tools', tr('转换用的组件', 'Components'), <Tools key="tools" conv={props.conv} />],
     ['about', tr('关于', 'About'), <About key="about" conv={props.conv} />],
   ];
@@ -384,7 +384,7 @@ function Looks({ theme, onTheme, lang, onLang, sound, onSound }: SettingsProps) 
 }
 
 function Background() {
-  return <BackgroundSwitches />;
+  return <BackgroundSwitches menu />;
 }
 
 const LANGUAGES: Array<[RegExp, string, string]> = [

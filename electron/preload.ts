@@ -104,6 +104,7 @@ const api: MutaboDesktopAPI = {
   onLoadNativePaths: (cb) => {
     const handler = (_event: Electron.IpcRendererEvent, paths: string[]) => cb(paths);
     ipcRenderer.on('mutabo:load-native-paths', handler);
+    ipcRenderer.send('mutabo:takes-files');
     return () => ipcRenderer.off('mutabo:load-native-paths', handler);
   },
   onQuickConverted: (cb) => {

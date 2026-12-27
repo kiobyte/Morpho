@@ -186,7 +186,7 @@ export function App() {
       .catch(() => {});
   }, []);
 
-  // What the quick-convert window did
+  // What the quick-convert window did, and files from the menu of File Explorer
   useEffect(() => {
     const desktop = window.mutaboDesktop;
     if (!desktop) return;
@@ -194,7 +194,7 @@ export function App() {
     const stopPaths = desktop.onLoadNativePaths((paths) => {
       if (paths.length === 0) return;
       setPage('convert');
-      void latest.current.conv.addFiles({ paths });
+      void latest.current.conv.addFiles({ paths, mayBeFolders: true });
     });
     const stopConverted = desktop.onQuickConverted(({ files, results }) => latest.current.conv.recordResults(files, results));
     return () => {

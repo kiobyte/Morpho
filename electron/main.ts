@@ -20,6 +20,7 @@ import {
   acceleratorToVKeys,
   isOfficeProgram,
 } from './explorerBridge';
+import { addToMenu, filesToOpen, isInMenu, removeFromMenu } from './explorerMenu';
 import { startupTask } from './startupTask';
 import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
 import { placeWheel, type Box } from './wheelPlacement';
@@ -159,6 +160,9 @@ let isQuitting = false;
 let isSessionEnding = false;
 let keepsInBackground = true;
 let explainedBackgroundMode = false;
+let wantsExplorerMenu = true;
+/** The entry as it was last written to the registry. */
+let explorerMenuEntry = '';
 
 function toUnpackedPath(p: string): string {
   return p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
@@ -219,6 +223,28 @@ function showAndFocusMainWindow(): void {
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
+}
+
+/** Files that Mutabo was started with, one list for each start. The page gets them once it is there. */
+let filesToAdd: string[][] = [];
+let pageTakesFiles = false;
+let addTimer: NodeJS.Timeout | undefined;
+
+function handOverFiles(): void {
+  if (!pageTakesFiles || filesToAdd.length === 0 || !mainWindow || mainWindow.isDestroyed()) return;
+  const files = filesToAdd.flat();
+  // Windows does not start them in any order
+  if (filesToAdd.length > 1) files.sort(new Intl.Collator(undefined, { numeric: true }).compare);
+  filesToAdd = [];
+  mainWindow.webContents.send('mutabo:load-native-paths', files);
+}
+
+/** The installed version is started once for each file that was selected, so this waits until no more are coming. */
+function addFilesTogether(files: string[]): void {
+  if (files.length === 0) return;
+  filesToAdd.push(files);
+  clearTimeout(addTimer);
+  addTimer = setTimeout(handOverFiles, 300);
 }
 
 function refreshTrayMenu(): void {
@@ -342,6 +368,8 @@ async function loadBackgroundSettings(): Promise<void> {
     const raw = JSON.parse(await fs.readFile(getBackgroundSettingsPath(), 'utf-8')) as Record<string, unknown>;
     if (typeof raw.keepWatching === 'boolean') keepsInBackground = raw.keepWatching;
     explainedBackgroundMode = raw.explained === true;
+    if (typeof raw.explorerMenu === 'boolean') wantsExplorerMenu = raw.explorerMenu;
+    if (typeof raw.explorerMenuEntry === 'string') explorerMenuEntry = raw.explorerMenuEntry;
   } catch {
     // Keep defaults
   }
@@ -351,7 +379,7 @@ async function saveBackgroundSettings(): Promise<void> {
   await fs
     .writeFile(
       getBackgroundSettingsPath(),
-      JSON.stringify({ keepWatching: keepsInBackground, explained: explainedBackgroundMode }, null, 2),
+      JSON.stringify({ keepWatching: keepsInBackground, explained: explainedBackgroundMode, explorerMenu: wantsExplorerMenu, explorerMenuEntry }, null, 2),
       'utf-8'
     )
     .catch(() => {});
@@ -371,14 +399,40 @@ function renewLoginItem(): void {
 
 const startupTaskProgram = () => path.join(toUnpackedPath(__dirname), 'startup-task.exe');
 
+/** Other copies may be deleted or moved at any time, and would leave an entry behind that does nothing. */
+const wasInstalled = () => app.isPackaged && process.platform === 'win32' && existsSync(path.join(path.dirname(process.execPath), 'Uninstall Mutabo.exe'));
+
+/** Makes the menu of File Explorer what it is set to be. */
+async function applyExplorerMenu(): Promise<void> {
+  if (process.windowsStore) {
+    // explorer-menu.cpp looks for this
+    const sign = path.join(app.getPath('userData'), 'no-explorer-menu');
+    await (wantsExplorerMenu ? fs.rm(sign, { force: true }) : fs.writeFile(sign, '')).catch(() => {});
+    return;
+  }
+  if (!wasInstalled()) return;
+  const title = say('用 Mutabo 转换', 'Convert with Mutabo');
+  const entry = wantsExplorerMenu ? `${title} ${process.execPath}` : '';
+  if (entry === explorerMenuEntry && (!entry || (await isInMenu()))) return;
+  if (await (entry ? addToMenu(process.execPath, title) : removeFromMenu())) logStartup(entry ? 'menu of files: entry written' : 'menu of files: entry removed');
+  explorerMenuEntry = entry;
+  await saveBackgroundSettings();
+}
+
+let explorerMenuChange: Promise<void> = Promise.resolve();
+/** One after another, each with what is set by then. */
+const changeExplorerMenu = () => (explorerMenuChange = explorerMenuChange.then(applyExplorerMenu));
+
 async function readBackgroundSettings(change?: 'on' | 'off'): Promise<BackgroundSettings> {
+  const explorerMenu = process.windowsStore || wasInstalled() ? wantsExplorerMenu : undefined;
   if (process.windowsStore) {
     const task = await startupTask(startupTaskProgram(), change ?? 'read');
-    return { keepWatching: keepsInBackground, canOpenAtLogin: task !== null, openAtLogin: task?.on ?? false, loginLocked: task?.locked ?? false };
+    return { explorerMenu, keepWatching: keepsInBackground, canOpenAtLogin: task !== null, openAtLogin: task?.on ?? false, loginLocked: task?.locked ?? false };
   }
   const canOpenAtLogin = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');
   if (change && canOpenAtLogin) app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: change === 'on' });
   return {
+    explorerMenu,
     keepWatching: keepsInBackground,
     canOpenAtLogin,
     openAtLogin: canOpenAtLogin && app.getLoginItemSettings(loginItemQuery()).openAtLogin,
@@ -977,6 +1031,7 @@ async function createMainWindow() {
     revealMainWindow('fallback-timer');
   }, 3500);
 
+  mainWindow.webContents.on('did-start-loading', () => (pageTakesFiles = false));
   mainWindow.webContents.on('did-change-theme-color', (_event, color) => {
     if (color && mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(color);
   });
@@ -1286,9 +1341,12 @@ handleFromApp('mutabo:save-as', async (_ev, jobId: string, suggestedName: string
 });
 
 listenToApp('mutabo:set-language', (_ev, next: unknown) => {
-  if ((next !== 'zh' && next !== 'en') || next === language) return;
-  language = next;
-  refreshTrayMenu();
+  if (next !== 'zh' && next !== 'en') return;
+  if (next !== language) {
+    language = next;
+    refreshTrayMenu();
+  }
+  changeExplorerMenu();
 });
 
 handleFromApp('mutabo:background-get-settings', () => readBackgroundSettings());
@@ -1297,6 +1355,11 @@ handleFromApp('mutabo:background-update-settings', async (_ev, patch: Partial<Ba
   if (typeof patch?.keepWatching === 'boolean') {
     keepsInBackground = patch.keepWatching;
     await saveBackgroundSettings();
+  }
+  if (typeof patch?.explorerMenu === 'boolean') {
+    wantsExplorerMenu = patch.explorerMenu;
+    await saveBackgroundSettings();
+    await changeExplorerMenu();
   }
   return readBackgroundSettings(typeof patch?.openAtLogin === 'boolean' ? (patch.openAtLogin ? 'on' : 'off') : undefined);
 });
@@ -1388,15 +1451,18 @@ listenToApp('mutabo:quick-overlay-works', (_ev, works: boolean) => {
   if (!overlayWorks) setTimeout(() => !quickSettings.enabled && readyWheel(), 10_000);
 });
 
+listenToApp('mutabo:takes-files', (ev) => {
+  if (ev.sender !== mainWindow?.webContents) return;
+  pageTakesFiles = true;
+  handOverFiles();
+});
+
 listenToApp('mutabo:quick-overlay-open-in-main', (_ev, paths: string[]) => {
   hideOverlay();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-    if (Array.isArray(paths) && paths.length > 0) {
-      mainWindow.webContents.send('mutabo:load-native-paths', paths);
-    }
+  showAndFocusMainWindow();
+  if (Array.isArray(paths) && paths.length > 0) {
+    filesToAdd.push(paths);
+    handOverFiles();
   }
 });
 
@@ -1449,7 +1515,8 @@ function zoomTo(level: number): void {
   mainWindow.webContents.setZoomLevel(Math.max(-3, Math.min(level, largest)));
 }
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
+const startedWith = filesToOpen(process.argv.slice(app.isPackaged ? 1 : 2));
+const gotSingleInstanceLock = app.requestSingleInstanceLock({ files: startedWith });
 if (!gotSingleInstanceLock) {
   // Mutabo is running already and comes to the front. Or its folder cannot be written to, which would go unnoticed
   const folder = app.getPath('userData');
@@ -1467,9 +1534,10 @@ if (!gotSingleInstanceLock) {
   }
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_ev, _args, _folder, data) => {
     logStartup('second-instance activated; focusing existing window');
     showAndFocusMainWindow();
+    addFilesTogether((data as { files?: string[] } | null)?.files ?? []);
   });
 
   app.whenReady()
@@ -1482,6 +1550,7 @@ if (!gotSingleInstanceLock) {
       await loadWindowState();
       renewLoginItem();
       setShortcuts();
+      addFilesTogether(startedWith);
       await createMainWindow();
       registerQuickShortcut();
       createAppTray();
