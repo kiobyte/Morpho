@@ -20,7 +20,7 @@ import {
   acceleratorToVKeys,
   isOfficeProgram,
 } from './explorerBridge';
-import { addToMenu, filesToOpen, isInMenu, removeFromMenu } from './explorerMenu';
+import { filesToOpen } from './explorerMenu';
 import { startupTask } from './startupTask';
 import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
 import { placeWheel, type Box } from './wheelPlacement';
@@ -413,6 +413,7 @@ async function applyExplorerMenu(): Promise<void> {
     return;
   }
   if (!wasInstalled()) return;
+  const { addToMenu, isInMenu, removeFromMenu } = await import('./installedMenu');
   const title = say('用 Mutabo 转换', 'Convert with Mutabo');
   const entry = wantsExplorerMenu ? `${title} ${process.execPath}` : '';
   if (entry === explorerMenuEntry && (!entry || (await isInMenu()))) return;

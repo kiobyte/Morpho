@@ -7,7 +7,7 @@ const require = createRequire(import.meta.url);
 const { isOfficeProgram, WindowsExplorerBridge } = require('../dist-electron/explorerBridge.js');
 
 describe('Electron Windows Explorer Bridge IPC', { skip: process.platform !== 'win32' }, () => {
-  it('starts resident PowerShell+C# helper and responds to keys-state & inspect', async () => {
+  it('starts resident C# helper and responds to keys-state & inspect', async () => {
     const bridge = new WindowsExplorerBridge();
     try {
       await bridge.start();
@@ -24,7 +24,7 @@ describe('Electron Windows Explorer Bridge IPC', { skip: process.platform !== 'w
   });
 });
 
-/** Node takes the place of PowerShell. */
+/** Node takes the place of the Windows helper. */
 const helper = (code) => ({ program: process.execPath, args: ['-e', code] });
 const ANSWERS = `
   const say = (message) => console.log(JSON.stringify(message));

@@ -10,7 +10,7 @@ await fs.writeFile(
   'utf-8'
 );
 
-await fs.copyFile(path.resolve('electron', 'explorer-helper.ps1'), path.join(outDir, 'explorer-helper.ps1'));
+if (process.platform === 'win32') await import('./build-windows-helpers.mjs');
 
 const icoSrc = path.resolve('assets', 'icon.ico');
 if (existsSync(icoSrc)) {
@@ -20,11 +20,4 @@ if (existsSync(icoSrc)) {
 const pngSrc = path.resolve('assets', 'icon.png');
 if (existsSync(pngSrc)) {
   await fs.copyFile(pngSrc, path.join(outDir, 'icon.png'));
-}
-
-const winOcrSrc = path.resolve('server', 'engines', 'win-ocr.ps1');
-if (existsSync(winOcrSrc)) {
-  const serverEnginesOut = path.resolve('dist-server', 'server', 'engines');
-  await fs.mkdir(serverEnginesOut, { recursive: true });
-  await fs.copyFile(winOcrSrc, path.join(serverEnginesOut, 'win-ocr.ps1'));
 }

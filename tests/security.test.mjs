@@ -11,7 +11,7 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { findHeadlessBrowser } from '../dist-server/server/engines/docEngine.js';
-import { WIN_FFMPEG_ZIP, WIN_FFMPEG_7Z, configureFfmpegDirectories, ffmpegInstaller, ffmpegUpdate } from '../dist-server/server/engines/ffmpegLocator.js';
+import { WIN_FFMPEG_ZIP, WIN_FFMPEG_7Z, configureFfmpegDirectories, extractFfmpegZip, ffmpegInstaller, ffmpegUpdate } from '../dist-server/server/engines/ffmpegLocator.js';
 import { detectFfmpeg, resetFfmpegCache } from '../dist-server/server/engines/mediaEngine.js';
 import { configureDownloads, downloadPinned } from '../dist-server/server/engines/pinnedDownload.js';
 import { WIN_7ZR, WIN_7ZIP_SETUP, configureSevenZipDirectories, detectSevenZip, sevenZipInstaller, sevenZipUpdate } from '../dist-server/server/engines/sevenZipLocator.js';
@@ -118,6 +118,32 @@ describe('Untrusted documents', () => {
 });
 
 describe('Downloaded programs', () => {
+  it('extracts just FFmpeg, ffprobe and the license when 7-Zip cannot run', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo zip-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const archive = path.join(dir, 'tools.zip');
+    const out = path.join(dir, 'unpacked');
+    await fs.mkdir(out);
+    const save = async () => fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+    const zip = new JSZip();
+    zip.file('build/bin/ffmpeg.exe', 'encoder').file('build/LICENSE', 'terms').file('../other.exe', 'unrelated');
+    await save();
+    const { signal } = new AbortController();
+    await assert.rejects(extractFfmpegZip(archive, out, signal), /ffprobe/);
+    assert.deepEqual(await fs.readdir(out), []);
+    zip.file('build/bin/ffprobe.exe', 'probe');
+    await save();
+    await assert.rejects(extractFfmpegZip(archive, out, AbortSignal.abort()), { name: 'AbortError' });
+    await extractFfmpegZip(archive, out, signal);
+    assert.deepEqual((await fs.readdir(out)).sort(), ['LICENSE', 'ffmpeg.exe', 'ffprobe.exe']);
+    assert.deepEqual((await fs.readdir(dir)).sort(), ['tools.zip', 'unpacked']);
+    assert.equal(await fs.readFile(path.join(out, 'ffprobe.exe'), 'utf8'), 'probe');
+    zip.file('other/ffmpeg.exe', 'second encoder');
+    await save();
+    await assert.rejects(extractFfmpegZip(archive, out, signal), /ffmpeg\.exe/);
+    assert.equal(await fs.readFile(path.join(out, 'ffmpeg.exe'), 'utf8'), 'encoder');
+  });
+
   it('pins every installer and bootstrap mirror to a specific release', () => {
     for (const file of [WIN_FFMPEG_7Z, WIN_FFMPEG_ZIP, WIN_7ZR, WIN_7ZIP_SETUP]) {
       assert.match(file.sha256, /^[a-f0-9]{64}$/, file.fileName);

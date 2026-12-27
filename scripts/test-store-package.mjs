@@ -6,6 +6,8 @@
  *   node scripts/test-store-package.mjs release/Mutabo-Store-….appx
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { extractFile, listPackage } from '@electron/asar';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -38,6 +40,26 @@ const installed = JSON.parse(powershell(`Get-AppxPackage -Name '${identityName}'
 console.log('Installed:', installed);
 assert.equal(installed.Version, `${version}.0`);
 for (const file of ['THIRD_PARTY_NOTICES.txt', 'LICENSE.txt']) assert.ok(existsSync(path.join(installed.InstallLocation, 'app', file)), `Missing ${file}`);
+
+// Check the installed files, including leftovers from older builds. WACK reports the entire ASAR as one file.
+const asar = path.join(installed.InstallLocation, 'app', 'resources', 'app.asar');
+const unpacked = asar + '.unpacked';
+for (const entry of listPackage(asar)) {
+  const file = entry.slice(1);
+  const name = file.replaceAll('\\', '/');
+  if (!/^dist(?:-electron|-server)?\//.test(name)) continue;
+  assert.doesNotMatch(name, /(?:\.ps1|\/installedMenu\.js)$/i, name);
+  if (/\.[cm]?js$/.test(name)) {
+    assert.doesNotMatch(extractFile(asar, file).toString(), /\b(?:powershell|pwsh|cmd|reg)\.exe\b/i, name);
+  }
+}
+for (const helper of ['dist-electron/startup-task.exe', 'dist-electron/explorer-helper.exe', 'dist-server/server/engines/win-ocr.exe']) {
+  assert.ok(existsSync(path.join(unpacked, helper)), helper);
+}
+const replies = execFileSync(path.join(unpacked, 'dist-electron', 'explorer-helper.exe'), [], {
+  input: '{"cmd":"ping","id":1}\n{"cmd":"exit"}\n', encoding: 'utf8', timeout: 15_000, windowsHide: true,
+});
+assert.deepEqual(replies.trim().split(/\r?\n/).map((line) => JSON.parse(line)), [{ ready: true }, { id: 1, ok: true, pong: true }]);
 
 const pid = Number(
   powershell(`
@@ -143,7 +165,7 @@ const listed = await until('the files from the menu', async () => {
 });
 assert.ok(listed.length === 2 && listed[0].includes('first one.json') && listed[1].includes('second.csv'), `Not the files that were chosen: ${listed}`);
 
-// The PowerShell helper, native libraries and programs that are fetched later all have to run from inside the package
+// The Windows helpers, native libraries and programs that are fetched later all have to run from inside the package
 const caps = await run(`fetch('/api/capabilities').then((r) => r.json())`);
 assert.equal(caps.ocrEngine, 'windows-ocr');
 const { file } = await run(`post('/api/sample/sample-poster-png')`);

@@ -8,7 +8,9 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-const { addToMenu, filesToOpen, isInMenu, removeFromMenu } = createRequire(import.meta.url)('../dist-electron/explorerMenu.js');
+const require = createRequire(import.meta.url);
+const { filesToOpen } = require('../dist-electron/explorerMenu.js');
+const { addToMenu, isInMenu, removeFromMenu } = require('../dist-electron/installedMenu.js');
 
 let work;
 before(async () => (work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-menu-'))));

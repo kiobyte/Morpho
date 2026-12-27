@@ -2,6 +2,7 @@
 // this into a process of its own, not into File Explorer. The installed version needs no library: it writes a command to the
 // registry, which is out of reach for a package.
 #include <windows.h>
+#include <appmodel.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <shlobj.h>
@@ -22,6 +23,34 @@ static std::wstring programFolder()
     at.resize(GetModuleFileNameW(library, &at[0], static_cast<DWORD>(at.size())));
     for (int up = 0; up < 4; up++) at.resize(at.find_last_of(L'\\'));
     return at;
+}
+
+/** Ask Windows to activate this package's application with the list, also when the app is already running. */
+static HRESULT activate(const std::wstring &list)
+{
+    wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
+    UINT32 length = ARRAYSIZE(family);
+    LONG status = GetCurrentPackageFamilyName(&length, family);
+    if (status == APPMODEL_ERROR_NO_PACKAGE)
+    {
+        // An unpackaged COM host can still identify the installed package by its directory above app\.
+        const std::wstring folder = programFolder();
+        const std::wstring package = folder.substr(0, folder.find_last_of(L'\\'));
+        length = ARRAYSIZE(family);
+        status = PackageFamilyNameFromFullName(PathFindFileNameW(package.c_str()), &length, family);
+    }
+    if (status != ERROR_SUCCESS) return HRESULT_FROM_WIN32(status);
+
+    const std::wstring id = std::wstring(family) + L"!" APPLICATION_ID;
+    const std::wstring args = L"\"--files=" + list + L"\"";
+    IApplicationActivationManager *manager = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&manager));
+    if (FAILED(hr)) return hr;
+    CoAllowSetForegroundWindow(manager, nullptr);
+    DWORD pid = 0;
+    hr = manager->ActivateApplication(id.c_str(), args.c_str(), AO_NONE, &pid);
+    manager->Release();
+    return hr;
 }
 
 /** The switch in the settings of Mutabo. */
@@ -138,22 +167,9 @@ public:
         const std::wstring list = std::wstring(temp) + L"mutabo-files-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".txt";
         if (!writeList(list, paths)) return HRESULT_FROM_WIN32(GetLastError());
 
-        const std::wstring folder = programFolder();
-        const std::wstring program = folder + L"\\Mutabo.exe";
-        std::wstring command = L"\"" + program + L"\" \"--files=" + list + L"\"";
-        STARTUPINFOW startup = {};
-        startup.cb = sizeof(startup);
-        PROCESS_INFORMATION process = {};
-        AllowSetForegroundWindow(ASFW_ANY); // the window may be that of a Mutabo that is running already
-        if (!CreateProcessW(program.c_str(), &command[0], nullptr, nullptr, FALSE, 0, nullptr, folder.c_str(), &startup, &process))
-        {
-            const DWORD error = GetLastError();
-            DeleteFileW(list.c_str());
-            return HRESULT_FROM_WIN32(error);
-        }
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-        return S_OK;
+        const HRESULT hr = activate(list);
+        if (FAILED(hr)) DeleteFileW(list.c_str());
+        return hr;
     }
     IFACEMETHODIMP GetFlags(EXPCMDFLAGS *flags) override
     {

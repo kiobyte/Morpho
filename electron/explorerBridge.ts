@@ -129,7 +129,7 @@ interface PendingReq {
 }
 
 /**
- * Persistent resident STA Windows PowerShell/C# helper for sub-40ms
+ * Persistent resident STA Windows C# helper for sub-40ms
  * File Explorer & Desktop selection + UIA bounding rect + Win32 key-hold polling.
  */
 export class WindowsExplorerBridge {
@@ -140,34 +140,19 @@ export class WindowsExplorerBridge {
   private pending = new Map<number, PendingReq>();
   private disposed = false;
 
-  /** `command` takes the place of PowerShell in tests. */
+  /** `command` takes the place of the Windows helper in tests. */
   constructor(private readonly command?: { program: string; args: string[] }) {}
 
   private get usable(): boolean {
     return process.platform === 'win32' || this.command !== undefined;
   }
 
-  private resolveHelperScript(): string {
-    const unpackedDir = __dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
-    const candidates = [
-      path.join(unpackedDir, 'explorer-helper.ps1'),
-      path.join(__dirname, 'explorer-helper.ps1'),
-      path.resolve(__dirname, '..', 'electron', 'explorer-helper.ps1'),
-    ];
-    for (const c of candidates) {
-      if (existsSync(c)) return c;
-    }
-    return candidates[0];
-  }
-
   private commandToRun(): { program: string; args: string[] } {
     if (this.command) return this.command;
-    const scriptPath = this.resolveHelperScript();
-    if (!existsSync(scriptPath)) throw new HelperError(`Explorer helper script missing: ${scriptPath}`, 'blocked');
-    return {
-      program: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-    };
+    const unpackedDir = __dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+    const program = path.join(unpackedDir, 'explorer-helper.exe');
+    if (!existsSync(program)) throw new HelperError(`Explorer helper missing: ${program}`, 'blocked');
+    return { program, args: [] };
   }
 
   /** Resolves once the helper answers. It may take a while, so callers that cannot wait have to set a limit of their own. */

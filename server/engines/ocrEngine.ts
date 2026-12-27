@@ -57,16 +57,7 @@ let probedAt = 0;
 /** How soon a missing language is worth looking for again. Looking starts a process, and documents have many pages. */
 const REPROBE_AFTER_MS = 30_000;
 
-function resolveWinOcrScriptPath(): string {
-  const unpackedDir = __dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
-  const candidates = [
-    path.join(unpackedDir, 'win-ocr.ps1'),
-    path.join(__dirname, 'win-ocr.ps1'),
-    path.resolve(process.cwd(), 'server', 'engines', 'win-ocr.ps1'),
-    path.resolve(process.cwd(), 'dist-server', 'server', 'engines', 'win-ocr.ps1'),
-  ];
-  return candidates.find((p) => existsSync(p)) || candidates[0];
-}
+const winOcrProgram = path.join(__dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'), 'win-ocr.exe');
 
 function runSubprocess(
   command: string,
@@ -144,14 +135,9 @@ interface WinOcrReply {
   lines?: string[];
 }
 
-/** The script answers with one line of JSON. */
+/** The helper answers with one line of JSON. */
 async function runWinOcr(args: string[], signal?: AbortSignal, timeoutMs?: number): Promise<WinOcrReply> {
-  const res = await runSubprocess(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolveWinOcrScriptPath(), ...args],
-    signal,
-    timeoutMs
-  );
+  const res = await runSubprocess(winOcrProgram, args, signal, timeoutMs);
   const line = res.stdout
     .trim()
     .split(/\r?\n/)
@@ -162,9 +148,9 @@ async function runWinOcr(args: string[], signal?: AbortSignal, timeoutMs?: numbe
 }
 
 async function probeWindowsNativeOcr(): Promise<OcrCapabilities | null> {
-  if (!existsSync(resolveWinOcrScriptPath())) return null;
+  if (!existsSync(winOcrProgram)) return null;
   try {
-    const reply = await runWinOcr(['-Mode', 'probe'], undefined, 12000);
+    const reply = await runWinOcr(['probe'], undefined, 12000);
     const languages = (reply.languages ?? []).filter((s) => typeof s === 'string');
     if (languages.length === 0) return null;
     return {
@@ -242,7 +228,7 @@ async function recognizeTile(
   signal?: AbortSignal
 ): Promise<string> {
   if (engine === 'windows-ocr') {
-    const reply = await runWinOcr(['-Mode', 'recognize', '-ImagePath', tilePath, '-Language', code], signal, 60000);
+    const reply = await runWinOcr(['recognize', tilePath, code], signal, 60000);
     if (!reply.ok) throw new Error(`Windows 原生 OCR 识别失败：${reply.error || '未知错误'}`);
     return reply.text ?? (reply.lines ?? []).join('\n');
   }

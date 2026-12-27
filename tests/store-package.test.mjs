@@ -26,9 +26,9 @@ it('keeps production JavaScript chunks within the 500 kB Vite warning threshold'
 it('keeps the upgrade identity and packages native helpers outside ASAR', () => {
   assert.equal(build.appId, 'com.morpho.desktop', 'the installer must find releases from before the rename');
   assert.equal(build.asar, true);
-  for (const helper of ['dist-electron/explorer-helper.ps1', 'dist-server/server/engines/win-ocr.ps1']) {
+  for (const helper of ['dist-electron/explorer-helper.exe', 'dist-server/server/engines/win-ocr.exe']) {
     assert.ok(build.asarUnpack.includes(helper), helper);
-    assert.ok(existsSync(helper), helper);
+    if (process.platform === 'win32') assert.ok(existsSync(helper), helper);
   }
 });
 

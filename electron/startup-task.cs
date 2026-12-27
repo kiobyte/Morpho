@@ -1,5 +1,5 @@
 // Reads or changes whether Windows opens the Store version at login, and prints the state. Windows only lets programs from inside
-// the package reach its startup task: PowerShell, which the app uses elsewhere, is not one of them.
+// the package reach its startup task.
 using System;
 using System.Threading;
 using Windows.ApplicationModel;

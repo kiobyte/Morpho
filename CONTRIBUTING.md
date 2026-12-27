@@ -38,7 +38,7 @@ pnpm install
 | `src/form/` | 鳞片画面。`stage.ts` 决定什么时候画什么，`field.ts` 让翅膀铺满窗口，`layouts.ts` 排出蝴蝶和各种格式的形体，`looks.ts` 把文字和声音画成图，`swarm.ts` 负责运动，`scaleRenderer.ts` 用 WebGL2 绘制，`flatRenderer.ts` 在没有 WebGL2 时代替它 |
 | `server/` | 本地引擎。`registry/` 是格式表和文件识别，`engines/` 是各类转换，`createApp.ts` 和 `routes/` 是接口 |
 | `shared/` | 界面和引擎共用的类型、预设、命名模板、流水线步骤 |
-| `electron/` | 桌面外壳：窗口、托盘、快转盘，以及读取资源管理器选中项的 PowerShell 脚本 |
+| `electron/` | 桌面外壳：窗口、托盘、快转盘，以及读取资源管理器选中项的 C# 程序 |
 | `cli/` | [命令行](docs/CLI.md) |
 | `tests/` | 用 `node:test` 写的测试 |
 

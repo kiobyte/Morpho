@@ -99,9 +99,9 @@ export async function clearOldDownloads(binDir: string): Promise<void> {
   }
 }
 
-export function runUnpacker(program: string, args: string[], signal: AbortSignal, env: Record<string, string> = {}): Promise<void> {
+export function runUnpacker(program: string, args: string[], signal: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
-    const proc = spawn(program, args, { windowsHide: true, signal, env: { ...process.env, ...env } });
+    const proc = spawn(program, args, { windowsHide: true, signal });
     let errors = '';
     proc.stdout.resume();
     proc.stderr.on('data', (data) => (errors += data));

@@ -14,7 +14,8 @@ const work = await fs.mkdtemp(path.join(os.tmpdir(), 'explorer-menu-'));
 try {
   const endings = FORMAT_REGISTRY.filter(({ id }) => CONVERSION_MAP[id]?.length).flatMap(({ ext, aliases = [] }) => [ext, ...aliases]);
   const known = [...new Set(endings.map((ending) => ending.toLowerCase().split('.').pop()))];
-  await fs.writeFile(path.join(work, 'known-files.h'), `#define KNOWN_FILES L".${known.join('.')}."\n`);
+  const { build: { appx: { applicationId } } } = JSON.parse(await fs.readFile('package.json', 'utf8'));
+  await fs.writeFile(path.join(work, 'known-files.h'), `#define APPLICATION_ID L"${applicationId}"\n#define KNOWN_FILES L".${known.join('.')}."\n`);
 
   const source = path.resolve('electron', 'explorer-menu.cpp');
   const out = path.resolve('dist-electron', 'explorer-menu.dll');
