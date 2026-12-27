@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { nanoid } from 'nanoid';
 import { marked } from 'marked';
@@ -385,7 +386,7 @@ export async function renderHtmlToPdf(
   let lineCount = 0;
   for (const rawLine of plainText.split(/\r?\n/)) {
     if (++lineCount % 200 === 0) {
-      await new Promise((resolve) => setImmediate(resolve)); // the app goes on meanwhile
+      await nextTurn(); // the app goes on meanwhile
       if (signal?.aborted) throw new ConversionCancelledError();
     }
     const visualLines = wrapLine(rawLine);
@@ -549,7 +550,7 @@ async function renderPdfToRasterImage(
       let top = 0;
       for (let i = 0; i < pageCount; i++) {
         if (signal?.aborted) throw new ConversionCancelledError();
-        await new Promise(setImmediate); // drawing a page holds up everything else
+        await nextTurn(); // drawing a page holds up everything else
         const page = i === 0 ? picture : doc.renderPage(i, PDF_RASTER_SCALE);
         const left = Math.floor((stitched.width - page.width) / 2);
         for (let y = 0; y < page.height; y++) {
@@ -590,17 +591,46 @@ async function isBlankPage(doc: PdfiumDocument, index: number): Promise<boolean>
   return grey.max - grey.min < 24;
 }
 
-async function extractPdfText(inputPath: string): Promise<PdfPageText[]> {
+async function extractPdfText(inputPath: string, signal?: AbortSignal): Promise<PdfPageText[]> {
   return withPdfDocument(await fs.readFile(inputPath), async (doc) => {
     const pages: PdfPageText[] = [];
+    let shapes = 0;
     for (let i = 0; i < doc.pageCount; i++) {
+      if (signal?.aborted) throw new ConversionCancelledError();
       const text = doc.getPageText(i).trim();
       const letters = lettersIn(text);
-      const isPicture = letters === 0 ? !(await isBlankPage(doc, i)) : letters < FEW_LETTERS && doc.largestPicture(i) > 0.3;
+      let isPicture = false;
+      if (letters < FEW_LETTERS) {
+        const content = doc.pictureContent(i);
+        shapes += content.shapes;
+        // Drawing a page takes long, so it is only done where nothing else tells
+        isPicture = content.pictures > 0.3 || (letters === 0 && !(await isBlankPage(doc, i)));
+        await nextTurn();
+      }
       pages.push({ text, isPicture });
     }
+    // Next to no text in the whole document, but plenty is drawn: its letters are shapes
+    const letters = pages.reduce((sum, page) => sum + lettersIn(page.text), 0);
+    if (letters < FEW_LETTERS && shapes > 40) for (const page of pages) if (page.text) page.isPicture = true;
     return pages;
   });
+}
+
+/** Mostly words, as opposed to the scattered signs that are found in a photograph. */
+function readsLikeText(text: string): boolean {
+  const pieces = text.split(/\s+/).filter(Boolean);
+  const inWords = pieces
+    .filter((piece) => /[\p{L}\p{N}]{3}/u.test(piece) || /[\u3041-\u9fff\uac00-\ud7a3]{2}/.test(piece))
+    .reduce((sum, piece) => sum + piece.length, 0);
+  return inWords >= lettersIn(text) * 0.7;
+}
+
+/** The typed text of a page is always right. What was read from its picture replaces it only if it says the same and more. */
+function withReadText(typed: string, read: string): string {
+  const plain = (text: string): string => text.toLowerCase().replace(/[\s\p{P}]+/gu, '');
+  if (lettersIn(read) <= lettersIn(typed)) return typed;
+  if (plain(read).includes(plain(typed))) return read;
+  return readsLikeText(read) ? `${typed}\n\n${read}` : typed;
 }
 
 const joinPages = (pages: PdfPageText[]): string =>
@@ -608,6 +638,16 @@ const joinPages = (pages: PdfPageText[]): string =>
     .map((page) => page.text)
     .filter(Boolean)
     .join('\n\n');
+
+interface ReadPdfPages {
+  /** Pages without an entry could not be read. */
+  texts: Map<number, string>;
+  /** Pages with nothing on them. */
+  blank: Set<number>;
+  engineUsed: string;
+  languageUsed: string;
+  warnings: string[];
+}
 
 /** Reads some pages of a PDF from their pictures. */
 async function recognizePdfPages(
@@ -617,10 +657,12 @@ async function recognizePdfPages(
   tempDir: string,
   onProgress?: (pct: number, msg: string) => void,
   signal?: AbortSignal
-): Promise<{ texts: Map<number, string>; engineUsed: string; languageUsed: string; warnings: string[] }> {
+): Promise<ReadPdfPages> {
   const scale = 2.5; // ~180–220 DPI for crisp Chinese/English glyph clarity
   const texts = new Map<number, string>();
+  const blank = new Set<number>();
   let last: OcrRecognizeResult | undefined;
+  let failure: unknown;
   await withPdfDocument(await fs.readFile(inputPath), async (doc) => {
     for (const [done, index] of indexes.entries()) {
       if (signal?.aborted) throw new ConversionCancelledError();
@@ -630,13 +672,19 @@ async function recognizePdfPages(
         await fs.writeFile(picture, (await doc.renderPagePng(index, scale)).png);
         last = await recognizeImageFile(picture, tempDir, options.ocrLanguage || 'auto', signal);
         texts.set(index, last.text);
+        if (!last.text && (await isBlankPage(doc, index))) blank.add(index);
+      } catch (err) {
+        if (signal?.aborted || err instanceof ConversionCancelledError) throw err;
+        failure = err; // the other pages are worth having
       } finally {
         await fs.unlink(picture).catch(() => {});
       }
     }
   });
+  if (texts.size === 0 && failure) throw failure;
   return {
     texts,
+    blank,
     engineUsed: last ? `PDFium + ${last.engineUsed}` : 'Offline OCR',
     languageUsed: last?.languageUsed ?? options.ocrLanguage ?? 'auto',
     warnings: last?.warnings ?? [],
@@ -655,6 +703,8 @@ function pageList(indexes: number[]): string {
   return `${listed.join('、')}${ranges.length > listed.length ? '…' : ''}`;
 }
 
+const unreadPages = (indexes: number[]): string => `有 ${indexes.length} 页是图片，没有识别到文字：第 ${pageList(indexes)} 页`;
+
 /** Reads every page from its picture. */
 async function ocrScannedPdfToDocument(
   inputPath: string,
@@ -668,12 +718,14 @@ async function ocrScannedPdfToDocument(
   const totalPages = await withPdfDocument(await fs.readFile(inputPath), (doc) => doc.pageCount);
   const maxPages = Math.min(totalPages, MAX_OCR_PAGES);
   const indexes = Array.from({ length: maxPages }, (_, i) => i);
-  const { texts, engineUsed, languageUsed, warnings } = await recognizePdfPages(inputPath, indexes, options, tempDir, onProgress, signal);
+  const { texts, blank, engineUsed, languageUsed, warnings } = await recognizePdfPages(inputPath, indexes, options, tempDir, onProgress, signal);
   const pages = indexes.map((i) => ({ pageNumber: i + 1, text: texts.get(i) ?? '' }));
 
   onProgress?.(92, `正在导出 OCR ${targetFormat.toUpperCase()} 文档...`);
   const written = await writeOcrOutputDocument(pages, targetFormat, outputPath, engineUsed, languageUsed);
   onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
+  const unread = indexes.filter((i) => !texts.get(i) && !blank.has(i));
+  if (unread.length > 0 && unread.length < maxPages) warnings.push(unreadPages(unread));
   written.warnings = ocrWarnings(pages, totalPages, warnings);
   return written;
 }
@@ -797,7 +849,7 @@ export async function convertDocument(
           engineUsed: `${engine} + ${raster.engineUsed}`,
         };
       }
-      const pages = await extractPdfText(tmpPdf);
+      const pages = await extractPdfText(tmpPdf, signal);
       const textOut = joinPages(pages);
       if (targetFormat === 'html') {
         const body = textOut
@@ -893,27 +945,33 @@ export async function convertDocument(
       return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
     }
 
-    const pages = await extractPdfText(inputPath);
+    const pages = await extractPdfText(inputPath, signal);
     pageCount = Math.max(1, pages.length);
     const pictures = pages.flatMap((page, i) => (page.isPicture ? [i] : []));
     if (pictures.length === 0 && pages.every((page) => !page.text)) warnings.push('这份 PDF 是空白的，里面没有文字');
     if (pictures.length > 0) {
       const ocrAvailable = (await detectOcrCapabilities()).available;
       if (ocrAvailable && isTextDocTarget && options.ocrMode !== 'off') {
-        if (pictures.length === pages.length) {
+        if (pictures.length === pages.length && pages.every((page) => !page.text)) {
           return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
         }
         const readable = pictures.slice(0, MAX_OCR_PAGES);
-        const read = await recognizePdfPages(inputPath, readable, options, tempDir, onProgress, signal);
+        const read = await recognizePdfPages(inputPath, readable, options, tempDir, onProgress, signal).catch((err: unknown) => {
+          // The typed text is there in any case
+          if (signal?.aborted || err instanceof ConversionCancelledError || pages.every((page) => !page.text)) throw err;
+          return { texts: new Map<number, string>(), blank: new Set<number>(), warnings: [] as string[] };
+        });
+        const found: number[] = [];
         const unread: number[] = [];
-        for (const [index, text] of read.texts) {
-          if (lettersIn(text) > lettersIn(pages[index].text)) pages[index].text = text;
-          if (!pages[index].text) unread.push(index);
+        for (const index of readable) {
+          const typed = pages[index].text;
+          pages[index].text = withReadText(typed, read.texts.get(index) ?? '');
+          if (pages[index].text !== typed) found.push(index);
+          else if (!read.texts.has(index) || (!typed && !read.blank.has(index))) unread.push(index);
         }
-        const found = readable.length - unread.length;
         warnings.push(...read.warnings);
-        if (found > 0) warnings.push(`有 ${found} 页是扫描的图片，文字是识别出来的，可能有错字：第 ${pageList(readable.filter((i) => !unread.includes(i)))} 页`);
-        if (unread.length > 0) warnings.push(`有 ${unread.length} 页是图片，没有识别到文字：第 ${pageList(unread)} 页`);
+        if (found.length > 0) warnings.push(`有 ${found.length} 页是扫描的图片，文字是识别出来的，可能有错字：第 ${pageList(found)} 页`);
+        if (unread.length > 0) warnings.push(unreadPages(unread));
         if (pictures.length > readable.length) {
           warnings.push(`图片页太多，只识别了前 ${readable.length} 页，这些页没有文字：第 ${pageList(pictures.slice(readable.length))} 页`);
         }

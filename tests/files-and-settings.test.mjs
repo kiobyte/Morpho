@@ -232,6 +232,44 @@ describe('Saving files and settings', { concurrency: true }, () => {
     }
   });
 
+  it('saves the new result next to the old one while that is open in another program', async (t) => {
+    const out = path.join(work, 'open');
+    const handle = await startMutaboServer({ projectRoot: work, port: 0, serveDist: false, userDataDir: path.join(work, 'open-data') });
+    const post = async (route, body) => {
+      const res = await fetch(`${handle.url}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      assert.equal(res.headers.get('cache-control'), 'private, no-store', 'the answer tells what is in the file');
+      return res.json();
+    };
+    try {
+      const { file } = await post('/api/upload-text', { content: '{"b":1,"a":2}', filename: 'open.json' });
+      const convert = (options, replaces) =>
+        post('/api/convert', { uploadId: file.id, targetFormat: 'yaml', options, outputMode: 'custom', customOutputDir: out, replaces });
+      const first = await convert({});
+      const { rename } = fs;
+      t.mock.method(fs, 'rename', (from, to) =>
+        to === first.result.savedPath ? Promise.reject(Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })) : rename(from, to)
+      );
+      const second = await convert({ sortKeys: true }, first.result.jobId);
+      assert.equal(path.dirname(second.result.savedPath), out);
+      assert.equal(await fs.readFile(second.result.savedPath, 'utf-8'), 'a: 2\nb: 1\n');
+      assert.deepEqual(second.result.warnings ?? [], []);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('reads its settings although another program has them open for a moment', async (t) => {
+    const file = path.join(work, 'busy.json');
+    await fs.writeFile(file, '[{"id":1}]');
+    const { readFile } = fs;
+    let refused = 0;
+    t.mock.method(fs, 'readFile', (target, ...rest) =>
+      target === file && refused++ < 3 ? Promise.reject(Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })) : readFile(target, ...rest)
+    );
+    assert.deepEqual(await new JsonListFile(file).load(), [{ id: 1 }]);
+    assert.deepEqual((await list(work)).filter((name) => name.startsWith('busy')), ['busy.json']);
+  });
+
   it('frees old temporary files but keeps saved results and the user’s own files', async () => {
     const own = await createConverter('expiry');
     try {

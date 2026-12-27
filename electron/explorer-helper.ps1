@@ -42,6 +42,9 @@ public static class MutaboExplorerNative {
     public static extern short GetAsyncKeyState(int vKey);
 
     [DllImport("user32.dll")]
+    private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+    [DllImport("user32.dll")]
     private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
     [ComImport, Guid("6D5140C1-7436-11CE-8034-00AA006009FA"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -156,6 +159,19 @@ public static class MutaboExplorerNative {
         return rects.ToArray();
     }
 
+    // Types a shortcut for the program in front. The keys that change others come first, the one that counts comes last
+    public static void TypeKeys(int[] vkeys) {
+        const uint KEY_UP = 2;
+        var pressed = new Stack<int>();
+        for (int i = 0; i < vkeys.Length; i++) {
+            bool last = i == vkeys.Length - 1;
+            if (!last && (GetAsyncKeyState(vkeys[i]) & 0x8000) != 0) continue; // still held by the user
+            keybd_event((byte)vkeys[i], 0, 0, UIntPtr.Zero);
+            pressed.Push(vkeys[i]);
+        }
+        foreach (int vk in pressed) keybd_event((byte)vk, 0, KEY_UP, UIntPtr.Zero);
+    }
+
     public static int[] GetDownVKeys(int[] vkeys) {
         var down = new List<int>();
         if (vkeys == null) return down.ToArray();
@@ -184,6 +200,8 @@ function Inspect-Selection {
     $fgHwnd = [MutaboExplorerNative]::GetForegroundHwnd()
     $fgClass = [MutaboExplorerNative]::GetWindowClass($fgHwnd)
     $fgPid = [MutaboExplorerNative]::GetWindowPid($fgHwnd)
+    $program = ''
+    try { $program = [System.Diagnostics.Process]::GetProcessById([int]$fgPid).ProcessName } catch {}
     $cursorArr = [MutaboExplorerNative]::GetCursorXY()
     $cursorObj = @{ x = [int]$cursorArr[0]; y = [int]$cursorArr[1] }
 
@@ -270,6 +288,7 @@ function Inspect-Selection {
         ok             = $true
         source         = $source
         windowClass    = $fgClass
+        program        = $program
         folderPath     = $folderPath
         files          = @($files)
         totalSelected  = $totalSelected
@@ -314,6 +333,10 @@ while ($true) {
                 allDown  = ($vkList.Length -gt 0 -and $down.Length -eq $vkList.Length)
             }
             [Console]::Out.WriteLine((ConvertTo-JsonLine $res))
+            [Console]::Out.Flush()
+        } elseif ($cmd -eq 'type') {
+            [MutaboExplorerNative]::TypeKeys([int[]]@($req.vkeys))
+            [Console]::Out.WriteLine((ConvertTo-JsonLine @{ id = $reqId; ok = $true }))
             [Console]::Out.Flush()
         } elseif ($cmd -eq 'ping') {
             [Console]::Out.WriteLine((ConvertTo-JsonLine @{ id = $reqId; ok = $true; pong = $true }))

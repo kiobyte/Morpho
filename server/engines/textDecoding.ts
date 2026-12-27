@@ -28,16 +28,21 @@ function guessBomlessUtf16(buf: Buffer): 'utf-16le' | 'utf-16be' | null {
   return null;
 }
 
+/** Letters outside today's alphabets, and accents without a letter. */
+const ODD_LETTER = /[\u013f\u0140\u0180-\u02ba\u02bd-\u0373\u03cf-\u03ff\u0460-\u052f\u0591-\u05c7]/;
+
 /** True when a few broken bytes (a truncated tail, one corrupt character) sit in otherwise sound text. */
 function isMostlyIntact(text: string): boolean {
   let bad = 0;
   let good = 0;
+  let odd = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
     if (c === 0xfffd) bad++;
     else if (c > 0x7f) good++;
+    if (c >= 0x13f && c <= 0x5c7 && ODD_LETTER.test(text[i])) odd++;
   }
-  return bad * 20 <= good;
+  return bad * 20 <= good && odd * 3 < Math.max(good, 1);
 }
 
 /** Accented letters of Western single-byte text stand alone between ASCII letters; Chinese bytes come in pairs. */
@@ -63,17 +68,19 @@ function charsetOf(buf: Buffer, home: string): string {
   if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return 'utf-16be';
   const utf16 = guessBomlessUtf16(buf);
   if (utf16) return utf16;
-  if (isUtf8(buf) || isMostlyIntact(new TextDecoder('utf-8').decode(buf))) return 'utf-8';
+  if (isMostlyIntact(new TextDecoder('utf-8').decode(buf))) return 'utf-8';
+  // A few Chinese words are sound UTF-8 as well: "目前" would be "Ŀǰ", and "模式" would be "ģʽ"
+  if (isUtf8(buf) && guessLegacyCharset(buf, home) !== 'gb18030') return 'utf-8';
 
   const declared = buf.subarray(0, 2048).toString('latin1').match(DECLARED_CHARSET)?.[1];
   if (declared && !/^utf-?(8|16)/i.test(declared) && tryDecode(buf.subarray(0, 0), declared) !== null) return declared;
 
   const guessed = guessLegacyCharset(buf, home);
   if (guessed) return guessed;
-  const singleByte = home.startsWith('windows-') ? home : 'windows-1252';
+  const [singleByte, eastAsian] = home.startsWith('windows-') ? [home, 'gb18030'] : ['windows-1252', home];
   if (singleByte === 'windows-1252' && !looksSingleByte(buf)) {
-    const gb = tryDecode(buf, 'gb18030');
-    if (gb !== null && isMostlyIntact(gb)) return 'gb18030';
+    const text = tryDecode(buf, eastAsian);
+    if (text !== null && isMostlyIntact(text)) return eastAsian;
   }
   return singleByte;
 }

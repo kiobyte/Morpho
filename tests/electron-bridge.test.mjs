@@ -1,9 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
-const { WindowsExplorerBridge } = require('../dist-electron/explorerBridge.js');
+const { isOfficeProgram, WindowsExplorerBridge } = require('../dist-electron/explorerBridge.js');
 
 describe('Electron Windows Explorer Bridge IPC', { skip: process.platform !== 'win32' }, () => {
   it('starts resident PowerShell+C# helper and responds to keys-state & inspect', async () => {
@@ -41,8 +42,29 @@ describe('A helper that does not start as it should', () => {
     const missing = await absent.inspectSelection();
     assert.deepEqual([missing.ok, missing.trouble], [false, 'blocked']);
 
+    // Node throws at once for some refusals
+    const forbidden = new WindowsExplorerBridge({ program: path.join(process.execPath, 'nothing'), args: [] });
+    assert.equal((await forbidden.inspectSelection()).trouble, 'blocked');
+
     const refused = new WindowsExplorerBridge(helper('process.exit(1)'));
     assert.equal((await refused.inspectSelection()).trouble, 'blocked');
+  });
+
+  it('has no selection to tell of when the helper answers with an error', async () => {
+    const bridge = new WindowsExplorerBridge(helper(`${ANSWERS.replaceAll('ok: true', 'ok: false, error: "no desktop"')} say({ ready: true });`));
+    try {
+      const { ok, rects, error } = await bridge.inspectSelection();
+      assert.deepEqual([ok, rects], [false, []]);
+      assert.match(error, /no desktop/);
+      assert.deepEqual((await bridge.getKeysState([18])).down, []);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('knows the Office programs, whose own shortcuts have to go on working', () => {
+    for (const name of ['WINWORD', 'excel.exe', 'olk']) assert.equal(isOfficeProgram(name), true, name);
+    for (const name of [undefined, '', 'explorer', 'chrome']) assert.equal(isOfficeProgram(name), false, String(name));
   });
 
   it('asks for patience while the helper is still starting, and works once it is ready', async () => {

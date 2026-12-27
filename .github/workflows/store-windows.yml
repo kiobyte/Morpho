@@ -3,16 +3,11 @@ name: Microsoft Store Package
 on:
   pull_request:
     branches: [main]
-    paths:
-      - 'build/**'
-      - 'electron/**'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'server/**'
-      - 'shared/**'
-      - 'src/**'
-      - 'scripts/test-store-package.mjs'
-      - '.github/workflows/store-windows.yml'
+    # Everything else is in the package or shapes it
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'tests/**'
   workflow_dispatch:
 
 concurrency:

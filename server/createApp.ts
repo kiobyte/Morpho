@@ -45,17 +45,19 @@ import {
 import { MissingToolError } from './engines/missingTool.js';
 import {
   configureFfmpegDirectories,
-  getFfmpegInstallState,
-  installManagedFfmpeg,
+  ffmpegInstaller,
+  ffmpegUpdate,
 } from './engines/ffmpegLocator.js';
 import {
   configureSevenZipDirectories,
   detectSevenZip,
-  getSevenZipInstallState,
-  installManagedSevenZip,
   resetSevenZipCache,
   sevenZipDetection,
+  sevenZipInstaller,
+  sevenZipUpdate,
 } from './engines/sevenZipLocator.js';
+import { clearOldDownloads, InstallCancelledError } from './engines/toolInstaller.js';
+import { configureDownloads } from './engines/pinnedDownload.js';
 import type { Detection } from './engines/detection.js';
 import { ocrDetection } from './engines/ocrEngine.js';
 import { libreOfficeDetection } from './engines/officeLocator.js';
@@ -223,15 +225,19 @@ export async function startMutaboServer(options: {
   defaultOutputDir?: string;
   /** Prints pages with the browser that the app itself runs in. */
   printDocument?: DocumentPrinter;
+  /** Goes online the way the app's browser does, with the proxy that is set in Windows. */
+  fetchOnline?: typeof fetch;
 }): Promise<MutaboServerHandle> {
   const { projectRoot, port = 3847, anyPortIfTaken = false, serveDist = true, authToken, managedBinDir, userDataDir, printDocument } = options;
   const defaultOutputDir = options.defaultOutputDir ?? path.join(os.homedir(), 'Documents', 'Mutabo Output');
   configureDocumentPrinter(printDocument);
+  configureDownloads(options.fetchOnline);
   if (managedBinDir) {
     configureFfmpegDirectories({ managedDir: managedBinDir });
     configureSevenZipDirectories({ managedDir: managedBinDir });
     resetFfmpegCache();
     resetSevenZipCache();
+    void clearOldDownloads(managedBinDir);
   }
   // Now, while there is no window yet: starting programs would hold up its first picture
   for (const tool of Object.values(SOUGHT)) void tool.get();
@@ -275,6 +281,7 @@ export async function startMutaboServer(options: {
       res.status(401).json({ error: 'Unauthorized local engine request' });
       return;
     }
+    res.setHeader('Cache-Control', PRIVATE_CONTENT);
     next();
   });
   app.use((req, res, next) => {
@@ -378,6 +385,7 @@ export async function startMutaboServer(options: {
       sevenZipAvailable: sz?.available ?? false,
       sevenZipVersion: sz?.version,
       sevenZipSource: sz?.source,
+      updates: { ffmpeg: ffmpegUpdate(ff?.source, ff?.version), '7zip': sz && sevenZipUpdate(sz) },
       sevenZipPath: sz?.available ? sz.command : undefined,
       ocrAvailable: ocr?.available ?? false,
       ocrEngine: ocr?.engine,
@@ -429,51 +437,36 @@ export async function startMutaboServer(options: {
     res.json(payload);
   });
 
-  // 1b. Self-contained on-demand FFmpeg installer & status
-  app.get('/api/engines/install-ffmpeg/status', (_req, res) => {
-    res.json(getFfmpegInstallState());
-  });
-
-  app.post('/api/engines/install-ffmpeg', async (_req, res) => {
-    try {
-      const installed = await installManagedFfmpeg();
-      resetFfmpegCache();
-      const ff = await detectFfmpeg();
-      const hwEncoders = ff.available ? await detectHardwareEncoders() : [];
-      res.json({
-        ok: true,
-        ...installed,
-        ffmpegAvailable: ff.available,
-        ffmpegVersion: ff.version,
-        ffmpegSource: ff.source,
-        hwEncoders,
-      });
-    } catch (err) {
-      res.status(500).json({ error: reasonOf(err, 'FFmpeg 自动安装失败') });
-    }
-  });
-
-  // 1c. Self-contained on-demand 7-Zip installer & status
-  app.get('/api/engines/install-7zip/status', (_req, res) => {
-    res.json(getSevenZipInstallState());
-  });
-
-  app.post('/api/engines/install-7zip', async (_req, res) => {
-    try {
-      const installed = await installManagedSevenZip();
-      resetSevenZipCache();
-      const sz = await detectSevenZip(true);
-      res.json({
-        ok: true,
-        ...installed,
-        sevenZipAvailable: sz.available,
-        sevenZipVersion: sz.version,
-        sevenZipSource: sz.source,
-      });
-    } catch (err) {
-      res.status(500).json({ error: reasonOf(err, '7-Zip 自动安装失败') });
-    }
-  });
+  // 1b. Fetching FFmpeg and 7-Zip on demand
+  const INSTALLABLE = {
+    ffmpeg: {
+      installer: ffmpegInstaller,
+      async lookAgain() {
+        resetFfmpegCache();
+        if ((await detectFfmpeg()).available) await detectHardwareEncoders();
+      },
+    },
+    '7zip': { installer: sevenZipInstaller, lookAgain: () => detectSevenZip(true) },
+  };
+  for (const [tool, { installer, lookAgain }] of Object.entries(INSTALLABLE)) {
+    app.get(`/api/engines/install-${tool}/status`, (_req, res) => {
+      res.json(installer.state);
+    });
+    app.delete(`/api/engines/install-${tool}`, (_req, res) => {
+      installer.cancel();
+      res.json({ ok: true });
+    });
+    app.post(`/api/engines/install-${tool}`, async (_req, res) => {
+      try {
+        await installer.start();
+        await lookAgain();
+        res.json({ ok: true });
+      } catch (err) {
+        if (err instanceof InstallCancelledError) res.json({ ok: false, cancelled: true });
+        else res.status(500).json({ error: reasonOf(err, tool === 'ffmpeg' ? 'FFmpeg 自动安装失败' : '7-Zip 自动安装失败') });
+      }
+    });
+  }
 
   // 2. Register Native Desktop File Paths directly (Zero HTTP copy overhead!)
   app.post('/api/register-paths', async (req, res) => {
@@ -799,7 +792,8 @@ export async function startMutaboServer(options: {
     };
     try {
       if (earlier && earlier.name === result.outputName && path.dirname(earlier.path) === path.resolve(destDir) && (await isAsWritten())) {
-        if (await replaceWithCopy(storedOut.outputPath, earlier.path, isAsWritten)) {
+        // Another program may have it open. The new one goes next to it then
+        if (await replaceWithCopy(storedOut.outputPath, earlier.path, isAsWritten).catch(() => false)) {
           forget();
           await keep(earlier.path);
           return true;
@@ -1148,7 +1142,6 @@ export async function startMutaboServer(options: {
     }
     res.setHeader('Content-Type', rec.mimeType);
     applyPreviewSecurityHeaders(res, rec.mimeType);
-    res.setHeader('Cache-Control', PRIVATE_CONTENT);
     res.sendFile(rec.filePath, { dotfiles: 'allow' });
   });
 
@@ -1160,7 +1153,6 @@ export async function startMutaboServer(options: {
     }
     res.setHeader('Content-Type', out.mimeType);
     applyPreviewSecurityHeaders(res, out.mimeType);
-    res.setHeader('Cache-Control', PRIVATE_CONTENT);
     res.sendFile(out.outputPath, { dotfiles: 'allow' });
   });
 
@@ -1178,8 +1170,7 @@ export async function startMutaboServer(options: {
     }
     try {
       const picture = await pictures.pictureOf(id, filePath, format, req.query.full === '1' ? 'full' : req.query.wide === '1' ? 'wide' : 'small');
-      res.setHeader('Cache-Control', PRIVATE_CONTENT);
-      res.sendFile(picture, { dotfiles: 'allow' });
+        res.sendFile(picture, { dotfiles: 'allow' });
     } catch {
       // A broken or locked file: the interface shows its plain form
       res.status(404).end();
@@ -1209,7 +1200,6 @@ export async function startMutaboServer(options: {
       res.status(404).end();
       return;
     }
-    res.setHeader('Cache-Control', PRIVATE_CONTENT);
     res.type('webp').send(page);
   });
 

@@ -11,7 +11,11 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { findHeadlessBrowser } from '../dist-server/server/engines/docEngine.js';
-import { downloadPinned } from '../dist-server/server/engines/pinnedDownload.js';
+import { configureFfmpegDirectories, ffmpegInstaller, ffmpegUpdate } from '../dist-server/server/engines/ffmpegLocator.js';
+import { detectFfmpeg, resetFfmpegCache } from '../dist-server/server/engines/mediaEngine.js';
+import { configureDownloads, downloadPinned } from '../dist-server/server/engines/pinnedDownload.js';
+import { configureSevenZipDirectories, detectSevenZip, sevenZipInstaller, sevenZipUpdate } from '../dist-server/server/engines/sevenZipLocator.js';
+import { InstallCancelledError, ToolInstaller } from '../dist-server/server/engines/toolInstaller.js';
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { createConverter } from './helpers/convert.mjs';
 
@@ -134,6 +138,74 @@ describe('Downloaded programs', () => {
     } finally {
       await mirror.close();
       await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('go on where the line broke, and leave nothing behind when they are called off', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-pinned-'));
+    const content = Buffer.alloc(400_000, 'the real program ');
+    const ranges = [];
+    const mirror = await listen((req, res) => {
+      const from = Number(/bytes=(\d+)-/.exec(req.headers.range ?? '')?.[1] ?? 0);
+      ranges.push(from);
+      if (from) res.writeHead(206, { 'Content-Range': `bytes ${from}-${content.length - 1}/${content.length}`, 'Content-Length': content.length - from });
+      else res.writeHead(200, { 'Content-Length': content.length });
+      if (req.url === '/hangs') return res.write(content.subarray(0, 1000));
+      // The line breaks twice on the way
+      if (ranges.length < 3) res.write(content.subarray(from, from + 100_000), () => setTimeout(() => res.destroy(), 50));
+      else res.end(content.subarray(from));
+    });
+    const file = (name) => ({ fileName: 'tool.exe', sha256: createHash('sha256').update(content).digest('hex'), mirrors: [mirror.url(name)] });
+    try {
+      const target = path.join(dir, 'tool.exe');
+      const seen = [];
+      await downloadPinned(file('breaks'), target, { onChunk: (done, total) => seen.push(done / total) });
+      assert.ok((await fs.readFile(target)).equals(content));
+      assert.equal(ranges[0], 0);
+      assert.ok(ranges[1] > 0 && ranges[2] > ranges[1], `went on from ${ranges}`);
+      assert.equal(seen.at(-1), 1);
+
+      const installer = new ToolInstaller('tool', () => dir, (context) => context.download(file('hangs'), 0, 100));
+      const cancelled = installer.start();
+      assert.equal(installer.start(), cancelled, 'one at a time');
+      setTimeout(() => installer.cancel(), 200);
+      await assert.rejects(cancelled, InstallCancelledError);
+      assert.deepEqual(await fs.readdir(dir), ['tool.exe']);
+    } finally {
+      await mirror.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('can be fetched and run', { skip: !(process.platform === 'win32' && process.env.CI), timeout: 600_000 }, async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-tools-'));
+    configureFfmpegDirectories({ managedDir: dir });
+    configureSevenZipDirectories({ managedDir: dir });
+    const fetched = [];
+    configureDownloads((url, init) => {
+      fetched.push(url);
+      return fetch(url, init);
+    });
+    try {
+      await sevenZipInstaller.start();
+      const sevenZip = await detectSevenZip(true);
+      assert.equal(sevenZip.source, 'managed');
+      assert.equal(sevenZipUpdate(sevenZip), undefined, `${sevenZip.version} is the current one`);
+      await ffmpegInstaller.start();
+      resetFfmpegCache();
+      const { source, version } = await detectFfmpeg();
+      assert.equal(source, 'managed');
+      assert.equal(ffmpegUpdate(source, version), undefined, `${version} is the current one`);
+      assert.equal(ffmpegUpdate('managed', 'ffmpeg version 8.0-essentials_build-www.gyan.dev'), '9.1');
+      assert.deepEqual((await fs.readdir(dir)).sort(), ['7-Zip-License.txt', '7z.dll', '7z.exe', 'FFmpeg-License.txt', 'ffmpeg.exe', 'ffprobe.exe']);
+      assert.ok(!fetched.some((url) => url.endsWith('.zip')), `the small build does: ${fetched}`);
+    } finally {
+      configureDownloads();
+      configureFfmpegDirectories({ managedDir: path.join(dir, 'gone') });
+      configureSevenZipDirectories({ managedDir: path.join(dir, 'gone') });
+      resetFfmpegCache();
+      await detectSevenZip(true);
+      await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   });
 });

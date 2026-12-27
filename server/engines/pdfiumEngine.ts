@@ -23,7 +23,9 @@ export interface RenderedPdfPage {
 const FPDF_ERR_PASSWORD = 4;
 const FPDF_ERR_SECURITY = 5;
 const FPDF_BITMAP_BGRX = 3;
+const FPDF_PAGEOBJ_PATH = 2;
 const FPDF_PAGEOBJ_IMAGE = 3;
+const FPDF_PAGEOBJ_FORM = 5;
 const FPDF_RENDER_ANNOTATIONS = 0x01;
 const FPDF_RENDER_REVERSE_BYTE_ORDER = 0x10;
 
@@ -148,25 +150,39 @@ export class PdfiumDocument {
     return { png, width, height };
   }
 
-  /** The largest share of the page that a single picture covers, from 0 to 1. A scanned page is one big picture. */
-  largestPicture(index: number): number {
+  /**
+   * What is on the page besides text: the share of it that pictures cover, from 0 to 1, and how many shapes are drawn.
+   * Scanners save a page as one big picture or in strips, and programs that stamp pages wrap it into another object.
+   */
+  pictureContent(index: number): { pictures: number; shapes: number } {
     const m = this.instance.module;
     const rt = m.pdfium;
     return this.withPage(index, (page) => {
       const pageArea = m.FPDF_GetPageWidthF(page) * m.FPDF_GetPageHeightF(page);
-      const box = rt.wasmExports.malloc(16);
-      try {
-        let largest = 0;
-        for (let i = m.FPDFPage_CountObjects(page) - 1; i >= 0; i--) {
-          const object = m.FPDFPage_GetObject(page, i);
-          if (m.FPDFPageObj_GetType(object) !== FPDF_PAGEOBJ_IMAGE) continue;
-          if (!m.FPDFPageObj_GetBounds(object, box, box + 4, box + 8, box + 12)) continue;
-          const [left, bottom, right, top] = [0, 4, 8, 12].map((at) => rt.getValue(box + at, 'float'));
-          largest = Math.max(largest, ((right - left) * (top - bottom)) / pageArea);
+      const memory = rt.wasmExports.malloc(24);
+      const numbers = (count: number) => Array.from({ length: count }, (_, i) => rt.getValue(memory + i * 4, 'float'));
+      let shapes = 0;
+      /** The area of the pictures within an object, in the units of what contains it. */
+      const areaOf = (object: number, depth: number): number => {
+        const type = m.FPDFPageObj_GetType(object);
+        if (type === FPDF_PAGEOBJ_PATH) shapes++;
+        if (type === FPDF_PAGEOBJ_IMAGE && m.FPDFPageObj_GetBounds(object, memory, memory + 4, memory + 8, memory + 12)) {
+          const [left, bottom, right, top] = numbers(4);
+          return (right - left) * (top - bottom);
         }
-        return Math.min(1, largest);
+        if (type !== FPDF_PAGEOBJ_FORM || depth > 5) return 0;
+        let area = 0;
+        for (let i = m.FPDFFormObj_CountObjects(object) - 1; i >= 0; i--) area += areaOf(m.FPDFFormObj_GetObject(object, i), depth + 1);
+        if (area === 0 || !m.FPDFPageObj_GetMatrix(object, memory)) return area;
+        const [a, b, c, d] = numbers(4);
+        return area * Math.abs(a * d - b * c);
+      };
+      try {
+        let area = 0;
+        for (let i = m.FPDFPage_CountObjects(page) - 1; i >= 0; i--) area += areaOf(m.FPDFPage_GetObject(page, i), 0);
+        return { pictures: Math.min(1, area / pageArea), shapes };
       } finally {
-        rt.wasmExports.free(box);
+        rt.wasmExports.free(memory);
       }
     });
   }

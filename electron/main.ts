@@ -18,6 +18,7 @@ import { printDocument } from './documentPrinter';
 import {
   WindowsExplorerBridge,
   acceleratorToVKeys,
+  isOfficeProgram,
 } from './explorerBridge';
 import { startupTask } from './startupTask';
 import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
@@ -97,6 +98,7 @@ let overlayRendererReady = false;
 let pendingOverlayPayload: QuickOverlayPayload | null = null;
 
 let serverClose: (() => Promise<void>) | null = null;
+let runningJobs: { readonly size: number } | null = null;
 let watchManager: { hasEnabledRules: () => boolean; outputFolders: () => string[] } | null = null;
 let internalApiUrl = '';
 let internalAuthToken = '';
@@ -137,11 +139,13 @@ const nativeImport = new Function('specifier', 'return import(specifier)') as (s
     userDataDir?: string;
     defaultOutputDir?: string;
     printDocument?: typeof printDocument;
+    fetchOnline?: (url: string, init: RequestInit) => Promise<Response>;
   }) => Promise<{
     url: string;
     port: number;
     close: () => Promise<void>;
     watchManager: { hasEnabledRules: () => boolean; outputFolders: () => string[] };
+    manager: { activeJobs: { readonly size: number } };
   }>;
 }>;
 
@@ -150,7 +154,7 @@ const HIDDEN_START_FLAG = '--hidden';
 let isQuitting = false;
 /** Windows is shutting down, which must not wait for an answer. */
 let isSessionEnding = false;
-let keepWatchingInBackground = true;
+let keepsInBackground = true;
 let explainedBackgroundMode = false;
 
 function toUnpackedPath(p: string): string {
@@ -333,7 +337,7 @@ function getBackgroundSettingsPath(): string {
 async function loadBackgroundSettings(): Promise<void> {
   try {
     const raw = JSON.parse(await fs.readFile(getBackgroundSettingsPath(), 'utf-8')) as Record<string, unknown>;
-    if (typeof raw.keepWatching === 'boolean') keepWatchingInBackground = raw.keepWatching;
+    if (typeof raw.keepWatching === 'boolean') keepsInBackground = raw.keepWatching;
     explainedBackgroundMode = raw.explained === true;
   } catch {
     // Keep defaults
@@ -344,7 +348,7 @@ async function saveBackgroundSettings(): Promise<void> {
   await fs
     .writeFile(
       getBackgroundSettingsPath(),
-      JSON.stringify({ keepWatching: keepWatchingInBackground, explained: explainedBackgroundMode }, null, 2),
+      JSON.stringify({ keepWatching: keepsInBackground, explained: explainedBackgroundMode }, null, 2),
       'utf-8'
     )
     .catch(() => {});
@@ -367,33 +371,38 @@ const startupTaskProgram = () => path.join(toUnpackedPath(__dirname), 'startup-t
 async function readBackgroundSettings(change?: 'on' | 'off'): Promise<BackgroundSettings> {
   if (process.windowsStore) {
     const task = await startupTask(startupTaskProgram(), change ?? 'read');
-    return { keepWatching: keepWatchingInBackground, canOpenAtLogin: task !== null, openAtLogin: task?.on ?? false, loginLocked: task?.locked ?? false };
+    return { keepWatching: keepsInBackground, canOpenAtLogin: task !== null, openAtLogin: task?.on ?? false, loginLocked: task?.locked ?? false };
   }
   const canOpenAtLogin = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');
   if (change && canOpenAtLogin) app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: change === 'on' });
   return {
-    keepWatching: keepWatchingInBackground,
+    keepWatching: keepsInBackground,
     canOpenAtLogin,
     openAtLogin: canOpenAtLogin && app.getLoginItemSettings(loginItemQuery()).openAtLogin,
   };
 }
 
-/** Closing the window must not silently stop folder watching; quitting stays available from the tray. */
+/** Closing the window must not silently end folder watching and the quick wheel; quitting stays available from the tray. */
 function shouldStayInTray(): boolean {
-  return Boolean(
-    !isQuitting && keepWatchingInBackground && appTray && !appTray.isDestroyed() && watchManager?.hasEnabledRules()
-  );
+  if (isQuitting || !keepsInBackground || !appTray || appTray.isDestroyed()) return false;
+  const hasWheel = process.platform === 'win32' && quickSettings.enabled && quickSettings.registered === true;
+  return hasWheel || watchManager?.hasEnabledRules() === true;
 }
 
 function hideToTray(): void {
   hideOverlay();
   mainWindow?.hide();
-  logStartup('main window hidden to tray: watch rules are active');
+  logStartup('main window hidden to tray');
   if (explainedBackgroundMode || !Notification.isSupported()) return;
   explainedBackgroundMode = true;
   void saveBackgroundSettings();
+  const { enabled, registered, shortcut } = quickSettings;
   new Notification({
-    title: say('Mutabo 还在监控文件夹', 'Mutabo keeps watching your folders'),
+    title: watchManager?.hasEnabledRules()
+      ? say('Mutabo 还在监控文件夹', 'Mutabo keeps watching your folders')
+      : enabled && registered
+        ? say(`按 ${shortcut} 仍然可以打开快转盘`, `${shortcut} still opens the quick wheel`)
+        : say('Mutabo 还在后台', 'Mutabo is still there'),
     body: say('点托盘图标可以重新打开。要完全退出，右键点它，选“退出 Mutabo”。', 'Click the tray icon to open it again. To quit for good, right-click it and choose “Quit Mutabo”.'),
   }).show();
 }
@@ -627,6 +636,8 @@ async function handleQuickShortcutTriggered(): Promise<void> {
       return;
     }
 
+    if (inspected.source === 'none' && isOfficeProgram(inspected.program)) return await passShortcutOn();
+
     if (inspected.source === 'none') {
       presentOverlay(
         {
@@ -687,6 +698,14 @@ async function handleQuickShortcutTriggered(): Promise<void> {
   }
 }
 
+/** There are no files to select in Word, so there the shortcut does what it does without Mutabo. */
+async function passShortcutOn(): Promise<void> {
+  globalShortcut.unregister(quickSettings.shortcut);
+  await explorerBridge.typeKeys(acceleratorToVKeys(quickSettings.shortcut)).catch(() => {});
+  // Held keys repeat, and would come back here
+  onShortcutReleased(() => void registerQuickShortcut());
+}
+
 function registerQuickShortcut(): boolean {
   globalShortcut.unregisterAll();
   quickSettings.registered = false;
@@ -723,9 +742,11 @@ async function bootLocalEngine(): Promise<{ url: string; port: number }> {
     userDataDir: app.getPath('userData'),
     defaultOutputDir,
     printDocument,
+    fetchOnline: (url: string, init: RequestInit) => net.fetch(url, init),
   });
   serverClose = handle.close;
   watchManager = handle.watchManager;
+  runningJobs = handle.manager.activeJobs;
   internalApiUrl = handle.url;
   // Another program has the port. The page stays at its address all the same, where its history and settings are kept
   const movedFrom = !isDev && handle.port !== ENGINE_PORT ? `http://127.0.0.1:${ENGINE_PORT}` : undefined;
@@ -798,6 +819,8 @@ async function createOverlayWindow(): Promise<void> {
       sandbox: true,
       // Otherwise it stands still while hidden, and comes back with what was shrinking away the last time
       backgroundThrottling: false,
+      // The main window may be zoomed, and pages of one address share that. The wheel has its place among the pixels of the screen
+      zoomMode: 'isolated',
     },
   });
 
@@ -828,6 +851,7 @@ async function createOverlayWindow(): Promise<void> {
 }
 
 let windowState: WindowState = {};
+let mainWindowShown = false;
 const windowSettingsPath = () => path.join(app.getPath('userData'), WINDOW_SETTINGS_FILE);
 
 async function loadWindowState(): Promise<void> {
@@ -843,7 +867,9 @@ async function loadWindowState(): Promise<void> {
 /** Right away, as the app may be about to end. */
 function saveWindowState(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  windowState = { ...mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized(), zoom: wantedZoom };
+  // One that stayed hidden since it started is not maximized yet
+  const maximized = mainWindowShown ? mainWindow.isMaximized() : windowState.maximized;
+  windowState = { ...mainWindow.getNormalBounds(), maximized, zoom: wantedZoom };
   try {
     writeFileSync(windowSettingsPath(), JSON.stringify(windowState), 'utf-8');
   } catch {
@@ -927,7 +953,11 @@ async function createMainWindow() {
   }
 
   // Maximizing also shows the window, which may start hidden
-  if (maximized) mainWindow.once('show', () => mainWindow?.maximize());
+  mainWindowShown = false;
+  mainWindow.once('show', () => {
+    mainWindowShown = true;
+    if (maximized) mainWindow?.maximize();
+  });
 
   let revealed = process.argv.includes(HIDDEN_START_FLAG);
   const revealMainWindow = (reason: string) => {
@@ -974,21 +1004,9 @@ async function createMainWindow() {
     // Electron is still cleaning up behind the page that is gone
     if (!isQuitting && details.reason !== 'clean-exit') setImmediate(() => void openPageAgain(`${details.reason} (${details.exitCode})`));
   });
-  mainWindow.on('close', (ev) => {
-    saveWindowState();
-    if (!shouldStayInTray()) return;
-    ev.preventDefault();
-    hideToTray();
-  });
-  mainWindow.on('query-session-end', () => {
-    saveWindowState();
-    isQuitting = true;
-    isSessionEnding = true;
-  });
-  // The page holds on to its window while something is being converted
-  mainWindow.webContents.on('will-prevent-unload', (ev) => {
-    if (isSessionEnding || !mainWindow) return ev.preventDefault();
-    const answer = dialog.showMessageBoxSync(mainWindow, {
+  let mayStopJobs = false;
+  const askToStopJobs = (): boolean => {
+    const question: Electron.MessageBoxSyncOptions = {
       type: 'question',
       message: say('还有文件正在转换', 'Files are still being converted'),
       detail: say('现在离开的话，没转完的会停下来。已经转好的不受影响。', 'If you leave now, those that are not done yet stop. Finished ones stay.'),
@@ -996,9 +1014,29 @@ async function createMainWindow() {
       defaultId: 0,
       cancelId: 0,
       noLink: true,
-    });
-    if (answer === 1) ev.preventDefault(); // that is, do not let the page prevent it
-    else isQuitting = false;
+    };
+    mayStopJobs = (mainWindow?.isVisible() ? dialog.showMessageBoxSync(mainWindow, question) : dialog.showMessageBoxSync(question)) === 1;
+    if (!mayStopJobs) isQuitting = false;
+    return mayStopJobs;
+  };
+  mainWindow.on('close', (ev) => {
+    saveWindowState();
+    if (shouldStayInTray()) {
+      ev.preventDefault();
+      hideToTray();
+    } else if (runningJobs?.size && !isSessionEnding && !askToStopJobs()) {
+      ev.preventDefault(); // the page does not know about those of the wheel and of watched folders
+    }
+  });
+  mainWindow.on('query-session-end', () => {
+    saveWindowState();
+    isQuitting = true;
+    isSessionEnding = true;
+  });
+  // The page holds on to its window while something is being converted. Preventing that lets it go
+  mainWindow.webContents.on('will-prevent-unload', (ev) => {
+    if (isSessionEnding || mayStopJobs || !mainWindow || askToStopJobs()) ev.preventDefault();
+    mayStopJobs = false;
   });
   mainWindow.on('closed', () => {
     clearTimeout(revealFallbackTimer);
@@ -1203,13 +1241,32 @@ handleFromApp('mutabo:save-as', async (_ev, jobId: string, suggestedName: string
   });
   if (res.canceled || !res.filePath) return null;
 
-  const infoResp = await fetch(`${internalApiUrl}/api/output-path/${encodeURIComponent(jobId)}`, {
-    headers: internalAuthToken ? { 'X-Mutabo-Token': internalAuthToken } : undefined,
-  });
-  if (!infoResp.ok) return null;
-  const info = (await infoResp.json()) as { filePath: string };
-  await fs.copyFile(info.filePath, res.filePath);
-  return res.filePath;
+  try {
+    const infoResp = await fetch(`${internalApiUrl}/api/output-path/${encodeURIComponent(jobId)}`, {
+      headers: internalAuthToken ? { 'X-Mutabo-Token': internalAuthToken } : undefined,
+    });
+    if (!infoResp.ok) throw new Error(say('这个结果已经不在了，请重新转换一次。', 'This result is no longer there. Convert the file again.'));
+    const { filePath } = (await infoResp.json()) as { filePath: string };
+    if (path.resolve(filePath) !== path.resolve(res.filePath)) await fs.copyFile(filePath, res.filePath);
+    return res.filePath;
+  } catch (err) {
+    const { code, message } = err as NodeJS.ErrnoException;
+    const reasons: Record<string, string> = {
+      ENOSPC: say('磁盘满了，换一个位置再试。', 'The disk is full. Try another place.'),
+      EBUSY: say('同名的文件正被别的程序打开，先关掉它，或者换一个名字。', 'Another program has the file with this name open. Close it there or choose another name.'),
+      EPERM: say('这个位置不允许保存，换一个文件夹再试。', 'Saving is not allowed there. Try another folder.'),
+      ENOENT: say('这个结果已经不在了，请重新转换一次。', 'This result is no longer there. Convert the file again.'),
+    };
+    reasons.EACCES = reasons.EPERM;
+    await dialog.showMessageBox(mainWindow, {
+      type: 'warning',
+      message: say('没有存成', 'It was not saved'),
+      detail: (code && reasons[code]) || message,
+      buttons: [say('知道了', 'OK')],
+      noLink: true,
+    });
+    return null;
+  }
 });
 
 listenToApp('mutabo:set-language', (_ev, next: unknown) => {
@@ -1222,7 +1279,7 @@ handleFromApp('mutabo:background-get-settings', () => readBackgroundSettings());
 
 handleFromApp('mutabo:background-update-settings', async (_ev, patch: Partial<BackgroundSettings>) => {
   if (typeof patch?.keepWatching === 'boolean') {
-    keepWatchingInBackground = patch.keepWatching;
+    keepsInBackground = patch.keepWatching;
     await saveBackgroundSettings();
   }
   return readBackgroundSettings(typeof patch?.openAtLogin === 'boolean' ? (patch.openAtLogin ? 'on' : 'off') : undefined);
@@ -1356,17 +1413,17 @@ const NARROWEST_PAGE = 800;
 /** The lowest one that has room for the list of files, the formats and the button below them. */
 const LOWEST_PAGE = 600;
 
-/** What the user chose last, which a smaller window may not have room for. */
+/** What the user chose last, which a smaller window may not have room for. 0 stands for no choice. */
 let wantedZoom: number | undefined;
 
 /**
  * Makes the page larger or smaller, but never so large that the buttons of the window leave the screen. On a small screen a
- * page that nobody has enlarged gets smaller, so that all of it can be seen.
+ * page whose size nobody has chosen gets smaller, so that all of it can be seen.
  */
 function zoomTo(level: number): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
   const [width, height] = mainWindow.getContentSize();
-  const room = level > 0 ? width / NARROWEST_PAGE : Math.min(width / NARROWEST_PAGE, height / LOWEST_PAGE);
+  const room = level === 0 ? Math.min(width / NARROWEST_PAGE, height / LOWEST_PAGE) : width / NARROWEST_PAGE;
   const largest = Math.log(room) / Math.log(1.2);
   mainWindow.webContents.setZoomLevel(Math.max(-3, Math.min(level, largest)));
 }

@@ -29,6 +29,26 @@ const FILES = [
   ['windows-1252', 'Größe: 5 °C', 'R3L232U6IDUgsEM='],
   ['windows-1252', 'L’été “chaud”', 'TJLpdOkgk2NoYXVklA=='],
   ['windows-1252', 'Ärger', 'xHJnZXI='],
+  ['windows-1251', 'Договор', 'xO7j7uLu8A=='],
+];
+
+// Too short to be sure of, unless the computer is taken into account
+const CHINESE_AT_HOME = [
+  ['《合同》', 'oba6z82sobc='],
+  ['最后.txt', '1+668y50eHQ='],
+  ['武汉', 'zuS6ug=='],
+  ['个', 'uPY='],
+  ['①', 'otk='],
+  ['优の良品', '08WkzsG8xrc='],
+  ['篮球比赛', 'wLrH8rHIyPw='], // could be Korean
+  ['目前', 'xL/HsA=='], // is sound UTF-8 as well
+  ['模式,平台,学习', 'xKPKvSzGvcyoLNGnz7A='],
+];
+const WESTERN = [
+  ['Temperature (°C)', 'VGVtcGVyYXR1cmUgKLBDKQ=='],
+  ['20 µm ±3', 'MjAgtW0gsTM='],
+  ['Café', 'Q2Fm6Q=='],
+  ['it’s “quoted” – here', 'aXSScyCTcXVvdGVklCCWIGhlcmU='],
 ];
 
 describe('Text in old encodings', () => {
@@ -37,6 +57,21 @@ describe('Text in old encodings', () => {
       for (const home of ['windows-1252', 'gb18030', 'shift_jis', 'euc-kr', 'big5']) {
         assert.equal(decodeText(Buffer.from(bytes, 'base64'), home), text, `${encoding} on a computer with ${home}`);
       }
+    }
+  });
+
+  it('is read the usual way of the computer when there is little of it', () => {
+    for (const home of ['gb18030', 'windows-1252']) {
+      for (const [text, bytes] of [...CHINESE_AT_HOME, ...WESTERN]) assert.equal(decodeText(Buffer.from(bytes, 'base64'), home), text, `${text} on a computer with ${home}`);
+    }
+  });
+
+  it('does not depend on a word that fills a column', () => {
+    const heading = Buffer.from('seC6xSzD+7PGLMr9wb8staXOuwo=', 'base64');
+    for (const [unit, bytes] of [['个', 'uPY='], ['学校', '0afQow=='], ['水平', 'y67GvQ==']]) {
+      const rows = Array.from({ length: 200 }, (_, i) => Buffer.concat([Buffer.from(`A${i},M${i}x0 screw,0,`), Buffer.from(bytes, 'base64'), Buffer.from('\n')]));
+      const expected = `编号,名称,数量,单位\n${rows.map((_, i) => `A${i},M${i}x0 screw,0,${unit}\n`).join('')}`;
+      for (const home of ['gb18030', 'windows-1252']) assert.equal(decodeText(Buffer.concat([heading, ...rows]), home), expected, `${unit}, ${home}`);
     }
   });
 
@@ -53,6 +88,9 @@ describe('Text in old encodings', () => {
   it('is only guessed when the file is no Unicode', () => {
     assert.equal(decodeText(Buffer.from('目录 é ü 日本語')), '目录 é ü 日本語');
     assert.equal(decodeText(Buffer.from('\ufeff你好', 'utf16le')), '你好');
+    for (const text of ['ə', 'nǐ hǎo', 'Oʻzbekiston', 'Əli', 'Қазақстан', '·', '°C', 'é']) assert.equal(decodeText(Buffer.from(text), 'gb18030'), text);
+    const cut = Buffer.from('这一段文字在下载的时候断开了，最后一个字不完整').subarray(0, -1);
+    assert.match(decodeText(cut, 'gb18030'), /^这一段文字.*不完\ufffd$/);
   });
 });
 

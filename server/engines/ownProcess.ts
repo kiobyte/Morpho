@@ -1,4 +1,4 @@
-import { fork } from 'node:child_process';
+import { fork, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,6 +49,12 @@ const WORKER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'eng
 /** Programs that the worker has started itself get this long to be ended. */
 const CANCEL_GRACE_MS = 400;
 
+/** A busy worker does not notice that the app has ended, and would go on for as long as its conversion takes. */
+const workers = new Set<ChildProcess>();
+process.once('exit', () => {
+  for (const worker of workers) worker.kill('SIGKILL');
+});
+
 /** Node would stop at a quarter of the memory, although nothing else in this process needs any. */
 const heapLimitMb = (): number => Math.max(2048, Math.min(8192, Math.round((os.totalmem() / 1024 / 1024) * 0.6)));
 
@@ -67,6 +73,7 @@ function start<Result>(
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, // inside the desktop app, process.execPath is Electron
     });
+    workers.add(child);
     let started = false;
     let settled = false;
     let grace: NodeJS.Timeout | undefined;
@@ -110,10 +117,12 @@ function start<Result>(
       }
     });
     child.on('error', () => {
+      if (child.pid === undefined) workers.delete(child);
       if (!started) settle(() => resolve(null));
     });
     child.on('exit', (code, exitSignal) => {
       clearTimeout(grace);
+      workers.delete(child);
       settle(() => {
         if (signal?.aborted) reject(new ConversionCancelledError());
         else if (!started) resolve(null);

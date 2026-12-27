@@ -21,6 +21,18 @@ export async function renameWhenFree(from: string, to: string, wanted?: () => bo
   }
 }
 
+/** Reads a file that others may have open at the moment, as after a start of Windows, when everything is being scanned. */
+async function readWhenFree(filePath: string): Promise<string> {
+  for (let wait = 20; ; wait *= 2) {
+    try {
+      return await fs.readFile(filePath, 'utf-8');
+    } catch (err) {
+      if (!inTheWay(err) || wait > 1280) throw err;
+    }
+    await sleep(wait);
+  }
+}
+
 /** Creates a file in `destDir`, which is made if needed. Never replaces one: a taken name becomes "name (1).ext". */
 async function createWithoutOverwrite(destDir: string, fileName: string, create: (candidate: string) => Promise<void>): Promise<string> {
   const root = path.resolve(destDir);
@@ -113,7 +125,7 @@ export class JsonListFile {
 
   async load(): Promise<unknown[]> {
     try {
-      const parsed: unknown = JSON.parse((await fs.readFile(this.filePath, 'utf-8')).replace(/^\uFEFF/, ''));
+      const parsed: unknown = JSON.parse((await readWhenFree(this.filePath)).replace(/^\uFEFF/, ''));
       if (Array.isArray(parsed)) return parsed;
       await this.setAside('内容损坏');
     } catch (err) {
@@ -189,7 +201,7 @@ export class LineFile {
   constructor(private readonly filePath: string) {}
 
   async load(): Promise<unknown[]> {
-    const text = await fs.readFile(this.filePath, 'utf-8').catch(() => '');
+    const text = await readWhenFree(this.filePath).catch(() => '');
     return text.split('\n').flatMap((line) => {
       try {
         return [JSON.parse(line)];
