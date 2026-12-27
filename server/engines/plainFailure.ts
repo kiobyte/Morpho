@@ -3,6 +3,10 @@ import { ConversionCancelledError } from './mediaEngine.js';
 /** What the libraries say when a file cannot be read, and what that means to somebody who is no programmer. */
 const MEANINGS: Array<[RegExp, string]> = [
   [/no space left on device|ENOSPC/i, '磁盘空间不足'],
+  [
+    /Invalid string length|string longer than|Array buffer allocation failed|Too many properties|maximum size exceeded|Invalid (typed )?array length|allocation failed/i,
+    '文件太大，内存不够，没法一次转换。可以把它分成几份再转',
+  ],
   [/encrypted zip/i, '该压缩包已设置密码加密，暂不支持无密码直接解包'],
   [/corrupted zip|end of central directory|unexpected end of (file|data)|incorrect (header|data) check|invalid (block|stored|distance|code|bit)|TAR_BAD_ARCHIVE/i, '压缩包已损坏或不完整，无法完整解压'],
   [/moov atom not found|Invalid data found when processing input|EBML header parsing failed|End of file$/i, '文件已损坏或不完整，读不出内容。可能是没有下载完'],
@@ -16,7 +20,7 @@ const MEANINGS: Array<[RegExp, string]> = [
  * those of the system (a code such as EACCES), stay as they are.
  */
 export function plainFailure(err: unknown): unknown {
-  if (!(err instanceof Error) || err instanceof ConversionCancelledError || err.constructor !== Error) return err;
+  if (!(err instanceof Error) || err instanceof ConversionCancelledError || (err.constructor !== Error && !(err instanceof RangeError))) return err;
   const code = (err as NodeJS.ErrnoException).code;
   if (code && /^E[A-Z]+$/.test(code)) return err;
   const meaning = MEANINGS.find(([sign]) => sign.test(err.message.trim()));

@@ -13,6 +13,8 @@ export interface MediaStream {
   duration?: number;
   /** Filmed upright: only a note in the file tells players to turn the picture. */
   isTurned?: boolean;
+  /** How an HDR video stores its brightness; undefined for every other one. */
+  hdr?: 'smpte2084' | 'arib-std-b67';
   /** Of uncompressed and lossless audio; undefined for lossy codecs, which have no such thing. */
   bitDepth?: 16 | 24 | 32;
   isFloat?: boolean;
@@ -56,6 +58,7 @@ export async function probeStreams(filePath: string): Promise<MediaStream[]> {
         label: name ? `${name} (${codecLabel})` : codecLabel,
         ...(Number(s.duration) > 0 ? { duration: Number(s.duration) } : {}),
         ...((s.side_data_list ?? []).some((d: Record<string, unknown>) => Number(d.rotation ?? 0) % 360 !== 0) ? { isTurned: true } : {}),
+        ...(['smpte2084', 'arib-std-b67'].includes(s.color_transfer) ? { hdr: s.color_transfer } : {}),
         ...(s.codec_type === 'audio' ? audioDepth(s) : {}),
       };
     });

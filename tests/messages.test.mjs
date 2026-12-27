@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const HAN = /[\u4e00-\u9fff]/;
 /** Words that belong to a language of their own: names, descriptions and what is written into files. */
 const ELSEWHERE = /formats\.ts|sample(Factory|Picture)\.ts|presets\.ts|namingTemplate\.ts|shared.pipeline\.ts|pdfiumFonts\.ts|shared.messages\.ts/;
-const WRITTEN_INTO_FILES = [/OCR 文字识别结果/, /识别引擎/, /未识别到文字/, /^(## )?第 \{\} 页$/, /^ · 共 \{\} 页$/, /^第 \{\}\/\{\} 页，$/];
+const WRITTEN_INTO_FILES = [/^第 \{\} 页$/, /^第 \{\}\/\{\} 页，$/];
 /** What gave a file away is described in both languages right there. */
 const isDetection = (template, where) => /fileSniffer/.test(where) && !/不|密码|空的/.test(template);
 

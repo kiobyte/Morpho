@@ -23,6 +23,7 @@ export interface RenderedPdfPage {
 const FPDF_ERR_PASSWORD = 4;
 const FPDF_ERR_SECURITY = 5;
 const FPDF_BITMAP_BGRX = 3;
+const FPDF_PAGEOBJ_IMAGE = 3;
 const FPDF_RENDER_ANNOTATIONS = 0x01;
 const FPDF_RENDER_REVERSE_BYTE_ORDER = 0x10;
 
@@ -145,6 +146,29 @@ export class PdfiumDocument {
     const { data, width, height, channels } = this.renderPage(index, scale);
     const png = await sharp(data, { raw: { width, height, channels } }).png({ compressionLevel: 6 }).toBuffer();
     return { png, width, height };
+  }
+
+  /** The largest share of the page that a single picture covers, from 0 to 1. A scanned page is one big picture. */
+  largestPicture(index: number): number {
+    const m = this.instance.module;
+    const rt = m.pdfium;
+    return this.withPage(index, (page) => {
+      const pageArea = m.FPDF_GetPageWidthF(page) * m.FPDF_GetPageHeightF(page);
+      const box = rt.wasmExports.malloc(16);
+      try {
+        let largest = 0;
+        for (let i = m.FPDFPage_CountObjects(page) - 1; i >= 0; i--) {
+          const object = m.FPDFPage_GetObject(page, i);
+          if (m.FPDFPageObj_GetType(object) !== FPDF_PAGEOBJ_IMAGE) continue;
+          if (!m.FPDFPageObj_GetBounds(object, box, box + 4, box + 8, box + 12)) continue;
+          const [left, bottom, right, top] = [0, 4, 8, 12].map((at) => rt.getValue(box + at, 'float'));
+          largest = Math.max(largest, ((right - left) * (top - bottom)) / pageArea);
+        }
+        return Math.min(1, largest);
+      } finally {
+        rt.wasmExports.free(box);
+      }
+    });
   }
 
   /** Extracts text in reading order; paragraphs are separated by a blank line. */

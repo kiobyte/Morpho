@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import { isUtf8 } from 'node:buffer';
+import { guessLegacyCharset, homeCharset } from './legacyCharsets.js';
 
 const DECLARED_CHARSET = /(?:<meta[^>]+charset\s*=\s*|<\?xml[^>]+encoding\s*=\s*|^@charset\s+)["']?([\w-]+)/i;
 
@@ -54,10 +55,11 @@ function looksSingleByte(buf: Buffer): boolean {
 }
 
 /**
- * Decodes text of unknown encoding: byte order mark, then UTF-8, then the charset the document declares, then GB18030
- * (what Windows programs write on a Chinese system), then Windows-1252. The result never starts with a BOM.
+ * Decodes text of unknown encoding: byte order mark, then UTF-8, then the charset the document declares, then the old
+ * encoding whose everyday characters it is made of, then what programs on this computer write. The result never starts
+ * with a BOM.
  */
-export function decodeText(buf: Buffer): string {
+export function decodeText(buf: Buffer, home = homeCharset()): string {
   if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return new TextDecoder('utf-16le').decode(buf);
   if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return new TextDecoder('utf-16be').decode(buf);
 
@@ -73,11 +75,15 @@ export function decodeText(buf: Buffer): string {
     if (text !== null) return text;
   }
 
-  if (!looksSingleByte(buf)) {
+  const guessed = guessLegacyCharset(buf, home);
+  if (guessed) return new TextDecoder(guessed).decode(buf);
+
+  const singleByte = home.startsWith('windows-') ? home : 'windows-1252';
+  if (singleByte === 'windows-1252' && !looksSingleByte(buf)) {
     const gb = tryDecode(buf, 'gb18030');
     if (gb !== null && isMostlyIntact(gb)) return gb;
   }
-  return tryDecode(buf, 'windows-1252') ?? utf8;
+  return tryDecode(buf, singleByte) ?? utf8;
 }
 
 export async function readTextFile(filePath: string): Promise<string> {
@@ -98,4 +104,17 @@ export async function readTextStart(filePath: string, maxBytes: number): Promise
 /** Excel only recognises UTF-8 in CSV/TSV files that start with a byte order mark. */
 export function withBom(text: string): string {
   return text.startsWith('\uFEFF') ? text : `\uFEFF${text}`;
+}
+
+/** The first characters of a text. A plain slice would keep the whole text in memory for as long as the piece is used. */
+export function startOf(text: string, characters: number): string {
+  if (text.length <= characters) return text;
+  return Buffer.from(text.slice(0, characters), 'utf16le').toString('utf16le');
+}
+
+/** Without making a list of all lines, which would take many times the memory of the text. */
+export function countLines(text: string): number {
+  let lines = 1;
+  for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) lines++;
+  return lines;
 }

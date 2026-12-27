@@ -263,8 +263,7 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
     });
     assert.equal(mdResp.status, 200);
     const mdContent = await fs.readFile((await mdResp.json()).result.savedPath, 'utf-8');
-    assert.ok(mdContent.startsWith('# OCR'));
-    assert.ok(mdContent.toUpperCase().includes('MUTABO'));
+    assert.match(mdContent, /^MUTABO/i, 'only what is in the picture goes into the file');
 
     // 3) Image -> DOCX (verify real readable Word document via Mammoth)
     const docxResp = await fetch(`${baseUrl}/api/convert`, {

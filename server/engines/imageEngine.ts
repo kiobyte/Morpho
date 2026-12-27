@@ -13,7 +13,7 @@ import type {
 } from '../../shared/types.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import { addOriginalJpegPage, pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
-import { readTextFile } from './textDecoding.js';
+import { readTextFile, startOf } from './textDecoding.js';
 
 // The cache goes by the name of a file: one that has been edited would give the old picture. On Windows it also keeps files locked
 sharp.cache(false);
@@ -569,7 +569,7 @@ export async function convertImage(
     return {
       outputPath,
       engineUsed: 'SVGO (multipass)',
-      textPreview: result.data.slice(0, 6000),
+      textPreview: startOf(result.data, 6_000),
       commandSummary: 'svgo --multipass preset-default',
     };
   }
@@ -685,6 +685,8 @@ export async function convertImage(
 
       if (options.grayscale) pipeline = pipeline.grayscale();
       if (options.sharpen) pipeline = pipeline.sharpen();
+      // Sharpening leaves fractions behind, which TIFF would store as they are, and hardly any viewer opens that. This rounds them
+      if (options.sharpen && targetFormat === 'tiff' && !deep) pipeline = pipeline.linear(1, 0);
 
       let targetW = options.width && options.width > 0 ? Math.round(options.width) : undefined;
       const targetH = options.height && options.height > 0 ? Math.round(options.height) : undefined;
@@ -826,7 +828,7 @@ export async function convertImage(
         warnings,
         engineUsed: 'Sharp + Mutabo SVG Wrapper',
         metadata: { width: info.width, height: info.height, format: 'SVG' },
-        textPreview: svgOut.slice(0, 2000),
+        textPreview: startOf(svgOut, 2_000),
         commandSummary: `svg-wrap ${info.width}x${info.height}`,
       };
     }

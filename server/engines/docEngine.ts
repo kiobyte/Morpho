@@ -18,6 +18,7 @@ import {
   detectOcrCapabilities,
   MAX_OCR_PAGES,
   ocrWarnings,
+  type OcrRecognizeResult,
   recognizeImageFile,
   writeOcrOutputDocument,
 } from './ocrEngine.js';
@@ -32,7 +33,7 @@ import { htmlToMarkdown, htmlToPlainText } from './htmlText.js';
 import { fitTablesOf, PAPER, printLook } from './printLayout.js';
 import { rtfToPlainText } from './rtfText.js';
 import { formatSubtitles, parseSubtitles, stripSubtitleMarkup } from './subtitles.js';
-import { readTextFile, withBom } from './textDecoding.js';
+import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 
 export interface DocConvertResult {
   outputPath: string;
@@ -276,6 +277,8 @@ let ownPrinter: DocumentPrinter | undefined;
 export function configureDocumentPrinter(printer: DocumentPrinter | undefined): void {
   ownPrinter = printer;
 }
+
+export const documentPrinter = (): DocumentPrinter | undefined => ownPrinter;
 
 export async function renderHtmlToPdf(
   htmlContent: string,
@@ -575,18 +578,89 @@ async function renderPdfToRasterImage(
   });
 }
 
-async function extractPdfText(inputPath: string): Promise<{ text: string; pages: number }> {
-  const buffer = await fs.readFile(inputPath);
-  return withPdfDocument(buffer, (doc) => {
-    const chunks: string[] = [];
+/** Fewer letters than this on a page are a page number or a stamp, not its text. */
+const FEW_LETTERS = 16;
+const lettersIn = (text: string): number => text.replace(/\s+/g, '').length;
+
+interface PdfPageText {
+  text: string;
+  /** The page shows something that is not in its text: it was scanned, or its letters were drawn as shapes. */
+  isPicture: boolean;
+}
+
+/** True when next to nothing is on the page. */
+async function isBlankPage(doc: PdfiumDocument, index: number): Promise<boolean> {
+  const { data, width, height, channels } = doc.renderPage(index, 0.5, { grayscale: true });
+  const { channels: [grey] } = await sharp(data, { raw: { width, height, channels } }).stats();
+  return grey.max - grey.min < 24;
+}
+
+async function extractPdfText(inputPath: string): Promise<PdfPageText[]> {
+  return withPdfDocument(await fs.readFile(inputPath), async (doc) => {
+    const pages: PdfPageText[] = [];
     for (let i = 0; i < doc.pageCount; i++) {
-      const txt = doc.getPageText(i).trim();
-      if (txt) chunks.push(txt);
+      const text = doc.getPageText(i).trim();
+      const letters = lettersIn(text);
+      const isPicture = letters === 0 ? !(await isBlankPage(doc, i)) : letters < FEW_LETTERS && doc.largestPicture(i) > 0.3;
+      pages.push({ text, isPicture });
     }
-    return { text: chunks.join('\n\n'), pages: Math.max(1, doc.pageCount) };
+    return pages;
   });
 }
 
+const joinPages = (pages: PdfPageText[]): string =>
+  pages
+    .map((page) => page.text)
+    .filter(Boolean)
+    .join('\n\n');
+
+/** Reads some pages of a PDF from their pictures. */
+async function recognizePdfPages(
+  inputPath: string,
+  indexes: number[],
+  options: ConversionOptions,
+  tempDir: string,
+  onProgress?: (pct: number, msg: string) => void,
+  signal?: AbortSignal
+): Promise<{ texts: Map<number, string>; engineUsed: string; languageUsed: string; warnings: string[] }> {
+  const scale = 2.5; // ~180–220 DPI for crisp Chinese/English glyph clarity
+  const texts = new Map<number, string>();
+  let last: OcrRecognizeResult | undefined;
+  await withPdfDocument(await fs.readFile(inputPath), async (doc) => {
+    for (const [done, index] of indexes.entries()) {
+      if (signal?.aborted) throw new ConversionCancelledError();
+      onProgress?.(18 + Math.round(((done + 0.3) / indexes.length) * 70), `离线 OCR 正在识别第 ${done + 1}/${indexes.length} 页...`);
+      const picture = path.join(tempDir, `pdf-ocr-p${index + 1}-${Date.now()}-${nanoid(6)}.png`);
+      try {
+        await fs.writeFile(picture, (await doc.renderPagePng(index, scale)).png);
+        last = await recognizeImageFile(picture, tempDir, options.ocrLanguage || 'auto', signal);
+        texts.set(index, last.text);
+      } finally {
+        await fs.unlink(picture).catch(() => {});
+      }
+    }
+  });
+  return {
+    texts,
+    engineUsed: last ? `PDFium + ${last.engineUsed}` : 'Offline OCR',
+    languageUsed: last?.languageUsed ?? options.ocrLanguage ?? 'auto',
+    warnings: last?.warnings ?? [],
+  };
+}
+
+/** Which pages, in few words: 2、5-9 */
+function pageList(indexes: number[]): string {
+  const ranges: Array<[number, number]> = [];
+  for (const index of indexes) {
+    const range = ranges.at(-1);
+    if (range && range[1] === index - 1) range[1] = index;
+    else ranges.push([index, index]);
+  }
+  const listed = ranges.slice(0, 8).map(([from, to]) => (from === to ? `${from + 1}` : `${from + 1}-${to + 1}`));
+  return `${listed.join('、')}${ranges.length > listed.length ? '…' : ''}`;
+}
+
+/** Reads every page from its picture. */
 async function ocrScannedPdfToDocument(
   inputPath: string,
   targetFormat: string,
@@ -596,43 +670,16 @@ async function ocrScannedPdfToDocument(
   onProgress?: (pct: number, msg: string) => void,
   signal?: AbortSignal
 ): Promise<DocConvertResult> {
-  const doc = await PdfiumDocument.open(await fs.readFile(inputPath));
-  const totalPages = doc.pageCount;
+  const totalPages = await withPdfDocument(await fs.readFile(inputPath), (doc) => doc.pageCount);
   const maxPages = Math.min(totalPages, MAX_OCR_PAGES);
-  const scale = 2.5; // ~180–220 DPI for crisp Chinese/English glyph clarity
-
-  const ocrPages: Array<{ pageNumber: number; text: string }> = [];
-  let engineUsed = 'Offline OCR';
-  let languageUsed: string = options.ocrLanguage || 'auto';
-  let engineWarnings: string[] = [];
-
-  try {
-    for (let i = 0; i < maxPages; i++) {
-      if (signal?.aborted) throw new ConversionCancelledError();
-      onProgress?.(
-        18 + Math.round(((i + 0.3) / maxPages) * 70),
-        `离线 OCR 正在识别第 ${i + 1}/${maxPages} 页...`
-      );
-      const tmpPng = path.join(tempDir, `pdf-ocr-p${i + 1}-${Date.now()}-${nanoid(6)}.png`);
-      try {
-        await fs.writeFile(tmpPng, (await doc.renderPagePng(i, scale)).png);
-        const rec = await recognizeImageFile(tmpPng, tempDir, options.ocrLanguage || 'auto', signal);
-        engineUsed = `PDFium + ${rec.engineUsed}`;
-        languageUsed = rec.languageUsed;
-        engineWarnings = rec.warnings;
-        ocrPages.push({ pageNumber: i + 1, text: rec.text });
-      } finally {
-        await fs.unlink(tmpPng).catch(() => {});
-      }
-    }
-  } finally {
-    doc.close();
-  }
+  const indexes = Array.from({ length: maxPages }, (_, i) => i);
+  const { texts, engineUsed, languageUsed, warnings } = await recognizePdfPages(inputPath, indexes, options, tempDir, onProgress, signal);
+  const pages = indexes.map((i) => ({ pageNumber: i + 1, text: texts.get(i) ?? '' }));
 
   onProgress?.(92, `正在导出 OCR ${targetFormat.toUpperCase()} 文档...`);
-  const written = await writeOcrOutputDocument(ocrPages, targetFormat, outputPath, engineUsed, languageUsed);
+  const written = await writeOcrOutputDocument(pages, targetFormat, outputPath, engineUsed, languageUsed);
   onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
-  written.warnings = ocrWarnings(ocrPages, totalPages, engineWarnings);
+  written.warnings = ocrWarnings(pages, totalPages, warnings);
   return written;
 }
 
@@ -683,8 +730,8 @@ export async function convertDocument(
     return {
       outputPath,
       engineUsed: 'Mutabo Subtitle AST',
-      metadata: { records: cues.length, lines: outText.split(/\r?\n/).length, format: targetFormat.toUpperCase() },
-      textPreview: outText.slice(0, 10000),
+      metadata: { records: cues.length, lines: countLines(outText), format: targetFormat.toUpperCase() },
+      textPreview: startOf(outText, 10_000),
       warnings: unreadable > 0 ? [`有 ${unreadable} 条字幕的时间码无法识别，已跳过`] : undefined,
       commandSummary: `${sourceFormat} -> ${targetFormat} (${cues.length} cues)`,
     };
@@ -754,8 +801,8 @@ export async function convertDocument(
           engineUsed: `${engine} + ${raster.engineUsed}`,
         };
       }
-      const extracted = await extractPdfText(tmpPdf);
-      const textOut = extracted.text.trim();
+      const pages = await extractPdfText(tmpPdf);
+      const textOut = joinPages(pages);
       if (targetFormat === 'html') {
         const body = textOut
           .split(/\r?\n\r?\n+/)
@@ -767,8 +814,8 @@ export async function convertDocument(
         return {
           outputPath,
           engineUsed: `${engine} + PDFium`,
-          metadata: { pages: extracted.pages, chars: textOut.length, format: 'HTML' },
-          textPreview: fullHtml.slice(0, 10000),
+          metadata: { pages: pages.length, chars: textOut.length, format: 'HTML' },
+          textPreview: startOf(fullHtml, 10_000),
           commandSummary: `soffice -> pdf -> html`,
         };
       }
@@ -777,8 +824,8 @@ export async function convertDocument(
       return {
         outputPath,
         engineUsed: `${engine} + PDFium`,
-        metadata: { pages: extracted.pages, chars: textOut.length, format: targetFormat.toUpperCase() },
-        textPreview: textOut.slice(0, 10000),
+        metadata: { pages: pages.length, chars: textOut.length, format: targetFormat.toUpperCase() },
+        textPreview: startOf(textOut, 10_000),
         commandSummary: `soffice -> pdf -> ${targetFormat}`,
       };
     } finally {
@@ -850,26 +897,44 @@ export async function convertDocument(
       return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
     }
 
-    const extracted = await extractPdfText(inputPath);
-    plainText = extracted.text.trim();
-    pageCount = extracted.pages;
-
-    // Auto-detect scanned image-only PDFs (near-empty selectable text layer) and route to offline OCR
-    const letters = plainText.replace(/\s+/g, '').length;
-    if (letters < 16) {
+    const pages = await extractPdfText(inputPath);
+    pageCount = Math.max(1, pages.length);
+    const pictures = pages.flatMap((page, i) => (page.isPicture ? [i] : []));
+    if (pictures.length === 0 && pages.every((page) => !page.text)) warnings.push('这份 PDF 是空白的，里面没有文字');
+    if (pictures.length > 0) {
       const ocrAvailable = (await detectOcrCapabilities()).available;
       if (ocrAvailable && isTextDocTarget && options.ocrMode !== 'off') {
-        return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
-      }
-      if (letters === 0) {
+        if (pictures.length === pages.length) {
+          return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
+        }
+        const readable = pictures.slice(0, MAX_OCR_PAGES);
+        const read = await recognizePdfPages(inputPath, readable, options, tempDir, onProgress, signal);
+        const unread: number[] = [];
+        for (const [index, text] of read.texts) {
+          if (lettersIn(text) > lettersIn(pages[index].text)) pages[index].text = text;
+          if (!pages[index].text) unread.push(index);
+        }
+        const found = readable.length - unread.length;
+        warnings.push(...read.warnings);
+        if (found > 0) warnings.push(`有 ${found} 页是扫描的图片，文字是识别出来的，可能有错字：第 ${pageList(readable.filter((i) => !unread.includes(i)))} 页`);
+        if (unread.length > 0) warnings.push(`有 ${unread.length} 页是图片，没有识别到文字：第 ${pageList(unread)} 页`);
+        if (pictures.length > readable.length) {
+          warnings.push(`图片页太多，只识别了前 ${readable.length} 页，这些页没有文字：第 ${pageList(pictures.slice(readable.length))} 页`);
+        }
+      } else {
         const advice = !ocrAvailable
           ? '本机还没有离线 OCR 引擎或语言包，装好后可自动识别'
           : isTextDocTarget
             ? '请把“文字从哪来”改为“自动判断”'
             : '转成 TXT、MD 或 DOCX 时可自动识别文字';
-        warnings.push(`这份 PDF 没有可提取的文字，可能是扫描件；${advice}`);
+        warnings.push(
+          pictures.length === pages.length
+            ? `这份 PDF 没有可提取的文字，可能是扫描件；${advice}`
+            : `有 ${pictures.length} 页没有可提取的文字，可能是扫描的图片：第 ${pageList(pictures)} 页；${advice}`
+        );
       }
     }
+    plainText = joinPages(pages);
 
     mdText = plainText;
     htmlBody = plainText
@@ -908,8 +973,8 @@ export async function convertDocument(
     return {
       outputPath,
       engineUsed: 'docx OpenXML Builder',
-      metadata: { lines: plainText.split(/\r?\n/).length, chars: plainText.length, format: 'DOCX' },
-      textPreview: mdText.slice(0, 8000),
+      metadata: { lines: countLines(plainText), chars: plainText.length, format: 'DOCX' },
+      textPreview: startOf(mdText, 8_000),
       warnings,
       commandSummary: `${sourceFormat} -> docx`,
     };
@@ -923,8 +988,8 @@ export async function convertDocument(
     return {
       outputPath,
       engineUsed: 'Marked / Mutabo HTML',
-      metadata: { lines: fullHtml.split(/\r?\n/).length, chars: fullHtml.length, format: 'HTML' },
-      textPreview: fullHtml.slice(0, 10000),
+      metadata: { lines: countLines(fullHtml), chars: fullHtml.length, format: 'HTML' },
+      textPreview: startOf(fullHtml, 10_000),
       warnings,
       commandSummary: `${sourceFormat} -> html`,
     };
@@ -936,8 +1001,8 @@ export async function convertDocument(
     return {
       outputPath,
       engineUsed: sourceFormat === 'docx' ? 'Mammoth + Turndown' : 'Turndown',
-      metadata: { lines: mdText.split(/\r?\n/).length, chars: mdText.length, format: 'MD' },
-      textPreview: mdText.slice(0, 10000),
+      metadata: { lines: countLines(mdText), chars: mdText.length, format: 'MD' },
+      textPreview: startOf(mdText, 10_000),
       warnings,
       commandSummary: `${sourceFormat} -> markdown`,
     };
@@ -949,7 +1014,7 @@ export async function convertDocument(
         sourceFormat,
         pages: pageCount,
         characters: plainText.length,
-        lines: plainText.split(/\r?\n/).length,
+        lines: countLines(plainText),
         paragraphs: plainText.split(/\r?\n\r?\n+/).filter((p) => p.trim().length > 0),
         text: plainText,
       },
@@ -962,7 +1027,7 @@ export async function convertDocument(
       outputPath,
       engineUsed: 'Mutabo Doc Extractor',
       metadata: { pages: pageCount, chars: plainText.length, format: 'JSON' },
-      textPreview: jsonDoc.slice(0, 10000),
+      textPreview: startOf(jsonDoc, 10_000),
       warnings,
       commandSummary: `${sourceFormat} -> json`,
     };
@@ -974,8 +1039,8 @@ export async function convertDocument(
   return {
     outputPath,
     engineUsed: sourceFormat === 'pdf' ? 'PDFium WASM' : 'Mutabo Text Engine',
-    metadata: { pages: pageCount, lines: plainText.split(/\r?\n/).length, chars: plainText.length, format: 'TXT' },
-    textPreview: plainText.slice(0, 10000),
+    metadata: { pages: pageCount, lines: countLines(plainText), chars: plainText.length, format: 'TXT' },
+    textPreview: startOf(plainText, 10_000),
     warnings,
     commandSummary: `${sourceFormat} -> txt`,
   };

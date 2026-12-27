@@ -115,6 +115,22 @@ describe('Images', () => {
   });
 });
 
+describe('Sharpened pictures', () => {
+  it('become TIFF files that every viewer opens', async () => {
+    const c = await createConverter('sharpen');
+    try {
+      const source = await sharp({ create: { width: 60, height: 40, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 40 } } }).png().toBuffer();
+      const deep = await sharp(source).toColourspace('rgb16').png().toBuffer();
+      const depthOf = async (input, options) => (await sharp((await c.convert('s.png', input, 'tiff', options)).bytes).metadata()).depth;
+      assert.equal(await depthOf(source, { sharpen: true }), 'uchar');
+      assert.equal(await depthOf(source, { sharpen: true, grayscale: true, width: 30 }), 'uchar');
+      assert.equal(await depthOf(deep, { sharpen: true }), 'ushort');
+    } finally {
+      await c.dispose();
+    }
+  });
+});
+
 describe('Audio and video', () => {
   let converter;
   let convert;
@@ -174,6 +190,42 @@ describe('Audio and video', () => {
     assert.match(await fs.readFile(types, 'utf8'), /MutaboRoot/);
     await assert.rejects(run(process.execPath, [cli, 'convert', video, '-t', 'ts', '-o', types, '--force']));
     assert.match(await fs.readFile(types, 'utf8'), /MutaboRoot/);
+  });
+
+  it('counts the short side as the height that people name, and never enlarges', async (t) => {
+    if (!available) return t.skip('FFmpeg is not available');
+    const file = path.join(converter.work, 'tall.mp4');
+    await ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=1080x1920:d=0.3:r=10', '-pix_fmt', 'yuv420p', file);
+    const odd = path.join(converter.work, 'odd.mkv');
+    await ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=640x359:d=0.3:r=10', '-c:v', 'ffv1', odd);
+    const sizeOf = async (source, target, options) => {
+      const [{ width, height }] = await streams((await convert(path.basename(source), source, target, options)).outputPath);
+      return `${width}x${height}`;
+    };
+    assert.equal(await sizeOf(file, 'mp4', { resolution: '720p' }), '720x1280');
+    assert.equal(await sizeOf(file, 'gif', { resolution: '360p' }), '360x640');
+    assert.equal(await sizeOf(file, 'jpg', { resolution: '720p' }), '720x1280');
+    assert.equal(await sizeOf(video, 'mp4', { resolution: '720p' }), '320x240');
+    assert.equal(await sizeOf(odd, 'mp4', { resolution: '720p' }), '640x358');
+  });
+
+  it('shows HDR videos in ordinary colours, and says so', async (t) => {
+    if (!available) return t.skip('FFmpeg is not available');
+    const { stdout } = await run(resolveFfmpegCommand(), ['-hide_banner', '-filters']);
+    const able = / zscale /.test(stdout) && / tonemap /.test(stdout);
+    for (const [transfer, name] of [['arib-std-b67', 'hlg'], ['smpte2084', 'pq']]) {
+      const file = path.join(converter.work, `${name}.mp4`);
+      const tags = ['-color_primaries', 'bt2020', '-color_trc', transfer, '-colorspace', 'bt2020nc'];
+      const marked = `format=yuv420p,setparams=color_primaries=bt2020:color_trc=${transfer}:colorspace=bt2020nc`;
+      await ffmpeg('-f', 'lavfi', '-i', 'color=gray:s=320x180:d=0.3:r=10', '-vf', marked, '-c:v', 'libx264', ...tags, file);
+      const { outputPath, warnings } = await convert(`${name}.mp4`, file, 'mp4');
+      assert.match(warnings.join(), able ? /HDR 视频，颜色已转换/ : /HDR 视频.*偏灰/, name);
+      if (!able) continue;
+      const [track] = await streams(outputPath);
+      assert.deepEqual([track.color_transfer, track.color_space, track.pix_fmt], ['bt709', 'bt709', 'yuv420p'], name);
+      assert.match((await convert(`${name}.mp4`, file, 'jpg')).warnings.join(), /HDR/);
+    }
+    assert.deepEqual((await convert('m.mkv', video, 'webm')).warnings.filter((w) => /HDR/.test(w)), []);
   });
 
   it('keeps every audio track and subtitle when only the container changes', async (t) => {

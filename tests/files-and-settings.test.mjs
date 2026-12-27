@@ -202,6 +202,36 @@ describe('Saving files and settings', { concurrency: true }, () => {
     }
   });
 
+  it('keeps one file while somebody tries settings on a result, unless it was changed meanwhile', async () => {
+    const out = path.join(work, 'tries');
+    const handle = await startMutaboServer({ projectRoot: work, port: 0, serveDist: false, userDataDir: path.join(work, 'tries-data') });
+    const post = (route, body) =>
+      fetch(`${handle.url}${route}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((res) => res.json());
+    try {
+      const { file } = await post('/api/upload-text', { content: '{"b":1,"a":2}', filename: 'try.json' });
+      const convert = (targetFormat, options, replaces) =>
+        post('/api/convert', { uploadId: file.id, targetFormat, options, outputMode: 'custom', customOutputDir: out, replaces: replaces?.result.jobId });
+      const first = await convert('yaml', {});
+      assert.equal(first.replaced, false);
+
+      const sorted = await convert('yaml', { sortKeys: true }, first);
+      assert.deepEqual([sorted.replaced, sorted.result.savedPath], [true, first.result.savedPath]);
+      assert.equal(await fs.readFile(sorted.result.savedPath, 'utf-8'), 'a: 2\nb: 1\n');
+
+      const other = await convert('xml', {}, sorted);
+      assert.equal(other.replaced, true);
+      assert.deepEqual(await list(out), ['try.xml']);
+
+      await fs.appendFile(other.result.savedPath, '<!-- mine -->');
+      const last = await convert('xml', { pretty: false }, other);
+      assert.equal(last.replaced, false);
+      assert.deepEqual((await list(out)).sort(), ['try (1).xml', 'try.xml']);
+      assert.match(await fs.readFile(path.join(out, 'try.xml'), 'utf-8'), /mine/);
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('frees old temporary files but keeps saved results and the user’s own files', async () => {
     const own = await createConverter('expiry');
     try {

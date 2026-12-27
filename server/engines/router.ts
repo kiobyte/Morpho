@@ -20,7 +20,7 @@ import { sniffFileFormat } from '../registry/fileSniffer.js';
 import { probeImageMetadata } from './imageEngine.js';
 import { runImageJob } from './imageJob.js';
 import { ConversionCancelledError, convertMedia, probeMediaMetadata } from './mediaEngine.js';
-import { convertData } from './dataEngine.js';
+import { runDataJob } from './dataJob.js';
 import { convertDocument } from './docEngine.js';
 import { plainFailure } from './plainFailure.js';
 import {
@@ -29,7 +29,7 @@ import {
   inspectZipEntries,
   packSingleFileToArchive,
 } from './archiveEngine.js';
-import { readTextFile, readTextStart } from './textDecoding.js';
+import { countLines, readTextFile, readTextStart, startOf } from './textDecoding.js';
 import { ocrImageToDocument } from './ocrEngine.js';
 import { withPdfDocument } from './pdfiumEngine.js';
 import { renameWhenFree } from './safeFiles.js';
@@ -72,6 +72,7 @@ export interface StoredOutput {
 
 /** Page and line counts are a nicety; for larger files they would take longer than it takes to add the file. */
 const MAX_PROBED_BYTES = 64 * 1024 * 1024;
+const MAX_PROBED_TEXT_BYTES = 16 * 1024 * 1024;
 
 export interface ProgressEvent {
   jobId: string;
@@ -140,7 +141,7 @@ export class ConversionManager {
       const metadata = await probeImageMetadata(filePath, formatId);
       let textSnippet: string | undefined;
       if (formatId === 'svg') {
-        textSnippet = (await readTextStart(filePath, 16_000)).slice(0, 4000);
+        textSnippet = startOf(await readTextStart(filePath, 16_000), 4000);
       }
       return { metadata, textSnippet };
     }
@@ -175,13 +176,13 @@ export class ConversionManager {
     }
     if (['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'ndjson', 'ini', 'env', 'md', 'html', 'txt', 'srt', 'vtt', 'ass', 'css', 'base64', 'hex'].includes(formatId)) {
       try {
-        if ((await fs.stat(filePath)).size > MAX_PROBED_BYTES) {
-          return { metadata: { format: formatId.toUpperCase() }, textSnippet: (await readTextStart(filePath, 32_000)).slice(0, 6000) };
+        if ((await fs.stat(filePath)).size > MAX_PROBED_TEXT_BYTES) {
+          return { metadata: { format: formatId.toUpperCase() }, textSnippet: startOf(await readTextStart(filePath, 32_000), 6000) };
         }
         const raw = await readTextFile(filePath);
         return {
-          metadata: { lines: raw.split(/\r?\n/).length, chars: raw.length, format: formatId.toUpperCase() },
-          textSnippet: raw.slice(0, 6000),
+          metadata: { lines: countLines(raw), chars: raw.length, format: formatId.toUpperCase() },
+          textSnippet: startOf(raw, 6000),
         };
       } catch {
         return {};
@@ -433,7 +434,7 @@ export class ConversionManager {
       }
       // Route 5: Structured Data & Spreadsheets
       else if (srcCat === 'data') {
-        const res = await convertData(
+        const res = await runDataJob(
           upload.filePath,
           upload.sourceFormat,
           targetFormat,

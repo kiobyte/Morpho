@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import type { ConversionOptions, FileMetadata } from '../../shared/types.js';
 import { formatCss } from './cssText.js';
 import { parseJson, toJson } from './exactNumbers.js';
-import { decodeText } from './textDecoding.js';
+import { countLines, decodeText, startOf } from './textDecoding.js';
 
 export interface EncodeConvertResult {
   outputPath: string;
@@ -103,7 +103,7 @@ export async function convertEncodingOrUtility(
       outputPath,
       engineUsed: 'Mutabo RFC4648 Codec',
       metadata: { chars: encoded.length, format: 'BASE64' },
-      textPreview: encoded.slice(0, 8000),
+      textPreview: startOf(encoded, 8_000),
       commandSummary: `base64 encode (${rawBuf.length} bytes)`,
     };
   }
@@ -117,7 +117,7 @@ export async function convertEncodingOrUtility(
       outputPath,
       engineUsed: 'Mutabo RFC2397 Codec',
       metadata: { chars: uri.length, format: 'DATA URI' },
-      textPreview: uri.slice(0, 8000),
+      textPreview: startOf(uri, 8_000),
       commandSummary: `data-uri mime=${mime}`,
     };
   }
@@ -136,7 +136,7 @@ export async function convertEncodingOrUtility(
       outputPath,
       engineUsed: 'Mutabo Hex Codec',
       metadata: { chars: formatted.length, format: 'HEX' },
-      textPreview: formatted.slice(0, 8000),
+      textPreview: startOf(formatted, 8_000),
       commandSummary: `hex dump (${rawBuf.length} bytes)`,
     };
   }
@@ -150,7 +150,7 @@ export async function convertEncodingOrUtility(
       outputPath,
       engineUsed: 'Mutabo Base64 Decoder',
       metadata: { chars: finalOut.length, format: targetFormat.toUpperCase() },
-      textPreview: finalOut.slice(0, 8000),
+      textPreview: startOf(finalOut, 8_000),
       commandSummary: `base64 decode -> ${targetFormat}`,
     };
   }
@@ -163,7 +163,7 @@ export async function convertEncodingOrUtility(
       outputPath,
       engineUsed: 'Mutabo Hex Decoder',
       metadata: { chars: decoded.length, format: 'TXT' },
-      textPreview: decoded.slice(0, 8000),
+      textPreview: startOf(decoded, 8_000),
       commandSummary: 'hex decode -> txt',
     };
   }
@@ -175,8 +175,8 @@ export async function convertEncodingOrUtility(
     return {
       outputPath,
       engineUsed: 'Mutabo CSS Formatter',
-      metadata: { lines: out.split(/\r?\n/).length, chars: out.length, format: 'CSS' },
-      textPreview: out.slice(0, 8000),
+      metadata: { lines: countLines(out), chars: out.length, format: 'CSS' },
+      textPreview: startOf(out, 8_000),
       warnings: balanced ? undefined : ['CSS 里的大括号不成对，请检查结果'],
       commandSummary: options.pretty === false ? 'css minify' : 'css beautify',
     };

@@ -29,7 +29,7 @@ import { compressPdf, imagesToPdf, mergePdfs, splitPdf } from './pdfToolboxEngin
 import { ocrImageToDocument } from './ocrEngine.js';
 import { convertDocument } from './docEngine.js';
 import { ConversionCancelledError, convertMedia } from './mediaEngine.js';
-import { convertData } from './dataEngine.js';
+import { runDataJob } from './dataJob.js';
 import { convertArchive, writeTar } from './archiveEngine.js';
 import { batchZip } from './batchZip.js';
 import { JsonListFile } from './safeFiles.js';
@@ -521,8 +521,8 @@ export class PipelineEngine {
             await convertEach(
               (art) => getCategoryForFormat(art.format) === 'data',
               () => step.targetFormat || 'json',
-              (art, format, outPath) =>
-                convertData(art.filePath, art.format, format, outPath, step.options || {}, stepDir)
+              (art, format, outPath, onProgress) =>
+                runDataJob(art.filePath, art.format, format, outPath, step.options || {}, stepDir, onProgress, signal)
             );
           } else if (step.type === 'archive-pack') {
             const archFmt = step.archiveFormat || 'zip';
