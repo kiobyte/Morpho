@@ -48,6 +48,9 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     // 1. Missing token -> 401
     const rNoTok = await fetch(`${baseUrl}/api/capabilities`);
     assert.equal(rNoTok.status, 401);
+    const preview = `${baseUrl}/api/picture/upload/unknown?wide=1&page=1`;
+    assert.equal((await fetch(preview)).status, 401);
+    assert.equal((await fetch(preview, { headers: authHeaders({ 'Sec-Fetch-Site': 'cross-site' }) })).status, 403);
 
     // The routes do not mind capitals, so the check must not either
     for (const way of ['/API/capabilities', '/Api/capabilities', '/api//capabilities', '//api/capabilities', '/%61pi/capabilities', '/api/capabilities/']) {

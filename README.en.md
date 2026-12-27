@@ -59,8 +59,9 @@ The app comes in English and Chinese; you can switch in the settings.
 ## Quick start
 
 1. Drag files into the window, or press `Ctrl+V` to paste files or text.
-2. Scroll to pick a format. Adjust quality, size, cropping and names if you like.
-3. Press `Ctrl+Enter`. Results are saved next to the original by default, and the original is never changed.
+2. To check the original, click **Preview** next to its name. Zoom in on a picture, turn the pages of a PDF or read the start of a text file. Press `Esc` to return to your settings.
+3. Scroll to pick a format. Adjust quality, size, cropping and names if you like.
+4. Press `Ctrl+Enter`. Results are saved next to the original by default, and the original is never changed.
 
 | Shortcut | What it does |
 | --- | --- |

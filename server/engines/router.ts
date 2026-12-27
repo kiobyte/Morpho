@@ -11,6 +11,7 @@ import type {
   FormatDetectionInfo,
 } from '../../shared/types.js';
 import { formatOutputFilename } from '../../shared/namingTemplate.js';
+import { hasTextSnippet, MAX_PREVIEW_BYTES } from '../../shared/preview.js';
 import {
   CONVERSION_MAP,
   FORMAT_BY_ID,
@@ -70,8 +71,7 @@ export interface StoredOutput {
   createdAt: number;
 }
 
-/** Page and line counts are a nicety; for larger files they would take longer than it takes to add the file. */
-const MAX_PROBED_BYTES = 64 * 1024 * 1024;
+/** Counting every line of a large file would take longer than adding it. */
 const MAX_PROBED_TEXT_BYTES = 16 * 1024 * 1024;
 
 export interface ProgressEvent {
@@ -151,7 +151,7 @@ export class ConversionManager {
     }
     if (formatId === 'pdf') {
       try {
-        if ((await fs.stat(filePath)).size > MAX_PROBED_BYTES) return { metadata: { format: 'PDF' } };
+        if ((await fs.stat(filePath)).size > MAX_PREVIEW_BYTES) return { metadata: { format: 'PDF' } };
         const pages = await withPdfDocument(await fs.readFile(filePath), (doc) => doc.pageCount);
         return { metadata: { pages: Math.max(1, pages), format: 'PDF' } };
       } catch {
@@ -174,7 +174,7 @@ export class ConversionManager {
         return { metadata: { format: formatId.toUpperCase() } };
       }
     }
-    if (['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'ndjson', 'ini', 'env', 'md', 'html', 'txt', 'srt', 'vtt', 'ass', 'css', 'base64', 'hex'].includes(formatId)) {
+    if (hasTextSnippet(formatId)) {
       try {
         if ((await fs.stat(filePath)).size > MAX_PROBED_TEXT_BYTES) {
           return { metadata: { format: formatId.toUpperCase() }, textSnippet: startOf(await readTextStart(filePath, 32_000), 6000) };

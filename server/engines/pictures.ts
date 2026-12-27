@@ -27,18 +27,18 @@ export class PictureStore {
 
   constructor(private readonly dir: string) {}
 
-  async pictureOf(id: string, filePath: string, format: string, size: PictureSize = 'small'): Promise<string> {
+  async pictureOf(id: string, filePath: string, format: string, size: PictureSize = 'small', limitInputPixels?: number): Promise<string> {
     const target = path.join(this.dir, `${path.basename(id)}-${size}.${size === 'full' ? 'png' : 'webp'}`);
     if (existsSync(target)) return target;
     let made = this.making.get(target);
     if (!made) {
-      made = this.make(filePath, format, target, size).finally(() => this.making.delete(target));
+      made = this.make(filePath, format, target, size, limitInputPixels).finally(() => this.making.delete(target));
       this.making.set(target, made);
     }
     return made;
   }
 
-  private async make(filePath: string, format: string, target: string, size: PictureSize): Promise<string> {
+  private async make(filePath: string, format: string, target: string, size: PictureSize, limitInputPixels?: number): Promise<string> {
     await fs.mkdir(this.dir, { recursive: true });
     const part = path.join(this.dir, `making-${nanoid(8)}`);
     const frame = `${part}.png`;
@@ -64,7 +64,7 @@ export class PictureStore {
         decoded = readable.cleanup;
         source = readable.path;
       }
-      const picture = sharp(source).rotate().resize(most, most, { fit: 'inside', withoutEnlargement: true }).toColourspace('srgb');
+      const picture = sharp(source, { limitInputPixels }).rotate().resize(most, most, { fit: 'inside', withoutEnlargement: true }).toColourspace('srgb');
       await (full ? picture.png({ compressionLevel: 3 }) : picture.webp({ quality: 86, effort: 2 })).toFile(part);
       await renameWhenFree(part, target);
       return target;
@@ -79,14 +79,16 @@ export async function pdfPageSizes(filePath: string): Promise<Array<{ width: num
   return withPdfDocument(await fs.readFile(filePath), (doc) => Array.from({ length: doc.pageCount }, (_, i) => doc.getPageSize(i)));
 }
 
-/** One page as an image; null if there is no such page. */
-export async function drawPdfPage(filePath: string, index: number, width: number): Promise<Buffer | null> {
-  const wanted = Math.min(PAGE_WIDTH.max, Math.max(PAGE_WIDTH.min, Math.round(width) || 1000));
+/** One page as an image. In the source preview the longest side fits the window, just like the first page. */
+export async function drawPdfPage(filePath: string, index: number, width: number | 'wide'): Promise<Buffer | null> {
   return withPdfDocument(await fs.readFile(filePath), async (doc) => {
     if (!Number.isInteger(index) || index < 0 || index >= doc.pageCount) return null;
     const size = doc.getPageSize(index);
     // A page may be very long, so its area counts too
-    const scale = Math.min(wanted / size.width, Math.sqrt(16_000_000 / (size.width * size.height)));
+    const fit = width === 'wide'
+      ? SIZES.wide / Math.max(size.width, size.height)
+      : Math.min(PAGE_WIDTH.max, Math.max(PAGE_WIDTH.min, Math.round(width) || 1000)) / size.width;
+    const scale = Math.min(fit, Math.sqrt(16_000_000 / (size.width * size.height)));
     const page = doc.renderPage(index, scale);
     return sharp(page.data, { raw: { width: page.width, height: page.height, channels: page.channels } }).webp({ quality: 90, effort: 2 }).toBuffer();
   });
