@@ -71,6 +71,9 @@ jobs:
             Write-Host "$($test.RESULT.InnerText)  $($test.NAME)"
             if ($test.RESULT.InnerText -notmatch 'PASS') { $test.SelectNodes('MESSAGES/MESSAGE') | ForEach-Object { Write-Host "    $($_.TEXT)" } }
           }
+          $messages = Join-Path $env:RUNNER_TEMP 'wack-messages.txt'
+          $xml.SelectNodes('//MESSAGES/MESSAGE') | ForEach-Object { $_.TEXT } | Set-Content -Encoding utf8 $messages
+          if (Test-Path $messages) { node scripts/trace-store.mjs $package $messages }
 
       - name: Upload the package for Partner Center
         if: always()
