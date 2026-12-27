@@ -195,6 +195,7 @@ export function Dialog({
             role="dialog"
             aria-modal="true"
             aria-label={title}
+            tabIndex={-1}
             initial={{ scale: 0.94, y: 22 }}
             animate={{ scale: 1, y: 0 }}
             exit={{ scale: 0.97, y: 8, transition: { duration: 0.12 } }}

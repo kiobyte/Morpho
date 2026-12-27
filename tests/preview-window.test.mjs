@@ -23,7 +23,7 @@ it('keeps the preview on screen and Ctrl+K away from the queue', { skip: noScree
   const child = spawn(electron, args, { stdio: 'ignore', timeout: 75_000 });
   await new Promise((resolve, reject) => child.once('exit', resolve).once('error', reject));
   const result = JSON.parse(await fs.readFile(path.join(work, 'report.json'), 'utf8'));
-  assert.deepEqual(result, { overflow: 0, inside: true, hiddenSearch: false, restored: true });
+  assert.deepEqual(result, { overflow: 0, canFocus: true, wrapped: true, inside: true, hiddenSearch: false, restored: true });
   assert.equal(server.manager.outputs.size, 0);
   assert.equal(server.manager.activeJobs.size, 0);
 });

@@ -30,7 +30,13 @@ async function preview() {
   await frame();
   const backdrop = dialog.parentElement;
   const overflow = backdrop.scrollWidth - backdrop.clientWidth;
-  const key = (key, ctrlKey = false) => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }));
+  const key = (key, ctrlKey = false, shiftKey = false) => document.activeElement.dispatchEvent(
+    new KeyboardEvent('keydown', { key, ctrlKey, shiftKey, bubbles: true, cancelable: true })
+  );
+  // Clicking the title or padding focuses the dialog itself. Shift+Tab must go to its last control.
+  dialog.focus();
+  const canFocus = document.activeElement === dialog;
+  const wrapped = !key('Tab', false, true) && dialog.contains(document.activeElement) && document.activeElement !== dialog;
   key('k', true);
   await frame();
   const inside = dialog.contains(document.activeElement);
@@ -38,7 +44,7 @@ async function preview() {
   key('Enter');
   key('Escape');
   await frame();
-  return { overflow, inside, hiddenSearch, restored: document.activeElement === opener };
+  return { overflow, canFocus, wrapped, inside, hiddenSearch, restored: document.activeElement === opener };
 }
 
 app.whenReady().then(async () => {
