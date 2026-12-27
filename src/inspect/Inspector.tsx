@@ -10,7 +10,7 @@ import { labelOf } from '../form/formats';
 import { calm, stage } from '../form/stage';
 import { plural, said, tr } from '../i18n/lang';
 import { Choice, IconButton, Ruler, Setting, SwitchLine } from '../ui/controls';
-import { keepFocusInside, useEscape } from '../ui/layers';
+import { giveFocusBack, keepFocusInside, useEscape } from '../ui/layers';
 import { Digits, SETTLE, Swap } from '../ui/motion';
 import { describeChange, formatBytes, formatDuration, seconds } from '../utils/formatUtils';
 import { soundEngine } from '../utils/soundEngine';
@@ -72,7 +72,7 @@ export function Inspector({ item, conv, live, near, onClose, onGoConvert }: Insp
     box.current?.focus({ preventScroll: true });
     return () => {
       stage.cover(false);
-      before?.focus?.({ preventScroll: true });
+      giveFocusBack(before);
     };
   }, [shown]);
   // It unfolds out of the form, and folds up into it again

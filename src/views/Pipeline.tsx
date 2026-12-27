@@ -16,7 +16,7 @@ import { describeChange, formatBytes, seconds } from '../utils/formatUtils';
 import { pickFiles, type Picked } from '../utils/readFiles';
 import { pictureOf } from './FileList';
 import { StepOptions } from './StepOptions';
-import { SavingRows, parentFolder } from './Saving';
+import { NamingField, SavingRows, parentFolder } from './Saving';
 
 interface PipelineProps {
   pipeline: PipelineStore;
@@ -66,7 +66,7 @@ export function Pipeline({ pipeline, conv, reaching, dropRef, onInspect }: Pipel
             maxLength={80}
             placeholder={tr('给它起个名字', 'Give it a name')}
             onChange={(e) => pipeline.setName(e.target.value)}
-            className="-ml-2 min-w-0 flex-1 text-ellipsis rounded-xl bg-transparent px-2 py-0.5 text-[24px] font-extrabold tracking-[-0.01em] transition-colors placeholder:text-soft hover:bg-well focus:bg-well"
+            className="-ml-2 min-w-0 flex-1 text-ellipsis rounded-xl bg-transparent px-2 py-0.5 text-[24px] font-extrabold tracking-[-0.01em] transition-colors max-[1160px]:text-[20px] placeholder:text-soft hover:bg-well focus:bg-well"
           />
           {(pipeline.dirty || !pipeline.isOwn) && steps.length > 0 && (
             <button type="button" className="btn btn-plain" onClick={() => void pipeline.save()}>
@@ -151,7 +151,7 @@ export function Pipeline({ pipeline, conv, reaching, dropRef, onInspect }: Pipel
             <div className="shrink-0 border-t border-line px-5 py-4">
               <label className="block space-y-1.5">
                 <span className="font-medium">{tr('结果怎么命名', 'How results are named')}</span>
-                <input className="field font-mono text-[13px]" disabled={running} value={pipeline.naming} placeholder="{name}" onChange={(e) => pipeline.setNaming(e.target.value)} />
+                <NamingField disabled={running} value={pipeline.naming} onChange={pipeline.setNaming} />
               </label>
             </div>
           </>
@@ -178,8 +178,10 @@ function Shelf({ pipeline }: { pipeline: PipelineStore }) {
         className={`relative w-full rounded-[14px] px-3 py-2.5 text-left -outline-offset-2 transition-colors ${p.id === pipeline.openId ? '' : 'hover:bg-[color-mix(in_srgb,var(--well)_60%,transparent)]'}`}
       >
         {p.id === pipeline.openId && <motion.span layoutId="open pipeline" transition={SETTLE} className="absolute inset-0 rounded-[14px] bg-well" />}
-        <span className="relative flex items-baseline gap-1.5 pr-6 font-medium">
-          <span className="truncate">{pipelineName(p)}</span>
+        <span className={`relative flex items-baseline gap-1.5 font-medium leading-snug ${p.builtin ? '' : 'pr-6'}`}>
+          <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]" title={pipelineName(p)}>
+            {pipelineName(p)}
+          </span>
           {pipeline.unsaved.has(p.id) && <span className="shrink-0 text-[12px] font-normal text-warn">{tr('没保存', 'Not saved')}</span>}
         </span>
         <span className="relative mt-1.5 flex items-center">

@@ -19,6 +19,8 @@ export interface MutaboDesktopAPI {
     platform: string;
     defaultOutputDir: string;
     appVersion: string;
+    /** The Microsoft Store keeps it up to date. */
+    fromStore: boolean;
   }>;
   minimize: () => Promise<void>;
   toggleMaximize: () => Promise<boolean>;
@@ -30,6 +32,8 @@ export interface MutaboDesktopAPI {
   revealInFolder: (filePath: string) => Promise<boolean>;
   openPath: (targetPath: string) => Promise<boolean>;
   openLicences: () => Promise<boolean>;
+  /** Such as 'issues'. Opens in the browser. */
+  openProjectPage: (page: string) => Promise<boolean>;
   saveAs: (jobId: string, suggestedName: string) => Promise<string | null>;
   getPathForFile: (file: File) => string;
 

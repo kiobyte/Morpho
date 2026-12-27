@@ -117,7 +117,8 @@ function writeDatesAsText(sheet: XLSX.WorkSheet, date1904: boolean): void {
 
 /**
  * The size that a sheet says it has decides how long everything takes that goes through it. Where it is far more than its
- * cells, it is taken from them; and a cell outside of what Excel has room for can only come from a damaged file.
+ * cells, it is taken from them; and a cell outside of what Excel has room for can only come from a damaged file. A few cells
+ * that lie by themselves at the far end would still make it billions, so then the empty space before them closes.
  */
 function measureSheet(sheet: XLSX.WorkSheet): void {
   if (!sheet['!ref']) return;
@@ -131,8 +132,39 @@ function measureSheet(sheet: XLSX.WorkSheet): void {
     used.e = { r: Math.max(used.e.r, r), c: Math.max(used.e.c, c) };
   }
   if (used.e.r >= EXCEL_LIMITS.rows || used.e.c >= EXCEL_LIMITS.columns) throw new Error(DAMAGED_FILE);
-  if (addresses.length === 0) delete sheet['!ref'];
-  else sheet['!ref'] = XLSX.utils.encode_range(used);
+  if (addresses.length === 0) {
+    delete sheet['!ref'];
+    return;
+  }
+  const area = (used.e.r - used.s.r + 1) * (used.e.c - used.s.c + 1);
+  sheet['!ref'] = area > 1_000_000 && area > addresses.length * 100 ? closeGaps(sheet, addresses) : XLSX.utils.encode_range(used);
+}
+
+/** Leaves one empty row or column where there were several. Returns what is taken up afterwards. */
+function closeGaps(sheet: XLSX.WorkSheet, addresses: string[]): string {
+  const cells = addresses.map((address) => [XLSX.utils.decode_cell(address), sheet[address] as XLSX.CellObject] as const);
+  const squeeze = (used: number[]) => {
+    const places = new Map<number, number>();
+    let [last, place] = [-1, -1];
+    for (const n of [...new Set(used)].sort((a, b) => a - b)) {
+      place += places.size === 0 ? 1 : Math.min(2, n - last);
+      places.set(n, place);
+      last = n;
+    }
+    return { places, end: place };
+  };
+  const rows = squeeze(cells.map(([{ r }]) => r));
+  const columns = squeeze(cells.map(([{ c }]) => c));
+  for (const address of addresses) delete sheet[address];
+  for (const [{ r, c }, cell] of cells) {
+    // What a formula points at is somewhere else now. Its result stays
+    delete cell.f;
+    delete cell.F;
+    sheet[XLSX.utils.encode_cell({ r: rows.places.get(r)!, c: columns.places.get(c)! })] = cell;
+  }
+  // So are merged cells, widths and filters
+  for (const key of ['!merges', '!cols', '!rows', '!autofilter']) delete sheet[key];
+  return XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.end, c: columns.end } });
 }
 
 export function openWorkbook(data: Buffer): XLSX.WorkBook {

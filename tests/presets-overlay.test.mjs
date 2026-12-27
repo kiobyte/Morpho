@@ -59,6 +59,9 @@ describe('User Custom Presets & Alt+Q QuickOverlay Sync', () => {
     assert.ok(summary.includes('WEBP'));
     assert.ok(summary.includes('≤200KB'));
     assert.ok(summary.includes('1:1'));
+    const named = { targetFormat: 'webp', options: {}, namingTemplate: '{name}_{width}x{height}' };
+    assert.equal(summarizePresetOptions(named, 'zh'), 'WEBP，命名为 原名_宽x高');
+    assert.equal(summarizePresetOptions(named, 'en'), 'WEBP, named name_width x height');
 
     const map = { png: ['webp', 'jpg'], jpg: ['webp', 'png'], json: ['yaml'] };
     assert.equal(

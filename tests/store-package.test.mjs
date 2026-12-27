@@ -1,6 +1,7 @@
 // What the version for the Microsoft Store needs. Installing and starting it is up to scripts/test-store-package.mjs.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -30,6 +31,28 @@ describe('Microsoft Store package', () => {
     assert.ok(source.includes(`GetAsync("${declared}")`));
     assert.match(manifest, /uap10:Parameters="--hidden"/);
     assert.ok(build.asarUnpack.includes('dist-electron/startup-task.exe'), 'Windows cannot start a program inside app.asar');
+  });
+
+  it('leaves nothing out of the package that the engine loads', () => {
+    const libraries = ['docx', 'docx/html', 'xlsx', 'xlsx/dist/cpexcel.full.mjs', 'pdf-lib', '@pdf-lib/fontkit', 'mammoth', 'svgo'];
+    const script = `
+      import { registerHooks } from 'node:module';
+      const loaded = [];
+      registerHooks({ load: (url, context, next) => (loaded.push(decodeURIComponent(url)), next(url, context)) });
+      for (const name of ${JSON.stringify(libraries)}) await import(name);
+      console.log(JSON.stringify(loaded));`;
+    const loaded = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf-8' }));
+    const inPackage = loaded.filter((url) => url.includes('/node_modules/')).map((url) => url.slice(url.lastIndexOf('/node_modules/') + 1));
+    assert.ok(inPackage.length > 20);
+    const leftOut = build.files.filter((pattern) => pattern.startsWith('!node_modules/')).map((pattern) => pattern.slice(1));
+    for (const file of inPackage) {
+      const pattern = leftOut.find((glob) => path.posix.matchesGlob(file, glob));
+      assert.equal(pattern, undefined, `${file} is needed`);
+    }
+    // The other way round, so that a pattern that matches nothing is noticed
+    assert.ok(leftOut.some((glob) => path.posix.matchesGlob('node_modules/docx/dist/index.umd.cjs', glob)));
+    assert.ok(leftOut.some((glob) => path.posix.matchesGlob('node_modules/xlsx/dist/xlsx.full.min.js', glob)));
+    assert.ok(leftOut.some((glob) => path.posix.matchesGlob('node_modules/pdf-lib/es/index.js', glob)));
   });
 
   it('has a picture for every tile', () => {

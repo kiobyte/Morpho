@@ -49,6 +49,7 @@ const WINDOW_SETTINGS_FILE = 'window-settings.json';
  * would be forgotten each time. Below the range Windows hands out by itself.
  */
 const ENGINE_PORT = 38471;
+const PROJECT_PAGES = 'https://github.com/kiobyte/Morpho/';
 
 /**
  * Settings, presets and the startup log are kept in a folder named after the app. It moves along when the app gets another
@@ -430,7 +431,9 @@ function hideOverlay(cancelled = false): void {
   overlayWindow.setIgnoreMouseEvents(true);
   overlayWindow.webContents.send('mutabo:quick-overlay-data', null, cancelled);
   hideTimer = setTimeout(() => {
-    if (!overlayVisible && overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.hide();
+    if (overlayVisible || !overlayWindow || overlayWindow.isDestroyed()) return;
+    overlayWindow.hide();
+    if (!quickSettings.enabled) readyWheel(); // it was only shown as a preview
   }, 150);
 }
 
@@ -1167,6 +1170,7 @@ handleFromApp('mutabo:get-info', () => ({
   platform: process.platform,
   defaultOutputDir,
   appVersion: app.getVersion(),
+  fromStore: Boolean(process.windowsStore),
 }));
 
 handleFromApp('mutabo:window-minimize', () => {
@@ -1230,6 +1234,14 @@ handleFromApp('mutabo:open-path', async (_ev, targetPath: string) => {
 handleFromApp('mutabo:open-licences', async () => {
   const folder = app.isPackaged ? path.dirname(process.execPath) : resolveProjectRoot();
   return (await shell.openPath(path.join(folder, 'THIRD_PARTY_NOTICES.txt'))) === '';
+});
+
+/** Only pages of the project itself, in the browser of the user. */
+handleFromApp('mutabo:open-project-page', async (_ev, page: string) => {
+  const url = new URL(page, PROJECT_PAGES);
+  if (!url.href.startsWith(PROJECT_PAGES)) return false;
+  await shell.openExternal(url.href);
+  return true;
 });
 
 handleFromApp('mutabo:save-as', async (_ev, jobId: string, suggestedName: string) => {

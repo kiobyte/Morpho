@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { DownloadSimple } from '@phosphor-icons/react';
 import type { InstallableTool } from '../../shared/types';
 import { said, tr } from '../i18n/lang';
+import { reasonOf } from '../utils/reason';
 import { soundEngine } from '../utils/soundEngine';
 
 export const TOOL_NAMES: Record<InstallableTool, string> = { ffmpeg: 'FFmpeg', '7zip': '7-Zip' };
@@ -34,7 +35,7 @@ export function InstallTool({ tool, update, onDone }: { tool: InstallableTool; u
       soundEngine.playComplete();
       await onDone();
     } catch (err) {
-      setError(err instanceof Error && err.message ? said(err.message) : tr('没有装上', 'Could not install it'));
+      setError(said(reasonOf(err, tr('没有装上', 'Could not install it'))));
     } finally {
       clearInterval(poll);
       setProgress(null);

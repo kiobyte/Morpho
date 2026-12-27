@@ -119,7 +119,7 @@ function Pages({ page, pages, counts, onGo }: Pick<TitleBarProps, 'page' | 'page
   const name = (id: Page, label: string) => (
     <>
       {label}
-      {Boolean(counts[id]) && <span className="ml-1.5 text-[12px] opacity-65">{counts[id]}</span>}
+      {Boolean(counts[id]) && <span className="ml-1.5 text-[12px] font-medium">{counts[id]}</span>}
     </>
   );
   const shape = 'flex h-[34px] items-center whitespace-nowrap rounded-[17px] px-4 font-semibold';
@@ -133,7 +133,7 @@ function Pages({ page, pages, counts, onGo }: Pick<TitleBarProps, 'page' | 'page
       <div
         ref={over}
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 flex rounded-full bg-ink p-1 text-[var(--on-ink,var(--sheet))] transition-[clip-path,opacity] duration-[340ms] ease-out"
+        className="pages-over pointer-events-none absolute inset-0 flex rounded-full bg-ink p-1 text-[var(--on-ink,var(--sheet))] transition-[clip-path,opacity] duration-[340ms] ease-out"
       >
         {pages.map(([id, label]) => (
           <span key={id} className={shape}>

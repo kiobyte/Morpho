@@ -1,4 +1,5 @@
 import type { ConversionOptions, FormatCategory, UserPreset } from './types.js';
+import { partsOfTemplate } from './namingTemplate.js';
 
 export interface StarterPresetTemplate {
   id: string;
@@ -99,7 +100,8 @@ export function summarizePresetOptions(
   }
 
   if (preset.namingTemplate && preset.namingTemplate.trim() && preset.namingTemplate.trim() !== '{name}') {
-    tags.push(preset.namingTemplate.trim());
+    const rule = partsOfTemplate(preset.namingTemplate.trim(), lang).map((part) => part.text).join('');
+    tags.push(lang === 'zh' ? `命名为 ${rule}` : `named ${rule}`);
   }
 
   return tags.slice(0, 5).join(lang === 'zh' ? '，' : ', ');

@@ -142,9 +142,18 @@ describe('What the wing costs', () => {
   });
 
   it('goes on breathing after the computer was busy for a few seconds', async () => {
-    const { run } = await openWindow('card');
+    const { run, press } = await openWindow('card');
     run(4);
     run(4, 18);
+    press();
+    assert.ok(run(5) > 290);
+  });
+
+  it('rests a few seconds after the last touch, and wakes with the next one', async () => {
+    const { run, press } = await openWindow('card');
+    run(16);
+    assert.equal(run(30), 0, 'nobody is there');
+    press();
     assert.ok(run(5) > 290);
   });
 });

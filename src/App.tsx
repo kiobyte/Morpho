@@ -3,7 +3,7 @@ import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CheckCircle, Info, WarningCircle, X } from '@phosphor-icons/react';
 import type { FormatCategory, QuickConvertSettings, UploadedFileItem } from '../shared/types';
 import { useTheme } from './hooks/useTheme';
-import { useConverter, type HistoryRecord } from './hooks/useConverter';
+import { useConverter, type HistoryRecord, type ToastMessage } from './hooks/useConverter';
 import { usePipeline } from './hooks/usePipeline';
 import { usePresets } from './hooks/usePresets';
 import { StageCanvas } from './form/StageCanvas';
@@ -146,6 +146,9 @@ export function App() {
       if (e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearching((v) => !v);
+      } else if (e.key.toLowerCase() === 'z' && !e.shiftKey && !isTyping(e.target) && latest.current.conv.toast?.action) {
+        e.preventDefault();
+        latest.current.conv.toast.action.run();
       } else if (e.key === 'Enter' && latest.current.page === 'convert' && !layerOpen()) {
         e.preventDefault();
         if (!latest.current.conv.items.some(isBusy)) void latest.current.conv.convertAllPending();
@@ -305,7 +308,7 @@ export function App() {
           onToggleTheme={toggleTheme}
         />
         <Notices list={conv.capabilities?.notices ?? []} />
-        <main className="relative min-h-0 flex-1">
+        <main tabIndex={-1} className="relative min-h-0 flex-1 outline-none">
           <ErrorBoundary resetKey={page}>
             <div key={page} className="h-full">
               {body()}
@@ -365,7 +368,7 @@ function Notices({ list }: { list: string[] }) {
   );
 }
 
-function Toast({ toast, onClose }: { toast: { message: string; tone: 'info' | 'success' | 'error' } | null; onClose: () => void }) {
+function Toast({ toast, onClose }: { toast: ToastMessage | null; onClose: () => void }) {
   const Symbol = toast?.tone === 'success' ? CheckCircle : toast?.tone === 'error' ? WarningCircle : Info;
   return (
     <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[66px] z-[60] flex justify-center px-6">
@@ -381,7 +384,16 @@ function Toast({ toast, onClose }: { toast: { message: string; tone: 'info' | 's
           >
             <Symbol size={18} weight="fill" className="shrink-0" />
             <span className="copyable">{toast.message}</span>
-            <button type="button" aria-label={tr('关闭', 'Close')} onClick={onClose} className="grid size-7 shrink-0 place-items-center rounded-full opacity-70 transition-opacity hover:opacity-100">
+            {toast.action && (
+              <button
+                type="button"
+                onClick={toast.action.run}
+                className="min-h-7 shrink-0 rounded-full bg-[color-mix(in_srgb,currentColor_18%,transparent)] px-3 font-semibold transition-colors hover:bg-[color-mix(in_srgb,currentColor_30%,transparent)]"
+              >
+                {toast.action.label}
+              </button>
+            )}
+            <button type="button" aria-label={tr('关闭', 'Close')} onClick={onClose} className="grid size-7 shrink-0 place-items-center rounded-full opacity-80 transition-opacity hover:opacity-100">
               <X size={14} weight="bold" />
             </button>
           </motion.div>

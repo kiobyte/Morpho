@@ -53,6 +53,38 @@ describe('Settings of the files in the list', () => {
     assert.equal((await open().list()).pipelines[0].namingTemplate, undefined);
   });
 
+  it('gives back a list that was emptied, ahead of new files, with nothing running', async () => {
+    const { refilled } = await vite.ssrLoadModule('/src/hooks/useConverter.ts');
+    const before = [file('done', { status: 'done', progress: 100 }), file('running', { status: 'converting', progress: 40, activeJobId: 'job' }), file('waiting', { status: 'queued' })];
+    const list = refilled(before, [file('new')]);
+    assert.deepEqual(list.map((i) => [i.id, i.status, i.progress]), [['done', 'done', 100], ['running', 'idle', 0], ['waiting', 'idle', 0], ['new', 'idle', 0]]);
+    assert.equal(list[1].activeJobId, undefined);
+  });
+
+  it('puts the files that failed first and leaves the others in their order', async () => {
+    const { failedFirst } = await vite.ssrLoadModule('/src/hooks/useConverter.ts');
+    const list = [file('a', { status: 'done' }), file('b', { status: 'error' }), file('c'), file('d', { status: 'error' })];
+    assert.deepEqual(failedFirst(list).map((i) => i.id), ['b', 'd', 'a', 'c']);
+    assert.equal(failedFirst([list[0], list[2]]).length, 2);
+  });
+
+  it('leaves damaged entries of the history out instead of failing on them', async () => {
+    const { isRecord } = await vite.ssrLoadModule('/src/hooks/useConverter.ts');
+    const result = { jobId: 'j', outputName: 'a.webp', outputFormat: 'webp', outputCategory: 'image', previewUrl: '/p', sourceSize: 2, outputSize: 1, durationMs: 3 };
+    const record = { id: 'j', uploadId: 'u', originalName: 'a.png', sourceFormat: 'png', sourceCategory: 'image', completedAt: 5, result };
+    assert.ok(isRecord(record));
+    assert.ok(isRecord({ ...record, result: { ...result, savedPath: 'C:\\a.webp', warnings: [] } }));
+    const damaged = [null, 'text', {}, { ...record, result: null }, { ...record, completedAt: 'today' }, { ...record, result: { ...result, outputName: undefined } }, { ...record, result: { ...result, savedPath: 7 } }];
+    for (const entry of damaged) assert.equal(isRecord(entry), false, JSON.stringify(entry));
+  });
+
+  it('says that the engine does not answer where a browser would say "Failed to fetch"', async () => {
+    const { reasonOf } = await vite.ssrLoadModule('/src/utils/reason.ts');
+    assert.match(reasonOf(new TypeError('Failed to fetch'), ''), /^转换引擎没有响应/);
+    assert.equal(reasonOf(new Error('磁盘空间不足'), ''), '磁盘空间不足');
+    assert.equal(reasonOf('?', 'did not work'), 'did not work');
+  });
+
   it('takes size, watermark and the like along to another format of the same kind', () => {
     const item = file('a', { options: { quality: 84, resizePercent: 50, watermarkText: '样片', grayscale: true } });
     const png = withTarget(item, 'png', kindOf);

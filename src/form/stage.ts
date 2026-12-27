@@ -55,7 +55,7 @@ const BUTTERFLY_REACH = [1.36, 1.06] as const;
 const MOST_PIXELS = 3_600_000;
 const QUALITY = [1, 0.8, 0.62, 0.5];
 /** After this long without the pointer or the keys, the wings are still. */
-const TIRED = 45_000;
+const TIRED = 8_000;
 const PICTURE_SIZE = 1600;
 
 export const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;

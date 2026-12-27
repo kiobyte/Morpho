@@ -25,6 +25,7 @@ const ENGLISH: Record<string, string> = {
   '内容不存在': 'There is nothing here',
   '请求无效': 'Invalid request',
   '本地引擎内部错误': 'Something went wrong in the engine',
+  '转换引擎没有响应，等几秒再试；还是不行就重新打开 Mutabo': 'The converter is not answering. Try again in a few seconds. If that does not help, close Mutabo and open it again',
   '未选择任何本地文件路径': 'No files were chosen',
   '所选路径中不包含可读取的文件': 'There are no readable files in there',
   '本地路径装载失败': 'Could not add the files',

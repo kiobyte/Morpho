@@ -194,7 +194,7 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
                   <span className="shrink-0">{goal.label}</span>
                 </>
               ) : (
-                <span className="-ml-1 shrink-0 font-normal opacity-60">{tr('变成…', 'into…')}</span>
+                <span className="-ml-1 shrink-0 font-normal opacity-75">{tr('变成…', 'into…')}</span>
               )}
             </>
           )}

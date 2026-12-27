@@ -39,6 +39,7 @@ Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电�
 
 - **安装或更新 FFmpeg：** 你点击以后，从 gyan.dev 或 github.com 下载；用来解压它的 7-Zip 小工具从 github.com 或 sourceforge.net 下载。
 - **安装或更新 7-Zip：** 你点击以后，从 github.com、sourceforge.net 或 7-zip.org 下载。
+- **“关于”页里的反馈、新版本和隐私政策：** 你点击以后，用你的浏览器打开 GitHub 的网页。
 
 下载时，这些网站会像你平常访问网页一样看到你的 IP 地址等连接信息，并按各自的隐私政策处理。Mutabo 不会把你的文件、文件名或转换记录发给它们。Mutabo 不保存这些网站的 Cookie。不想联网下载，不点安装和更新就可以，不依赖它们的功能照常使用。
 
@@ -112,6 +113,7 @@ This information is not separately encrypted. It is protected by the permissions
 
 - **Installing or updating FFmpeg:** after you choose to do so, it is downloaded from gyan.dev or github.com. The small 7-Zip tool that unpacks it is downloaded from github.com or sourceforge.net.
 - **Installing or updating 7-Zip:** after you choose to do so, it is downloaded from github.com, sourceforge.net or 7-zip.org.
+- **Feedback, new versions and the privacy policy on the About page:** after you choose one, it opens on GitHub in your browser.
 
 As with any website you visit, these sites can see connection details such as your IP address, and handle them under their own privacy policies. Mutabo does not send them your files, file names or conversion history. Mutabo does not keep cookies from these sites. If you do not want these downloads, do not choose to install or update them. Features that do not depend on them keep working.
 

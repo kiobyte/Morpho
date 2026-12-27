@@ -1,12 +1,12 @@
 import { createContext, memo, useContext, useEffect, useRef, useState, type SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence, Reorder, motion, useIsPresent, usePresenceData } from 'motion/react';
-import { FilePdf, Plus, Trash, X } from '@phosphor-icons/react';
+import { FilePdf, Plus, Trash, Warning, X } from '@phosphor-icons/react';
 import type { PdfImagePageSize, UploadedFileItem } from '../../shared/types';
 import type { Converter, HistoryRecord } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
 import { categoryOf, labelOf } from '../form/formats';
-import { plural, tr } from '../i18n/lang';
+import { plural, said, tr } from '../i18n/lang';
 import { CheckMark, Choice, IconButton, Setting } from '../ui/controls';
 import { Popover } from '../ui/layers';
 import { Digits, EASE, SETTLE } from '../ui/motion';
@@ -38,12 +38,16 @@ export function FileList({ conv, selected, height, reaching, onAdd, onMade }: Fi
   const { items } = conv;
   // Stays the same array until files come, go or change places
   const order = useRef<string[]>([]);
+  const failed = items.filter((i) => i.status === 'error').length;
   if (items.length !== order.current.length || items.some((item, i) => item.id !== order.current[i])) order.current = items.map((i) => i.id);
 
   return (
     <div className="panel rise from-left relative z-10 flex max-h-full w-[264px] shrink-0 flex-col self-start">
       <div className="flex h-[60px] shrink-0 items-center gap-0.5 pl-5 pr-2.5">
-        <h2 className="heading flex-1">{tr(`${items.length} 个文件`, plural(items.length, 'file'))}</h2>
+        <h2 className="heading min-w-0 flex-1 leading-tight">
+          {tr(`${items.length} 个文件`, plural(items.length, 'file'))}
+          {failed > 0 && <span className="block text-[13px] font-medium text-bad">{tr(`${failed} 个没成功`, `${failed} failed`)}</span>}
+        </h2>
         <IconButton label={tr('清空列表', 'Clear the list')} onClick={conv.clearQueue}>
           <Trash size={17} />
         </IconButton>
@@ -99,8 +103,13 @@ const Rows = memo(function Rows({ ids, selected, height, onSelect, onRemove, onR
     known.current = new Set(ids);
   }, [ids]);
 
-  const focusRow = (id: string) => requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-file="${id}"]`)?.focus());
   const at = ids.indexOf(selected);
+  // What failed is put there and chosen, see failedFirst()
+  useEffect(() => {
+    if (at === 0) list.current?.scrollTo({ top: 0 });
+  }, [at]);
+
+  const focusRow = (id: string) => requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-file="${id}"]`)?.focus());
   const inUse = [selected, pressed, focused.current].map((id) => (id === undefined ? -1 : ids.indexOf(id)));
   const shown = rowsNear(ids.length, first, height, inUse);
 
@@ -227,9 +236,11 @@ const RowContent = memo(function RowContent({ item, onRemove }: { item: Uploaded
   const share = done ? 100 : item.status === 'converting' ? item.progress : 0;
   const change = done && item.result ? describeChange(item.result.sourceSize, item.result.outputSize) : null;
   const picture = pictureOf(item.sourceFormat, item.category, item.previewUrl);
+  const reason = item.status === 'error' ? (item.error ? said(item.error) : tr('没成功', 'Failed')) : '';
 
   return (
     <>
+      {reason && <span className="absolute inset-0 rounded-[14px] bg-[color-mix(in_srgb,var(--bad)_24%,transparent)]" />}
       <span className="relative size-11 shrink-0">
         <FormIcon format={item.sourceFormat} category={item.category} size={44} picture={picture} className={share > 0 && share < 100 ? 'opacity-45' : ''} />
         <span
@@ -243,26 +254,31 @@ const RowContent = memo(function RowContent({ item, onRemove }: { item: Uploaded
         <span className="block truncate font-medium" title={item.nativePath ?? item.originalName}>
           {item.originalName}
         </span>
-        <span className="flex items-baseline justify-between gap-2 text-[13px]">
-          <span className="truncate text-soft">
-            {done && item.result ? `${labelOf(item.result.outputFormat)} ${formatBytes(item.result.outputSize)}` : `${labelOf(item.sourceFormat)} ${formatBytes(item.size)}`}
+        {reason ? (
+          <span className="flex items-center gap-1 text-[13px] text-bad" title={reason}>
+            <Warning size={13} weight="fill" className="shrink-0" />
+            <span className="truncate">{reason}</span>
           </span>
-          <span className="shrink-0">
-            {item.status === 'converting' ? (
-              <span className="font-semibold">
-                <Digits value={`${Math.round(item.progress)}%`} />
-              </span>
-            ) : item.status === 'queued' ? (
-              <span className="text-soft">{tr('排队中', 'Waiting')}</span>
-            ) : item.status === 'error' ? (
-              <span className="text-bad">{tr('没成功', 'Failed')}</span>
-            ) : change?.text ? (
-              <span className={change.smaller ? 'font-medium text-good' : 'text-soft'}>{change.text}</span>
-            ) : (
-              <span className="name">{labelOf(item.targetFormat)}</span>
-            )}
+        ) : (
+          <span className="flex items-baseline justify-between gap-2 text-[13px]">
+            <span className="truncate text-soft">
+              {done && item.result ? `${labelOf(item.result.outputFormat)} ${formatBytes(item.result.outputSize)}` : `${labelOf(item.sourceFormat)} ${formatBytes(item.size)}`}
+            </span>
+            <span className="shrink-0">
+              {item.status === 'converting' ? (
+                <span className="font-semibold">
+                  <Digits value={`${Math.round(item.progress)}%`} />
+                </span>
+              ) : item.status === 'queued' ? (
+                <span className="text-soft">{tr('排队中', 'Waiting')}</span>
+              ) : change?.text ? (
+                <span className={change.smaller ? 'font-medium text-good' : 'text-soft'}>{change.text}</span>
+              ) : (
+                <span className="name">{labelOf(item.targetFormat)}</span>
+              )}
+            </span>
           </span>
-        </span>
+        )}
       </span>
       <button
         type="button"
