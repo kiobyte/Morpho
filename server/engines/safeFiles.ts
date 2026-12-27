@@ -83,7 +83,7 @@ export async function moveWithoutOverwrite(srcPath: string, destDir: string, fil
     const held = await handle.stat().finally(() => handle.close());
     const stillReserved = async () => {
       const now = await fs.lstat(dest).catch(() => null);
-      return !!now?.isFile() && now.size === 0 && now.dev === held.dev && now.ino === held.ino && now.birthtimeMs === held.birthtimeMs && now.ctimeMs === held.ctimeMs;
+      return !!now?.isFile() && now.size === 0 && now.dev === held.dev && now.ino === held.ino && now.birthtimeMs === held.birthtimeMs;
     };
     try {
       const moved = await renameWhenFree(srcPath, dest, async () => (!stillOurs || await stillOurs()) && await stillReserved());

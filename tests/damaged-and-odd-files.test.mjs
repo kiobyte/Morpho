@@ -104,6 +104,22 @@ describe('Tables as people make them', () => {
     assert.deepEqual(JSON.parse(title.text), [{ Name: 'Mark', City: 'Canberra', Province: 'ACT' }]);
   });
 
+  it('knows a title in any words, and loses no record when only one column has a name', async () => {
+    const records = async (name, content) => JSON.parse((await convert(name, content, 'json')).text);
+    for (const title of ['学生成绩表', '员工花名册', '库存', '销售数据', 'Inventory', 'Q3 results']) {
+      for (const [name, content] of [['t.csv', `${title},,\n姓名,班级,语文\n张三,一班,90\n`], ['t.xlsx', workbook([[title, '', ''], ['姓名', '班级', '语文'], ['张三', '一班', 90]])]]) {
+        assert.deepEqual(await records(name, content), [{ 姓名: '张三', 班级: '一班', 语文: 90 }], `${title} in ${name}`);
+      }
+      assert.deepEqual(await records('t.csv', `${title}\n品名,数量\n笔,5\n`), [{ 品名: '笔', 数量: 5 }], `${title} above two columns`);
+    }
+    assert.deepEqual(await records('days.csv', '值班安排,,,\n姓名,1,2,3\n张三,早,晚,休\n'), [{ 1: '早', 2: '晚', 3: '休', 姓名: '张三' }]);
+    // What pandas writes for a list with names has no name above the first column
+    for (const [first, second] of [['1', '2'], ['Rome', 'Oslo']]) {
+      assert.deepEqual((await records('list.csv', `,value\nalice,${first}\nbob,${second}\n`)).map((row) => String(row.value)), [first, second]);
+    }
+    assert.equal((await records('wide.csv', 'name,,\nalice,5,6\nbob,7,8\n')).length, 2);
+  });
+
   it('keeps sibling fields and nested records together in NDJSON', async () => {
     const data = { shop: 'A', orders: [{ id: '001', shop: 'B' }, { id: '002' }] };
     const converted = await convert('orders.json', JSON.stringify(data), 'ndjson');
