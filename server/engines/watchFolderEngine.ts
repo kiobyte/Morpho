@@ -181,28 +181,25 @@ const foundFrom = (st: Stats): FoundFile => ({ size: st.size, mtimeMs: st.mtimeM
 const sameIdentityIfKnown = (a: { identity?: string }, b: FoundFile): boolean => !a.identity || !b.identity || a.identity === b.identity;
 const sameFingerprint = (a: FoundFile, b: FoundFile): boolean => a.size === b.size && a.mtimeMs === b.mtimeMs && sameIdentityIfKnown(a, b);
 
-interface OutputFingerprint extends FoundFile {
-  ctimeMs?: number;
-}
-
-const outputFrom = (st: Stats): OutputFingerprint => ({ ...foundFrom(st), ctimeMs: st.ctimeMs });
-
-/** A legacy record with no file identity cannot authorize replacing or moving a user's file. */
+/**
+ * Whether a result is still the file that Mutabo wrote, so that it may be replaced or moved. Records of older versions and
+ * some disks have no identity: size and time decide then. The time of the last change of its properties says nothing,
+ * as backups and sync programs change those of every file they have seen.
+ */
 async function stillOurOutput(output: PreviousOutput): Promise<boolean> {
-  if (!output.identity) return false;
   const st = await fs.lstat(output.savedPath).catch(() => null);
-  return !!st?.isFile() && output.identity === identityOf(st) && output.ctimeMs === st.ctimeMs && output.size === st.size && output.mtimeMs === st.mtimeMs;
+  return !!st?.isFile() && sameFingerprint(output, foundFrom(st));
 }
 
 /** What Mutabo last wrote for a source file, so that a newer version of the source replaces it. */
-interface PreviousOutput extends OutputFingerprint {
+interface PreviousOutput extends FoundFile {
   savedPath: string;
   outputName: string;
   seq: number;
 }
 
 /** A file written by a watch rule, and every rule that contributed to it. Survives restarts. */
-interface ProducedFile extends OutputFingerprint {
+interface ProducedFile extends FoundFile {
   ruleIds: string[];
   /** What it was made from. This list is written at once, the memory of a rule only now and then. */
   source?: { path: string; fingerprint: string; identity?: string; outputName: string; savedPath: string; seq: number };
@@ -217,9 +214,9 @@ interface HandledFile {
 }
 
 function outputOf(made: ProducedFile, source: NonNullable<ProducedFile['source']>): PreviousOutput {
-  const { size, mtimeMs, identity, ctimeMs } = made;
+  const { size, mtimeMs, identity } = made;
   const { outputName, savedPath, seq } = source;
-  return { size, mtimeMs, identity, ctimeMs, outputName, savedPath, seq };
+  return { size, mtimeMs, identity, outputName, savedPath, seq };
 }
 
 /** The files a rule has dealt with. Survives restarts, so that files added while Mutabo was closed are noticed. */
@@ -527,7 +524,7 @@ export class WatchFolderManager {
     return this.producersOf(absPath, file).includes(ruleId);
   }
 
-  private rememberProducedFile(absPath: string, fingerprint: OutputFingerprint, ruleIds: string[], source?: ProducedFile['source']): void {
+  private rememberProducedFile(absPath: string, fingerprint: FoundFile, ruleIds: string[], source?: ProducedFile['source']): void {
     const key = pathKey(absPath);
     this.producedFiles.delete(key); // re-insert so that the oldest entries come first
     const file = { ...fingerprint, ruleIds, source };
@@ -1087,7 +1084,7 @@ export class WatchFolderManager {
       if ((await unchanged()) && (await replaceWithCopy(artifactPath, previous.savedPath, unchanged))) savedPath = previous.savedPath;
     }
     savedPath ??= await copyWithoutOverwrite(artifactPath, destDir, outputName);
-    const result = outputFrom(await fs.stat(savedPath));
+    const result = foundFrom(await fs.stat(savedPath));
     const now = this.handledFile(rule.id, absPath); // the rule may have been edited meanwhile
     if (now) now.output = { savedPath, outputName, seq, ...result };
     this.saveMemoriesSoon();
@@ -1176,7 +1173,7 @@ export class WatchFolderManager {
       const ruleIds = this.producersOf(output.savedPath, output);
       this.producedFiles.delete(pathKey(output.savedPath));
       const handled = this.handledFile(rule.id, to);
-      const result = outputFrom(await fs.stat(savedPath));
+      const result = foundFrom(await fs.stat(savedPath));
       if (handled) handled.output = { ...output, savedPath, outputName, ...result };
       const source = handled && { path: to, fingerprint: handled.fingerprint, identity: handled.identity, outputName, savedPath, seq: output.seq };
       this.rememberProducedFile(savedPath, result, ruleIds.length > 0 ? ruleIds : [rule.id], source);

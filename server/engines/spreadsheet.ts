@@ -19,20 +19,25 @@ export interface DataTable {
 
 const TITLE_LINES = 10;
 const isBlank = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
-// A sparse row may itself be the heading. Require evidence of a report title, date or explanatory note.
+/** What a title, a date or a note above a table says, and hardly ever the name of a column. */
 const TITLE_HINT = /报表|报告|汇总|明细|统计|清单|一览表|标题|[:：]|\b(?:annual|quarterly|monthly|weekly|report|summary|overview|in thousands)\b|(?:^|\D)(?:19|20)\d{2}(?:\D|$)/i;
+/** Names that columns usually have. Two of them in a line make it the heading. */
+const COLUMN_NAME = /^(?:序号|编号|代码|姓名|名字|名称|品名|产品|商品|物品|项目|类别|类型|型号|规格|单位|日期|时间|星期|部门|班级|学号|工号|职位|科目|成绩|性别|年龄|电话|手机|地址|邮箱|城市|数量|单价|价格|金额|状态|备注|id|no\.?|name|date|time|item|product|category|type|unit|department|title|gender|age|phone|address|e-?mail|city|country|qty|quantity|price|amount|status|notes?)$/i;
 
-/** Where the heading is: titles above it fill one cell each. */
+/**
+ * Where the heading is: titles above it fill one cell each. So does a heading that names only one of its columns, and taking
+ * the first record for the heading would lose it. Two columns therefore need more to go by than three.
+ */
 function headingLine(lines: string[][]): number {
   const first = lines.slice(0, TITLE_LINES).findIndex((line) => line.filter((text) => !isBlank(text)).length > 1);
   if (first < 1 || first === lines.length - 1) return 0;
-  // Neither a short first row nor a change from text (e.g. N/A) to numbers proves that a heading follows.
-  const prefix = lines.slice(0, first).flat().filter((text) => !isBlank(text));
-  if (prefix.some((text) => !TITLE_HINT.test(text))) return 0;
-  const numeric = (text: string) => !isBlank(text) && Number.isFinite(Number(text));
-  const candidate = lines[first];
-  if (candidate.some((text) => numeric(text) && !/^(19|20)\d\d$/.test(text.trim()))) return 0;
-  return candidate.some((text) => !isBlank(text) && !numeric(text)) ? first : 0;
+  const candidate = lines[first].filter((text) => !isBlank(text)).map((text) => text.trim());
+  const wide = candidate.length > 2;
+  if (candidate.filter((text) => COLUMN_NAME.test(text)).length > 1 || (wide && COLUMN_NAME.test(candidate[0]))) return first;
+  const numbers = candidate.filter((text) => Number.isFinite(Number(text)));
+  if (numbers.length === candidate.length || numbers.some((text) => !/^(19|20)\d\d$/.test(text))) return 0;
+  const above = lines.slice(0, first).flat().filter((text) => !isBlank(text));
+  return wide || above.every((text) => TITLE_HINT.test(text)) ? first : 0;
 }
 
 function nameColumns(heading: string[]): { columns: string[]; unnamed: Set<string> } {

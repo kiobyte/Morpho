@@ -1,6 +1,7 @@
 // Saving results and settings must never lose data: no overwritten names, no silent fallbacks, no wiped settings files.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -303,6 +304,78 @@ it('numbers a new result when another file takes its place during a busy rename 
   assert.equal(await fs.readFile(result, 'utf8'), 'userdata');
   assert.equal(await fs.readFile(saved, 'utf8'), 'updated');
   assert.deepEqual((await list(out)).sort(), ['table (1).json', 'table.json']);
+});
+
+it('goes on with its results after an update, after a backup, and on a disk that numbers no files', async (t) => {
+  const converter = await createConverter('known-results');
+  const { work, manager } = converter;
+  t.after(() => converter.dispose());
+  const run = async (name, between, numbered = true) => {
+    const store = path.join(work, name);
+    const dir = path.join(store, 'in');
+    const out = path.join(store, 'out');
+    const input = path.join(dir, 'a.csv');
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(input, 'x\n1\n');
+    const open = async () => {
+      const watcher = new WatchFolderManager(store, manager, new PresetStore(store));
+      await watcher.init();
+      return watcher;
+    };
+    let watcher = await open();
+    const { id } = await watcher.create({ name, watchDir: dir, outputDir: out, targetFormat: 'json' });
+    await watcher.scanRuleNow(id);
+    assert.deepEqual(await list(out), ['a.json'], name);
+    await watcher.dispose();
+    await between(store, path.join(out, 'a.json'));
+    watcher = await open();
+    const becomes = async (file, rows) => {
+      for (let i = 0; i < 60; i++) {
+        await watcher.pollRule(id);
+        await sleep(100);
+        const text = await fs.readFile(path.join(out, file), 'utf8').catch(() => '[]');
+        if (JSON.parse(text || '[]').length === rows) break;
+      }
+      assert.deepEqual(await list(out), [file], `${name}: ${file}`);
+      assert.equal(JSON.parse(await fs.readFile(path.join(out, file), 'utf8')).length, rows, `${name}: ${file}`);
+    };
+    if (numbered) {
+      await fs.rename(input, path.join(dir, 'b.csv'));
+      await becomes('b.json', 1);
+      await fs.rename(path.join(dir, 'b.csv'), input);
+      await becomes('a.json', 1);
+    }
+    await fs.writeFile(input, 'x\n1\n2\n');
+    await becomes('a.json', 2);
+    await watcher.dispose();
+  };
+
+  await run('older-version', async (store) => {
+    for (const file of ['watch-files.json', 'watch-outputs.json']) {
+      const drop = (key, value) => {
+        if (value && typeof value === 'object' && 'savedPath' in value && 'mtimeMs' in value) delete value.identity;
+        if (value && typeof value === 'object' && 'ruleIds' in value) delete value.identity;
+        return value;
+      };
+      const at = path.join(store, file);
+      const text = await fs.readFile(at, 'utf8').catch(() => null);
+      if (text) await fs.writeFile(at, JSON.stringify(JSON.parse(text, drop)));
+    }
+  });
+  await run('backup', async (_, result) => {
+    const before = await fs.stat(result);
+    await sleep(20);
+    if (process.platform === 'win32') execFileSync('attrib', ['-A', result]);
+    else await fs.chmod(result, 0o600);
+    const { mtimeMs, ctimeMs } = await fs.stat(result);
+    assert.equal(mtimeMs, before.mtimeMs);
+    assert.notEqual(ctimeMs, before.ctimeMs);
+  });
+  for (const name of ['stat', 'lstat']) {
+    const real = fs[name];
+    t.mock.method(fs, name, async (...args) => Object.assign(await real(...args), { ino: 0 }));
+  }
+  await run('no-numbers', async () => {}, false);
 });
 
 it('leaves user files in place if either end of a move is replaced during a retry', async (t) => {
