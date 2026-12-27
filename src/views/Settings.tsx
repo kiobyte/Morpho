@@ -16,6 +16,7 @@ import { InstallTool } from '../ui/InstallTool';
 import { Confirm, useEscape } from '../ui/layers';
 import { SETTLE } from '../ui/motion';
 import { soundEngine } from '../utils/soundEngine';
+import { isTakenByOthers } from '../../shared/shortcuts';
 import { BackgroundSwitches } from './BackgroundSwitches';
 import { NamingChoice, SaveChoice } from './Saving';
 
@@ -131,6 +132,8 @@ function shortcutOf(e: KeyboardEvent): string | null {
 function Quick({ quick, onQuick }: SettingsProps) {
   const desktop = window.mutaboDesktop;
   const [recording, setRecording] = useState(false);
+  const [refused, setRefused] = useState<string | null>(null);
+  useEffect(() => setRefused(null), [recording]);
   useEscape(recording, () => setRecording(false));
   const latest = useRef(onQuick);
   latest.current = onQuick;
@@ -142,6 +145,7 @@ function Quick({ quick, onQuick }: SettingsProps) {
       e.stopPropagation();
       const shortcut = shortcutOf(e);
       if (!shortcut) return;
+      if (isTakenByOthers(shortcut)) return setRefused(shortcut);
       setRecording(false);
       soundEngine.playSnap();
       void latest.current({ shortcut, enabled: true });
@@ -191,7 +195,17 @@ function Quick({ quick, onQuick }: SettingsProps) {
           checked={Boolean(desktop) && quick.enabled}
           onChange={(enabled) => void onQuick({ enabled })}
         />
-        <Setting label={tr('快捷键', 'Shortcut')} hint={recording ? tr('现在按下你想要的组合键，要带 Ctrl、Alt 或 Shift。按 Esc 取消。', 'Press the keys you want, with Ctrl, Alt or Shift. Esc cancels.') : undefined}>
+        <Setting label={tr('快捷键', 'Shortcut')} hint={
+            refused ? (
+              <span className="text-warn">
+                {tr(`${refused} 是 Windows 和别的软件常用的，用了会影响它们。换一个，比如 Alt 加一个字母。`, `Windows and other programs need ${refused}. Choose another one, such as Alt with a letter.`)}
+              </span>
+            ) : recording ? (
+              tr('现在按下你想要的组合键，比如 Alt 加一个字母。按 Esc 取消。', 'Press the keys you want, such as Alt with a letter. Esc cancels.')
+            ) : (
+              tr('在 Word、Excel 这些 Office 软件里，这个快捷键仍然归它们用。', 'In Word, Excel and the rest of Office the shortcut stays theirs.')
+            )
+          }>
           <div className="flex flex-wrap items-center gap-1.5">
             <Choice label={tr('快捷键', 'Shortcut')} value={recording ? undefined : quick.shortcut} disabled={!desktop} options={SHORTCUTS.map((value) => ({ value: value as string | undefined, label: value }))} onChange={(shortcut) => void onQuick({ shortcut, enabled: true })} />
             <Toggle label={recording ? tr('请按键', 'Press keys') : own ? quick.shortcut : tr('自己定', 'Your own')} on={recording || own} disabled={!desktop} onChange={() => setRecording(!recording)} />
@@ -455,7 +469,14 @@ export function Tools({ conv }: { conv: Pick<Converter, 'capabilities' | 'refres
                 )}
               </div>
               {t.ok ? (
-                <CheckCircle size={22} weight="fill" className="shrink-0 text-good" aria-label={tr('可以用', 'Ready')} />
+                <div className="flex max-w-64 shrink-0 flex-col items-end text-right">
+                  <CheckCircle size={22} weight="fill" className="text-good" aria-label={tr('可以用', 'Ready')} />
+                  {t.install && caps.updates?.[t.install] && (
+                    <div className="mt-2">
+                      <InstallTool tool={t.install} update={caps.updates[t.install]} onDone={conv.refreshCapabilities} />
+                    </div>
+                  )}
+                </div>
               ) : (
                 t.install &&
                 !t.looking && (

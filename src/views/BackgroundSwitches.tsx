@@ -14,8 +14,8 @@ export function BackgroundSwitches() {
   return (
     <div className="space-y-4">
       <SwitchLine
-        label={tr('关掉窗口后继续监控', 'Keep watching after the window is closed')}
-        hint={tr('缩到任务栏右下角的托盘里', 'Mutabo stays in the tray')}
+        label={tr('关掉窗口后留在后台', 'Stay in the background after the window is closed')}
+        hint={tr('缩到任务栏右下角的托盘里，监控和快转盘照常可用', 'In the tray, where watched folders and the quick wheel keep working')}
         checked={settings.keepWatching}
         onChange={(keepWatching) => change({ keepWatching })}
       />

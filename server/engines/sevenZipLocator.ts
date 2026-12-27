@@ -5,18 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { Detection } from './detection.js';
-import { downloadPinned, type PinnedDownload } from './pinnedDownload.js';
+import type { PinnedDownload } from './pinnedDownload.js';
+import { putInPlace, runUnpacker, ToolInstaller, type InstallContext } from './toolInstaller.js';
 
 export type SevenZipSourceKind = 'managed' | 'bundled' | 'system' | 'missing';
-
-export interface SevenZipInstallProgress {
-  status: 'idle' | 'downloading' | 'extracting' | 'verifying' | 'done' | 'error';
-  progress: number;
-  message: string;
-  downloadedBytes?: number;
-  totalBytes?: number;
-  error?: string;
-}
 
 export interface SevenZipDetection {
   available: boolean;
@@ -175,106 +167,31 @@ export async function resolveSevenZipCommand(): Promise<string> {
   return det.command;
 }
 
-let activeInstallPromise: Promise<{ sevenZipPath: string }> | null = null;
-let lastInstallState: SevenZipInstallProgress = {
-  status: 'idle',
-  progress: 0,
-  message: '',
-};
-
-export function getSevenZipInstallState(): SevenZipInstallProgress {
-  return { ...lastInstallState };
+/** Fetches the small program that unpacks 7z files, from `from` to `to` percent. */
+export async function fetchUnpacker(context: InstallContext, from: number, to: number): Promise<string> {
+  return context.download(WIN_7ZR, from, to);
 }
 
 /**
  * On-demand 7-Zip (full 7z.exe + 7z.dll, including RAR support) for Windows. The official installer package is
  * unpacked with 7zr.exe rather than executed, so no administrator rights are needed.
  */
-export async function installManagedSevenZip(
-  onProgress?: (state: SevenZipInstallProgress) => void
-): Promise<{ sevenZipPath: string }> {
-  if (activeInstallPromise) return activeInstallPromise;
+export const sevenZipInstaller = new ToolInstaller('7zip', () => managedBinDir, async (context) => {
+  if (process.platform !== 'win32') {
+    throw new Error('自动下载目前仅支持 Windows，macOS/Linux 请通过 brew install sevenzip 或 apt install 7zip 安装');
+  }
+  const { stageDir, signal } = context;
+  const unpacker = await fetchUnpacker(context, 2, 25);
+  const setup = await context.download(WIN_7ZIP_SETUP, 25, 85);
+  const unpacked = path.join(stageDir, 'unpacked');
+  await runUnpacker(unpacker, ['x', '-y', '-bd', `-o${unpacked}`, setup], signal);
+  await putInPlace(unpacked, managedBinDir, { '7z.dll': '7z.dll', '7z.exe': '7z.exe', 'License.txt': '7-Zip-License.txt' });
+  context.report(95);
+  resetSevenZipCache();
+  if (!(await detectSevenZip(true)).available) throw new Error('已下载 7z.exe，但运行校验失败');
+});
 
-  const report = (state: SevenZipInstallProgress) => {
-    lastInstallState = state;
-    onProgress?.(state);
-  };
-
-  activeInstallPromise = (async () => {
-    if (process.platform !== 'win32') {
-      const err = '自动下载目前仅支持 Windows，macOS/Linux 请通过 brew install sevenzip 或 apt install 7zip 安装';
-      report({ status: 'error', progress: 0, message: err, error: err });
-      throw new Error(err);
-    }
-
-    await fs.mkdir(managedBinDir, { recursive: true });
-    const stageDir = path.join(managedBinDir, `.7z-stage-${Date.now()}`);
-    await fs.mkdir(stageDir, { recursive: true });
-
-    try {
-      report({ status: 'downloading', progress: 10, message: '正在下载官方 7-Zip 引导程序 (7zr.exe)...' });
-      const bootstrapPath = path.join(stageDir, WIN_7ZR.fileName);
-      await downloadPinned(WIN_7ZR, bootstrapPath);
-
-      report({ status: 'downloading', progress: 35, message: `正在下载官方 7-Zip ${SEVEN_ZIP_VERSION}...` });
-      const setupPath = path.join(stageDir, WIN_7ZIP_SETUP.fileName);
-      await downloadPinned(WIN_7ZIP_SETUP, setupPath, (dl, total) =>
-        report({
-          status: 'downloading',
-          progress: total ? Math.min(72, 35 + Math.round((dl / total) * 37)) : 55,
-          message: `正在下载官方 7-Zip ${SEVEN_ZIP_VERSION}...`,
-          downloadedBytes: dl,
-          totalBytes: total,
-        })
-      );
-
-      report({ status: 'extracting', progress: 78, message: '正在解压 7z.exe 与 7z.dll 到本地托管目录...' });
-      const unpackDir = path.join(stageDir, 'unpacked');
-      await fs.mkdir(unpackDir, { recursive: true });
-
-      await new Promise<void>((resolve, reject) => {
-        const proc = spawn(bootstrapPath, ['x', '-y', '-bd', `-o${unpackDir}`, setupPath], {
-          windowsHide: true,
-        });
-        let errOut = '';
-        proc.stderr.on('data', (d) => (errOut += d.toString()));
-        proc.on('error', reject);
-        proc.on('close', (code) => {
-          if (code === 0) resolve();
-          else reject(new Error(errOut.trim() || `7zr 解压失败 (exit ${code})`));
-        });
-      });
-
-      for (const file of ['7z.exe', '7z.dll']) {
-        const src = path.join(unpackDir, file);
-        if (!existsSync(src)) throw new Error(`解压结果中未找到 ${file}`);
-        await fs.copyFile(src, path.join(managedBinDir, file));
-      }
-      await fs.copyFile(path.join(unpackDir, 'License.txt'), path.join(managedBinDir, '7-Zip-License.txt')).catch(() => {});
-      const installedExe = path.join(managedBinDir, '7z.exe');
-
-      report({ status: 'verifying', progress: 92, message: '正在验证 7-Zip 引擎可用性...' });
-      resetSevenZipCache();
-      const verified = await detectSevenZip(true);
-      if (!verified.available) {
-        throw new Error('已下载 7z.exe，但运行校验失败');
-      }
-
-      report({
-        status: 'done',
-        progress: 100,
-        message: `7-Zip 引擎就绪 (${verified.version || '7z'})`,
-      });
-      return { sevenZipPath: installedExe };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '7-Zip 安装失败';
-      report({ status: 'error', progress: 0, message: msg, error: msg });
-      throw err;
-    } finally {
-      await fs.rm(stageDir, { recursive: true, force: true }).catch(() => {});
-      activeInstallPromise = null;
-    }
-  })();
-
-  return activeInstallPromise;
+/** The version to change to, when the one that Mutabo fetched before is an older one. */
+export function sevenZipUpdate({ source, version }: SevenZipDetection): string | undefined {
+  return source === 'managed' && version && !version.includes(SEVEN_ZIP_VERSION) ? SEVEN_ZIP_VERSION : undefined;
 }

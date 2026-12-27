@@ -210,6 +210,7 @@ export function useConverter() {
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const activeJobIdsRef = useRef<Map<string, string>>(new Map());
+  const batchSeqRef = useRef<Map<string, number>>(new Map());
   const cancelledItemIdsRef = useRef<Set<string>>(new Set());
   const emptiedRef = useRef(0);
 
@@ -544,6 +545,7 @@ export function useConverter() {
   const removeItem = useCallback((itemId: string) => {
     soundEngine.playClick(420);
     stopJob(itemId);
+    batchSeqRef.current.delete(itemId);
     setItems((prev) => {
       const next = prev.filter((i) => i.id !== itemId);
       setSelectedId((cur) => (cur === itemId ? next[0]?.id ?? null : cur));
@@ -626,7 +628,10 @@ export function useConverter() {
   );
 
   const convertSingleItem = useCallback(
-    async (item: UploadedFileItem, batchSeq = 1, replaces?: string): Promise<'done' | 'failed' | 'cancelled'> => {
+    async (item: UploadedFileItem, seq?: number, replaces?: string): Promise<'done' | 'failed' | 'cancelled'> => {
+      // With other settings a file keeps the number that it has in its name
+      const batchSeq = seq ?? batchSeqRef.current.get(item.id) ?? 1;
+      batchSeqRef.current.set(item.id, batchSeq);
       cancelledItemIdsRef.current.delete(item.id); // left over from an earlier run
       let needs: InstallableTool | undefined;
       const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -897,7 +902,7 @@ export function useConverter() {
             : it
         )
       );
-      await convertSingleItem(merged, 1, targetItem.result?.jobId);
+      await convertSingleItem(merged, undefined, targetItem.result?.jobId);
     },
     [items, convertSingleItem]
   );

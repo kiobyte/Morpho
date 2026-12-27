@@ -12,6 +12,12 @@ import { createConverter } from './helpers/convert.mjs';
 
 const TYPED = 'This page was typed on a computer and has real text.';
 
+const words = (width, height, content, background = '#fff') =>
+  Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="${background}"/>${content}</svg>`
+  );
+const bold = 'font-family="Arial, Helvetica, DejaVu Sans, sans-serif" font-weight="bold"';
+
 /** Pages: a string is typed text, { scan } a picture of text, null a blank page. */
 async function pdfOf(pages) {
   const doc = await PDFDocument.create();
@@ -52,6 +58,50 @@ describe('Scanned pages', () => {
       assert.match(text, /typed on a computer[^]*INVOICE\s+4711[^]*RECEIPT\s+0815[^]*The end of it all/, target);
       assert.match(warnings.join(), /有 2 页是扫描的图片.*第 2、4 页/, target);
     }
+  });
+
+  it('are known by a stamp, also in strips or wrapped into another object', async (t) => {
+    if (!hasOcr) return t.skip('No OCR engine is installed');
+    const picture = await sharp(words(1190, 1684, `<text x="100" y="300" font-size="72" ${bold}>INVOICE 4711</text>`)).png().toBuffer();
+
+    const strips = await PDFDocument.create();
+    const page = strips.addPage([595, 842]);
+    for (let top = 0; top < 1684; top += 421) {
+      const strip = await sharp(picture).extract({ left: 0, top, width: 1190, height: 421 }).png().toBuffer();
+      page.drawImage(await strips.embedPng(strip), { x: 0, y: 842 - (top + 421) / 2, width: 595, height: 210.5 });
+    }
+    page.drawText('Page 1', { x: 280, y: 20, size: 10, font: await strips.embedFont(StandardFonts.Helvetica) });
+
+    const wrapped = await PDFDocument.create();
+    const [scan] = await wrapped.embedPdf(await pdfOf([{ scan: 'INVOICE 4711' }]));
+    const stamped = wrapped.addPage([595, 842]);
+    stamped.drawPage(scan);
+    stamped.drawText('Page 1', { x: 280, y: 20, size: 10, font: await wrapped.embedFont(StandardFonts.Helvetica) });
+
+    for (const [name, doc] of Object.entries({ strips, wrapped })) {
+      const { text, warnings } = await c.convert(`${name}.pdf`, Buffer.from(await doc.save()), 'txt', { ocrLanguage: 'en' });
+      assert.match(text, /INVOICE\s+4711/, name);
+      assert.match(text, /Page 1/, name);
+      assert.match(warnings.join(), /有 1 页是扫描的图片/, name);
+    }
+  });
+
+  it('do not include slides with a photograph behind their title', async (t) => {
+    if (!hasOcr) return t.skip('No OCR engine is installed');
+    let seed = 3;
+    const some = (limit) => Math.floor(((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * limit);
+    const leaves = Array.from({ length: 700 }, () => `<path d="M${some(960)} ${some(540)} q ${some(40)} ${some(40) - 20} ${some(80) - 40} ${some(80) - 40}" stroke="rgb(${some(120)},${100 + some(150)},${some(80)})" stroke-width="${2 + some(6)}" fill="none"/>`);
+    const doc = await PDFDocument.create();
+    const font = await doc.embedFont(StandardFonts.Helvetica);
+    const photo = await doc.embedJpg(await sharp(words(960, 540, leaves.join(''), '#e8f0d8')).jpeg().toBuffer());
+    for (const title of ['Agenda', 'Thank you']) {
+      const slide = doc.addPage([960, 540]);
+      slide.drawImage(photo, { x: 0, y: 0, width: 960, height: 540 });
+      slide.drawText(title, { x: 300, y: 240, size: 80, font });
+    }
+    const { text, warnings } = await c.convert('slides.pdf', Buffer.from(await doc.save()), 'txt', { ocrLanguage: 'en' });
+    assert.equal(text, 'Agenda\n\nThank you');
+    assert.deepEqual(warnings, []);
   });
 
   it('leaves typed and blank documents alone', async () => {

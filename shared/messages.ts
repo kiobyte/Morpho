@@ -394,21 +394,18 @@ const ENGLISH: Record<string, string> = {
 
   // Components
   'FFmpeg 自动安装失败': 'Could not install FFmpeg',
-  'FFmpeg 自动配置失败': 'Could not install FFmpeg',
   '7-Zip 自动安装失败': 'Could not install 7-Zip',
-  '7-Zip 安装失败': 'Could not install 7-Zip',
-  'ZIP 解压失败 (exit {})': 'Could not unpack the download (exit {})',
-  '7zr 解压失败 (exit {})': 'Could not unpack the download (exit {})',
   '自动下载目前仅支持 Windows 静态包，macOS/Linux 请通过 Homebrew 或包管理器安装 ffmpeg': 'This works on Windows only. On macOS and Linux install ffmpeg with Homebrew or your package manager',
   '自动下载目前仅支持 Windows，macOS/Linux 请通过 brew install sevenzip 或 apt install 7zip 安装': 'This works on Windows only. Elsewhere run brew install sevenzip or apt install 7zip',
-  '压缩包内未找到 ffmpeg.exe 或 ffprobe.exe': 'The download does not contain ffmpeg.exe and ffprobe.exe',
-  '解压结果中未找到 {}': 'The download does not contain {}',
   '这一步要用 {}，这台电脑上还没有。到“设置”里的“转换用的组件”装上就能用': 'This needs {}, which is not on this computer yet. Install it in Settings under Components',
   '{} 打不开，可能已经损坏。到“设置”里的“转换用的组件”重新装一次就能用': '{} does not start and may be damaged. Install it again in Settings under Components',
   '已下载 7z.exe，但运行校验失败': '7-Zip was downloaded but does not run',
   下载长时间没有响应: 'the download does not answer',
   'SHA-256 校验不匹配': 'the download does not match its checksum',
   '无法下载 {}（{}）': 'Could not download {} ({})',
+  已取消安装: 'Installation cancelled',
+  '下载的安装包里没有 {}': 'The download holds no {}',
+  '{} 正在使用，换不了。等正在进行的转换结束后再试': '{} is in use. Try again once the conversions that are under way have ended',
 };
 
 const HAN = /[\u4e00-\u9fff]/;

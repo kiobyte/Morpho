@@ -6,6 +6,8 @@ export interface ExplorerInspectResult {
   ok: boolean;
   source: 'explorer' | 'desktop' | 'none';
   windowClass: string;
+  /** Name of the program in front, such as WINWORD. */
+  program?: string;
   folderPath: string;
   files: string[];
   totalSelected: number;
@@ -92,12 +94,28 @@ export function acceleratorToVKeys(accelerator: string): number[] {
   return Array.from(new Set(vkeys));
 }
 
+/** Programs with shortcuts of their own on the usual keys, Alt+Q above all: it opens the search in every one of them. */
+const OFFICE = new Set(['winword', 'excel', 'powerpnt', 'outlook', 'olk', 'onenote', 'onenoteim', 'msaccess', 'mspub', 'visio', 'winproj']);
+
+export function isOfficeProgram(name: string | undefined): boolean {
+  return OFFICE.has((name ?? '').toLowerCase().replace(/\.exe$/, ''));
+}
+
 /** Why the helper has no answer: it is still getting ready, or this computer does not let it run. */
 export type HelperTrouble = 'starting' | 'blocked';
 
 class HelperError extends Error {
   constructor(message: string, readonly trouble: HelperTrouble) {
     super(message);
+  }
+}
+
+/** Windows reports some refusals (group policy, S mode) by throwing here, and others with an "error" event. */
+function startHelper(program: string, args: string[]): ChildProcessWithoutNullStreams {
+  try {
+    return spawn(program, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch (err) {
+    throw new HelperError(`Explorer helper cannot run: ${err instanceof Error ? err.message : String(err)}`, 'blocked');
   }
 }
 
@@ -162,8 +180,7 @@ export class WindowsExplorerBridge {
     this.disposed = false;
     this.readyPromise = new Promise<void>((resolve, reject) => {
       const { program, args } = this.commandToRun();
-      // Windows reports some refusals (group policy, S mode) by throwing here, and others with an "error" event
-      const child = spawn(program, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = startHelper(program, args);
       const startLimit = setTimeout(() => child.kill(), START_LIMIT_MS);
       startLimit.unref();
 
@@ -192,7 +209,8 @@ export class WindowsExplorerBridge {
               const req = this.pending.get(id)!;
               this.pending.delete(id);
               clearTimeout(req.timer);
-              req.resolve(msg);
+              if (msg.ok === false) req.reject(new Error(`Explorer helper: ${String(msg.error)}`));
+              else req.resolve(msg);
             }
           } catch {
             // Ignore non-JSON noise
@@ -308,6 +326,11 @@ export class WindowsExplorerBridge {
     } catch {
       return { ok: false, down: [], anyDown: false, allDown: false };
     }
+  }
+
+  /** Types a shortcut for the program in front. */
+  public async typeKeys(vkeys: number[]): Promise<void> {
+    if (this.usable && vkeys.length > 0) await this.send({ cmd: 'type', vkeys }, 1000);
   }
 
   public dispose(): void {

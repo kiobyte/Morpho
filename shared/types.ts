@@ -239,6 +239,8 @@ export interface EngineCapabilities {
   sevenZipVersion?: string;
   sevenZipSource?: 'managed' | 'bundled' | 'system' | 'missing';
   sevenZipPath?: string;
+  /** Newer versions of the programs that Mutabo has fetched. */
+  updates?: Partial<Record<InstallableTool, string>>;
   ocrAvailable?: boolean;
   ocrEngine?: 'windows-ocr' | 'tesseract' | 'none';
   ocrLanguages?: string[];
