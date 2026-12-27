@@ -10,7 +10,7 @@ import {
   toneMappingDetection,
   type MediaConvertResult,
 } from './mediaEngine.js';
-import { canCopyVideo, DSD_SAMPLE_RATE, hevcContainerArgs, isDsd, probeStreams, type MediaStream } from './mediaStreams.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, probeStreams, type MediaStream } from './mediaStreams.js';
 import { plainFailure } from './plainFailure.js';
 import { startProgram } from './startProgram.js';
 import { resolveFfprobeCommand } from './ffmpegLocator.js';
@@ -110,16 +110,16 @@ const even = (side: number) => Math.max(2, Math.round(side / 2) * 2);
 /** How the sound is stored in the end, and until then. */
 function soundEncoders(target: string, isVideo: boolean, clips: Clip[]): { part: string[]; result: string[] } {
   const isDeep = ['flac', 'wav'].includes(target) && clips.some((c) => (c.sound?.bitDepth ?? 16) > 16);
-  // All parts need the same depth, or only those that have the one of the first are read
-  const samples = isDeep ? 's32' : 's16';
+  // All parts need the same depth and the same blocks, or only those that are like the first are read
+  const flac = flacEncoder(isDeep ? 24 : 16);
   const result: Record<string, string[]> = {
     mp4: ['-c:a', 'aac', '-b:a', '192k'],
     mp3: ['-c:a', 'libmp3lame', '-b:a', '256k'],
     m4a: ['-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart'],
-    flac: ['-c:a', 'flac', '-sample_fmt', samples],
+    flac,
     wav: ['-c:a', isDeep ? 'pcm_s24le' : 'pcm_s16le'],
   };
-  return { part: isVideo ? ['-c:a', 'pcm_s16le'] : ['-c:a', 'flac', '-sample_fmt', samples], result: result[target] };
+  return { part: isVideo ? ['-c:a', 'pcm_s16le'] : flac, result: result[target] };
 }
 
 /**

@@ -317,7 +317,7 @@ async function compressImageToTargetSize(
 
   const encode = async (from: Picture, quality: number): Promise<SizedPicture> => {
     throwIfCancelled(signal);
-    onProgress?.(50 + Math.min(35, ++iterations * 4), `目标体积寻优 (${iterations} · Q${quality} · 目标 ≤ ${targetSizeKB} KB)`);
+    onProgress?.(50 + Math.min(35, ++iterations * 4), `正在试着压到 ${targetSizeKB} KB 以内`);
     const buffer = await encodeRasterBufferAtQuality(from, targetFormat, quality, options);
     return { buffer, quality, width: from.width, height: from.height, iterations, downscaled: from !== picture };
   };
@@ -501,7 +501,7 @@ export async function convertImage(
 
   // Special case: SVG -> SVG optimization via SVGO
   if (sourceFormat === 'svg' && targetFormat === 'svg') {
-    onProgress?.(30, 'SVGO 正在解析并精简矢量路径');
+    onProgress?.(30, '正在精简 SVG');
     const rawSvg = await readTextFile(inputPath);
     const result = optimizeSvg(rawSvg, {
       multipass: true,
@@ -519,7 +519,7 @@ export async function convertImage(
 
   // Special case: GIF -> MP4 / WEBM / MOV / MKV / APNG via FFmpeg
   if (sourceFormat === 'gif' && ['mp4', 'webm', 'mov', 'mkv', 'apng'].includes(targetFormat)) {
-    onProgress?.(20, `FFmpeg 正在将动图转为 ${targetFormat.toUpperCase()}`);
+    onProgress?.(20, `正在把动图变成 ${targetFormat.toUpperCase()}`);
     if (targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'mkv') {
       const args = [
         '-y',
@@ -561,7 +561,7 @@ export async function convertImage(
     };
   }
 
-  onProgress?.(15, '读取源图像并初始化像素管线');
+  onProgress?.(15, '正在读取图片');
   const norm = await normalizeInputForSharp(inputPath, sourceFormat, tempDir, signal);
 
   try {
@@ -730,7 +730,7 @@ export async function convertImage(
     }
 
     throwIfCancelled(signal);
-    onProgress?.(45, `正在渲染 ${targetFormat.toUpperCase()} 目标编码`);
+    onProgress?.(45, `正在写成 ${targetFormat.toUpperCase()}`);
 
     // Output targets
     if (targetFormat === 'ico') {

@@ -6,8 +6,9 @@ import { createRequire } from 'node:module';
 const ts = createRequire(import.meta.url)('typescript');
 const HAN = /[\u4e00-\u9fff]/;
 const SHOWN_FIELDS = new Set(['error', 'reason', 'warning', 'warnings', 'notice', 'message', 'advice', 'installHint']);
-/** Progress lines are replaced by a percentage, and file contents made by the engines keep their language. */
+/** How far something is. At 100 percent the interface says so in words of its own. */
 const PROGRESS = /onProgress|report|progress|send/i;
+const isDone = (percent) => percent?.getText() === '100';
 
 async function* sources(dir) {
   for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
@@ -30,7 +31,7 @@ function isShown(node) {
     if (ts.isNewExpression(at) && /Error$/.test(at.expression.getText())) return true;
     if (ts.isPropertyAssignment(at) && at.initializer === child) return SHOWN_FIELDS.has(at.name.getText()) && !PROGRESS.test(callOf(at));
     if (ts.isVariableDeclaration(at) || (ts.isBinaryExpression(at) && at.right === child && at.operatorToken.kind === ts.SyntaxKind.EqualsToken)) return true;
-    if (ts.isCallExpression(at) && at.expression !== child) return !PROGRESS.test(at.expression.getText());
+    if (ts.isCallExpression(at) && at.expression !== child) return !(PROGRESS.test(at.expression.getText()) && isDone(at.arguments[0]));
     if (ts.isFunctionLike(at)) return ts.isArrowFunction(at);
   }
   return false;

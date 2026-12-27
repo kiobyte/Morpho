@@ -480,7 +480,7 @@ async function renderPdfToRasterImage(
   onProgress?: (pct: number, msg: string) => void,
   signal?: AbortSignal
 ): Promise<DocConvertResult> {
-  onProgress?.(20, 'PDFium 正在解析 PDF 页面');
+  onProgress?.(20, '正在读取 PDF');
   const quality = Math.min(100, Math.max(10, options.quality ?? 88));
   const bytes = await fs.readFile(pdfPath);
 
@@ -508,7 +508,7 @@ async function renderPdfToRasterImage(
     }
 
     const reportPage = (i: number, count: number) =>
-      onProgress?.(22 + Math.round(((i + 1) / count) * 55), `已渲染第 ${i + 1}/${count} 页`);
+      onProgress?.(22 + Math.round(((i + 1) / count) * 55), `已画好第 ${i + 1}/${count} 页`);
 
     if (mode === 'pages') {
       const zip = new JSZip();
@@ -530,7 +530,7 @@ async function renderPdfToRasterImage(
       } finally {
         await fs.unlink(pagePath).catch(() => {});
       }
-      onProgress?.(90, `正在打包 ${totalPages} 张页面图像`);
+      onProgress?.(90, `正在把 ${totalPages} 张图片打成 ZIP`);
       await fs.writeFile(outputPath, await zip.generateAsync({ type: 'nodebuffer' }));
       onProgress?.(100, `PDF 已逐页导出为 ${totalPages} 张图像`);
       return {
@@ -564,7 +564,7 @@ async function renderPdfToRasterImage(
       picture = { data, ...stitched, channels };
     }
 
-    onProgress?.(82, `正在编码为 ${targetFormat.toUpperCase()}`);
+    onProgress?.(82, `正在写成 ${targetFormat.toUpperCase()}`);
     await encodeRasterPage(picture, targetFormat, outputPath, quality, tempDir);
     onProgress?.(100, `PDF 页面图像渲染完成 (${pageCount}/${totalPages} 页)`);
     return {
@@ -668,7 +668,7 @@ async function recognizePdfPages(
   await withPdfDocument(await fs.readFile(inputPath), async (doc) => {
     for (const [done, index] of indexes.entries()) {
       if (signal?.aborted) throw new ConversionCancelledError();
-      onProgress?.(18 + Math.round(((done + 0.3) / indexes.length) * 70), `离线 OCR 正在识别第 ${done + 1}/${indexes.length} 页...`);
+      onProgress?.(18 + Math.round(((done + 0.3) / indexes.length) * 70), `正在识别第 ${done + 1}/${indexes.length} 页的文字`);
       const picture = path.join(tempDir, `pdf-ocr-p${index + 1}-${Date.now()}-${nanoid(6)}.png`);
       try {
         await fs.writeFile(picture, (await doc.renderPagePng(index, scale)).png);
@@ -723,7 +723,7 @@ async function ocrScannedPdfToDocument(
   const { texts, blank, engineUsed, languageUsed, warnings } = await recognizePdfPages(inputPath, indexes, options, tempDir, onProgress, signal);
   const pages = indexes.map((i) => ({ pageNumber: i + 1, text: texts.get(i) ?? '' }));
 
-  onProgress?.(92, `正在导出 OCR ${targetFormat.toUpperCase()} 文档...`);
+  onProgress?.(92, `正在写成 ${targetFormat.toUpperCase()}`);
   const written = await writeOcrOutputDocument(pages, targetFormat, outputPath, engineUsed, languageUsed);
   onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
   const unread = indexes.filter((i) => !texts.get(i) && !blank.has(i));
@@ -744,7 +744,7 @@ export async function convertDocument(
   documentName = path.basename(inputPath)
 ): Promise<DocConvertResult> {
   if (signal?.aborted) throw new ConversionCancelledError();
-  onProgress?.(20, `读取并解析 ${sourceFormat.toUpperCase()} 文档结构`);
+  onProgress?.(20, `正在读取 ${sourceFormat.toUpperCase()}`);
 
   // Subtitle family (SRT / VTT / ASS)
   if (sourceFormat === 'srt' || sourceFormat === 'vtt' || sourceFormat === 'ass') {
@@ -808,7 +808,7 @@ export async function convertDocument(
 
   // Office Suite Bridge (PPTX / DOC / ODT) via headless LibreOffice
   if (sourceFormat === 'pptx' || sourceFormat === 'doc' || sourceFormat === 'odt') {
-    onProgress?.(35, `正在调用本机 LibreOffice 引擎解析 ${sourceFormat.toUpperCase()}...`);
+    onProgress?.(35, `正在用 LibreOffice 读取 ${sourceFormat.toUpperCase()}`);
     if (targetFormat === 'pdf') {
       const engine = await convertOfficeViaLibreOffice(inputPath, 'pdf', outputPath, tempDir, signal);
       onProgress?.(100, `${sourceFormat.toUpperCase()} -> PDF 转换完成`);
@@ -1012,7 +1012,7 @@ export async function convertDocument(
     htmlBody = `<pre style="white-space:pre-wrap;background:transparent;color:inherit;padding:0;font-family:inherit;">${escapeHtml(plainText)}</pre>`;
   }
 
-  onProgress?.(60, `正在构建目标文档 ${targetFormat.toUpperCase()}`);
+  onProgress?.(60, `正在写成 ${targetFormat.toUpperCase()}`);
 
   if (targetFormat === 'pdf') {
     const page = styledHtml ?? wrapStyledHtml(htmlBody, documentName, options.pdfTheme, options.pageSize);

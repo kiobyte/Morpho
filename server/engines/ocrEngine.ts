@@ -350,7 +350,7 @@ export async function ocrImageToDocument(
   onProgress?: (pct: number, msg: string) => void,
   signal?: AbortSignal
 ): Promise<OcrConvertResult> {
-  onProgress?.(20, `正在预处理 ${sourceFormat.toUpperCase()} 图像以提升离线 OCR 精度`);
+  onProgress?.(20, '正在准备图片');
   const source = await normalizeInputForSharp(inputPath, sourceFormat, tempDir);
   try {
     // Scanners and fax machines store whole documents in one TIFF
@@ -359,13 +359,12 @@ export async function ocrImageToDocument(
     const pages: Array<{ pageNumber: number; text: string }> = [];
     let last: OcrRecognizeResult | undefined;
     for (let i = 0; i < pageCount; i++) {
-      const pageNote = pageCount > 1 ? `第 ${i + 1}/${pageCount} 页，` : '';
-      onProgress?.(25 + Math.round((i / pageCount) * 60), `${pageNote}正在调用本地离线 OCR 识别引擎...`);
+      onProgress?.(25 + Math.round((i / pageCount) * 60), pageCount > 1 ? `正在识别第 ${i + 1}/${pageCount} 页的文字` : '正在识别文字');
       last = await recognizeImageFile(source.path, tempDir, options.ocrLanguage || 'auto', signal, i);
       pages.push({ pageNumber: i + 1, text: last.text });
     }
     const chars = pages.reduce((sum, p) => sum + p.text.length, 0);
-    onProgress?.(85, `已识别 ${chars} 个字符，正在生成 ${targetFormat.toUpperCase()} 文档`);
+    onProgress?.(85, `认出 ${chars} 个字，正在写成 ${targetFormat.toUpperCase()}`);
     const result = await writeOcrOutputDocument(pages, targetFormat, outputPath, last!.engineUsed, last!.languageUsed);
     result.warnings = ocrWarnings(pages, totalPages, last!.warnings);
     onProgress?.(100, `离线 OCR 完成 (${chars} 字符)`);

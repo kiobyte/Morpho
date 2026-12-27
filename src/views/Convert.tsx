@@ -506,7 +506,7 @@ function Working({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
           <p className="mt-3 truncate text-[15px]">{tr(`${item.originalName} 正在变成 ${to}`, `Turning ${item.originalName} into ${to}`)}</p>
           <p className="mt-0.5 min-h-[21px] truncate text-soft">
             {[
-              item.status === 'queued' ? tr('前面的完成后就开始', 'Starts when the ones before are done') : item.status === 'converting' && item.stageMessage,
+              item.status === 'queued' ? tr('前面的完成后就开始', 'Starts when the ones before are done') : item.status === 'converting' && (item.progress >= 100 ? tr('马上就好', 'Nearly there') : item.stageMessage && said(item.stageMessage)),
               busy.length > 1 && tr(`还剩 ${busy.length} 个`, `${busy.length} to go`),
             ]
               .filter(Boolean)

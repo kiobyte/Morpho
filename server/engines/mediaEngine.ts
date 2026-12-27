@@ -14,7 +14,7 @@ import {
 } from './ffmpegLocator.js';
 import { REMUX_TARGETS, fitAudioBitrate, fitSampleRate, videoCodecsFor } from '../../shared/mediaLimits.js';
 import { editedSize, pictureFilters, volumeFilters } from './mediaEdits.js';
-import { canCopyVideo, DSD_SAMPLE_RATE, hevcContainerArgs, isDsd, onlyWhatMatters, planStreams, probeStreams } from './mediaStreams.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, onlyWhatMatters, planStreams, probeStreams } from './mediaStreams.js';
 import { chooseVideoEncoder, efficiencyOf, type VideoEncoder, type VideoRate } from './videoEncoder.js';
 import { leastMegabytes, lowerRate, planSize } from './videoSize.js';
 
@@ -270,7 +270,8 @@ export async function runFfmpeg(
         const cur = parseTimeSeconds(str);
         if (cur > 0) {
           const pct = Math.min(96, Math.max(8, Math.round((cur / durationSec) * 100)));
-          onProgress(pct, `FFmpeg 转码中 ${cur.toFixed(1)}s / ${durationSec.toFixed(1)}s`);
+          const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+          onProgress(pct, `已处理 ${clock(cur)}，共 ${clock(durationSec)}`);
         }
       }
     });
@@ -414,7 +415,7 @@ export async function convertMedia(
       ? ['这是 HDR 视频，颜色已转换成普通屏幕能正常显示的样子']
       : ['这是 HDR 视频，电脑上的 FFmpeg 不能转换它的颜色，画面可能偏灰。到“设置”里装上转换用的组件再转一次就好了'];
 
-  onProgress?.(10, `正在初始化 FFmpeg (${sourceFormat.toUpperCase()} -> ${targetFormat.toUpperCase()})`);
+  onProgress?.(10, '正在准备');
 
   const inputTrimArgs: string[] = [];
   if (
@@ -487,9 +488,9 @@ export async function convertMedia(
     const vf = [`fps=${fps}`, ...edits, `${scaleTo(targetH)}:flags=lanczos`, ...sdr].join(',');
 
     try {
-      onProgress?.(25, '第 1 阶段: 生成最佳色彩调色板 (palettegen)');
+      onProgress?.(25, '正在挑选颜色');
       await runFfmpeg(['-y', ...inputTrimArgs, '-i', inputPath, '-vf', `${vf},palettegen`, palettePath], undefined, undefined, signal);
-      onProgress?.(55, '第 2 阶段: 应用调色板合成高清动图 (paletteuse)');
+      onProgress?.(55, '正在画成动图');
       await runFfmpeg(
         [
           '-y',
@@ -622,7 +623,7 @@ export async function convertMedia(
         break;
       case 'flac':
         // FLAC has no floating point; its 24 bits are more than any recording holds
-        args.push('-c:a', 'flac', '-sample_fmt', depth > 16 ? 's32' : 's16', '-compression_level', '6');
+        args.push(...flacEncoder(depth), '-compression_level', '6');
         break;
       case 'aac':
         args.push('-c:a', 'aac', '-b:a', bitrate);
@@ -706,7 +707,7 @@ export async function convertMedia(
     const { codec: videoCodec, isTurned } = video ?? {};
     let copied = false;
     if (canCopyVideo(streams, targetFormat)) {
-      onProgress?.(35, `正在执行无损直转 Remux (-c:v copy -> ${targetFormat.toUpperCase()})`);
+      onProgress?.(35, `正在装进 ${targetFormat.toUpperCase()}，画面不重新压缩`);
       const plan = planStreams(streams, targetFormat, {
         mute: options.muteAudio,
         copy: true,
@@ -751,7 +752,7 @@ export async function convertMedia(
         };
       }
     }
-    onProgress?.(20, '源编码与目标容器不兼容，已自动切换重编码模式');
+    onProgress?.(20, '原来的画面放不进这种格式，正在重新压缩');
     if (!copied) {
       warnings.push(
         isTurned && (targetFormat === 'mpegts' || targetFormat === 'flv')
@@ -817,7 +818,7 @@ export async function convertMedia(
         return { engineTag, warnings: tracks.warnings };
       } catch (err) {
         if (err instanceof ConversionCancelledError) throw err;
-        onProgress?.(20, 'GPU 硬件编码不可用，正在无缝回退 CPU 软编码...');
+        onProgress?.(20, '显卡这次用不上，改用处理器');
       }
     }
     const { engineTag } = encoder(false);

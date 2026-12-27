@@ -136,7 +136,7 @@ export async function mergePdfs(
     throw new Error('合并 PDF 至少需要 2 份 PDF 文件');
   }
   assertNotCancelled(signal);
-  onProgress?.(10, `正在初始化合并管线 (${inputs.length} 份 PDF)`);
+  onProgress?.(10, `正在读取 ${inputs.length} 份 PDF`);
 
   const merged = await PdfPageCollector.create();
   const signed: string[] = [];
@@ -155,12 +155,12 @@ export async function mergePdfs(
     totalPages += indices.length;
     onProgress?.(
       12 + Math.round(((i + 1) / inputs.length) * 76),
-      `已合并第 ${i + 1}/${inputs.length} 份 (${item.originalName} · ${indices.length} 页)`
+      `已合并第 ${i + 1}/${inputs.length} 份`
     );
   }
 
   assertNotCancelled(signal);
-  onProgress?.(92, `正在写入合并后的 ${totalPages} 页 PDF`);
+  onProgress?.(92, '正在写成 PDF');
   const outBytes = await merged.save();
   await fs.writeFile(outputPath, outBytes);
 
@@ -220,7 +220,7 @@ export async function imagesToPdf(
   const quality = Math.min(100, Math.max(20, Math.round(options.quality ?? 88)));
   const imageEncoding: PdfImageEncoding = options.imageEncoding || 'auto';
 
-  onProgress?.(10, `正在装配 ${inputs.length} 张图像至 PDF (${pageSize})`);
+  onProgress?.(10, `正在把 ${inputs.length} 张图片放进 PDF`);
 
   const pdfDoc = await PDFDocument.create();
   const warnings: string[] = [];
@@ -281,12 +281,12 @@ export async function imagesToPdf(
 
     onProgress?.(
       12 + Math.round(((i + 1) / inputs.length) * 78),
-      `已嵌入第 ${i + 1}/${inputs.length} 张图像 (${imgInput.originalName})`
+      `已放好第 ${i + 1}/${inputs.length} 张图片`
     );
   }
 
   assertNotCancelled(signal);
-  onProgress?.(94, `正在封装 ${pdfDoc.getPageCount()} 页 PDF 文档`);
+  onProgress?.(94, '正在写成 PDF');
   const outBytes = await pdfDoc.save({ useObjectStreams: true });
   await fs.writeFile(outputPath, outBytes);
 
@@ -322,7 +322,7 @@ export async function splitPdf(
 ): Promise<PdfToolboxResult> {
   assertNotCancelled(signal);
   const splitMode: PdfSplitMode = options.splitMode || 'extract';
-  onProgress?.(12, '正在解析 PDF 页面结构');
+  onProgress?.(12, '正在读取 PDF');
 
   const srcBytes = await fs.readFile(inputPath);
   const srcDoc = await loadPdfForEditing(srcBytes);
@@ -342,7 +342,7 @@ export async function splitPdf(
 
   if (splitMode === 'extract') {
     assertNotCancelled(signal);
-    onProgress?.(45, `正在提取 ${pages.length}/${totalPages} 页至新 PDF`);
+    onProgress?.(45, `正在取出 ${pages.length}/${totalPages} 页`);
     const extracted = await PdfPageCollector.create();
     await extracted.addPages(srcDoc, zeroBasedIndices, () => pause(signal));
     const outBytes = await extracted.save();
@@ -380,7 +380,7 @@ export async function splitPdf(
       archiveEntries.push({ name: entryName, size: singleBytes.length, isDir: false });
       onProgress?.(
         18 + Math.round(((i + 1) / pages.length) * 68),
-        `正在拆分第 ${pageNum} 页 (${i + 1}/${pages.length})`
+        `正在拆出第 ${i + 1}/${pages.length} 页`
       );
     }
   } else {
@@ -401,13 +401,13 @@ export async function splitPdf(
       archiveEntries.push({ name: entryName, size: partBytes.length, isDir: false });
       onProgress?.(
         18 + Math.round(((i + 1) / segments.length) * 68),
-        `正在导出分段 ${i + 1}/${segments.length} (${seg.label})`
+        `正在拆出第 ${i + 1}/${segments.length} 段`
       );
     }
   }
 
   assertNotCancelled(signal);
-  onProgress?.(92, `正在打包 ${archiveEntries.length} 份拆分 PDF 至 ZIP`);
+  onProgress?.(92, `正在把 ${archiveEntries.length} 份 PDF 打成 ZIP`);
   const zipBuf = await zip.generateAsync({ type: 'nodebuffer' });
   await fs.writeFile(outputPath, zipBuf);
 
@@ -448,7 +448,7 @@ export async function compressPdf(
   const grayscale = Boolean(options.grayscale);
   const settings = `${dpi} DPI · Q${quality}${grayscale ? ' · Gray' : ''}`;
 
-  onProgress?.(10, `正在加载 PDF (${settings})`);
+  onProgress?.(10, '正在读取 PDF');
   const srcBytes = await fs.readFile(inputPath);
   const doc = await loadPdfForEditing(srcBytes);
   const totalPages = doc.getPageCount();
@@ -473,7 +473,7 @@ export async function compressPdf(
   }
 
   assertNotCancelled(signal);
-  onProgress?.(94, '正在校验并写入压缩后的 PDF');
+  onProgress?.(94, '正在写成 PDF');
   const intact = await withPdfDocument(result, (check) => check.pageCount === totalPages).catch(() => false);
   if (!intact) throw new Error('压缩后的 PDF 校验失败，源文件未改动');
   const mustKeep = grayscale || result.length < srcBytes.length;
@@ -523,7 +523,7 @@ async function rasterizePages(
         .jpeg({ quality, mozjpeg: true })
         .toBuffer();
       out.addPage([pageW, pageH]).drawImage(await embedJpeg(out, jpg), { x: 0, y: 0, width: pageW, height: pageH });
-      onProgress?.(45 + Math.round(((i + 1) / doc.pageCount) * 45), `正在重绘第 ${i + 1}/${doc.pageCount} 页 (${dpi} DPI)`);
+      onProgress?.(45 + Math.round(((i + 1) / doc.pageCount) * 45), `正在重画第 ${i + 1}/${doc.pageCount} 页`);
     }
   });
   return Buffer.from(await out.save({ useObjectStreams: true }));

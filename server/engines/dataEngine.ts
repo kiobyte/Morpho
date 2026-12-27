@@ -635,7 +635,7 @@ export async function convertData(
   documentName = path.basename(inputPath)
 ): Promise<DataConvertResult> {
   const title = documentName.replace(/\.[^.]+$/, '');
-  onProgress?.(20, `解析 ${sourceFormat.toUpperCase()} 结构化语法树`);
+  onProgress?.(20, `正在读取 ${sourceFormat.toUpperCase()}`);
   const pretty = options.pretty ?? true;
   const indent = options.indent ?? 2;
   const warnings: string[] = [];
@@ -692,7 +692,7 @@ export async function convertData(
     warnings.push(`表格只包含列表里的记录，这些内容未导出：${leftOut.join('、')}`);
   }
 
-  onProgress?.(60, `序列化目标格式 ${targetFormat.toUpperCase()}`);
+  onProgress?.(60, `正在写成 ${targetFormat.toUpperCase()}`);
 
   if (targetFormat === 'xlsx') {
     let wb = workbook; // .xls and .ods keep their sheets, formulas and number formats
