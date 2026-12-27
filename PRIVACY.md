@@ -14,6 +14,12 @@ Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电�
 - 不需要注册账号，没有广告，也没有统计或跟踪。
 - 只有你点击安装或更新 FFmpeg、7-Zip 时，Mutabo 才会从互联网下载内容。
 
+## Windows 权限和后台运行
+
+商店版以 Windows 完整信任桌面应用（`runFullTrust`）运行，可以在当前用户的权限范围内访问文件、启动转换程序。这不会自动授予管理员权限。商店版为所有文件类型声明右键菜单，再按选中文件的格式决定是否显示。普通安装版使用当前用户的注册表项 `HKCU\Software\Classes\*\shell\Mutabo`。两版的右键菜单默认开启，可在设置中关闭。
+
+全新安装的登录启动和快转盘默认关闭。升级会保留之前的选择。启用监控文件夹或快转盘时，如果允许后台运行，关窗后会继续驻留托盘。从托盘选择退出可以停止后台运行。
+
 ## Mutabo 会读取什么
 
 - **你选择的文件：** 你添加、拖入或粘贴的内容，以及你设定监控的文件夹里的文件。读取它们是为了识别格式、显示预览和完成转换。
@@ -89,6 +95,12 @@ Mutabo is made by kiobyte, an individual developer, and converts files on your o
 - Your files are processed on your computer and are never uploaded to me.
 - There is no account, no advertising, and no analytics or tracking.
 - Mutabo downloads something from the internet only when you choose to install or update FFmpeg or 7-Zip.
+
+## Windows permissions and background activity
+
+The Store version runs as a full-trust Windows desktop application (`runFullTrust`). It can access files and start conversion tools with your account's permissions. This does not grant administrator rights. The Store version declares a menu for all file types and checks the selection before showing it. The desktop installer uses `HKCU\Software\Classes\*\shell\Mutabo` in your account. The menu is on by default in both versions. You can turn it off in Settings.
+
+Opening at login and the quick wheel are off on a new installation. Upgrades keep your previous choices. When folder watching or the quick wheel is enabled and background activity is allowed, closing the window leaves Mutabo running in the system tray. Choose Quit in the tray to stop it.
 
 ## What Mutabo reads
 

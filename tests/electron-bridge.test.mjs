@@ -14,8 +14,10 @@ describe('Electron Windows Explorer Bridge IPC', { skip: process.platform !== 'w
     const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-tabs-'));
     t.after(() => fs.rm(folder, { recursive: true, force: true }));
     const exe = path.join(folder, 'test.exe');
-    const csc = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-    execFileSync(csc, ['/nologo', '/out:' + exe, path.resolve('electron/explorer-selection.cs'), path.resolve('tests/helpers/explorer-selection.cs')]);
+    const framework = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319');
+    const refs = ['WindowsBase', 'UIAutomationClient', 'UIAutomationTypes'].map(name => '/reference:' + path.join(framework, 'WPF', name + '.dll'));
+    execFileSync(path.join(framework, 'csc.exe'), ['/nologo', '/platform:x64', '/out:' + exe, ...refs,
+      path.resolve('electron/explorer-helper.cs'), path.resolve('electron/explorer-selection.cs'), path.resolve('tests/helpers/explorer-selection.cs')]);
     execFileSync(exe);
   });
 

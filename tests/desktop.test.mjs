@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import electron from 'electron';
+import { createRequire } from 'node:module';
 import sharp from 'sharp';
 import { generateSampleFile } from '../dist-server/server/engines/sampleFactory.js';
 
@@ -13,6 +14,18 @@ const noScreen = process.platform === 'linux' && !process.env.DISPLAY && !proces
 const launch = (helper, dir) => promisify(execFile)(electron, [
   ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), `tests/helpers/${helper}.cjs`, dir,
 ], { timeout: 120_000, killSignal: 'SIGKILL' });
+
+it('uses an exclusive profile probe and preserves any pre-existing file', async t => {
+  const { probeProfile } = createRequire(import.meta.url)('../dist-electron/profile.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-profile-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, `${process.pid}.tmp`);
+  probeProfile(dir);
+  assert.deepEqual(await fs.readdir(dir), []);
+  await fs.writeFile(file, 'keep this document');
+  assert.throws(() => probeProfile(dir), { code: 'EEXIST' });
+  assert.equal(await fs.readFile(file, 'utf8'), 'keep this document');
+});
 
 it('diagnoses a failed profile write when the instance lock cannot be taken', { skip: noScreen }, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-startup-'));

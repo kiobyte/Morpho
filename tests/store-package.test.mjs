@@ -12,7 +12,7 @@ import path from 'node:path';
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 
 const require = createRequire(import.meta.url);
-const { parseStartupState } = require('../dist-electron/startupTask.js');
+const { parseStartupState, startupTask } = require('../dist-electron/startupTask.js');
 const { build } = JSON.parse(await fs.readFile('package.json', 'utf-8'));
 
 it('distinguishes WACK string matches from new executable names and native launch imports', async (t) => {
@@ -88,6 +88,11 @@ describe('Microsoft Store package', () => {
     assert.deepEqual(parseStartupState('DisabledByPolicy'), { on: false, locked: true });
     assert.deepEqual(parseStartupState('EnabledByPolicy'), { on: true, locked: true });
     assert.equal(parseStartupState(''), null);
+  });
+
+  it('reports an unreachable startup task instead of returning the disabled state', async () => {
+    const missing = path.resolve('tests/fixtures/absent-startup-task.exe');
+    for (const mode of ['read', 'on', 'off']) await assert.rejects(startupTask(missing, mode), { code: 'ENOENT' });
   });
 
   it('asks for the startup task that the package declares, which is off at first', async () => {

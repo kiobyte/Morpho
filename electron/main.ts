@@ -20,6 +20,7 @@ import {
   acceleratorToVKeys,
   isOfficeProgram,
 } from './explorerBridge';
+import { probeProfile } from './profile';
 import { clearExpiredSelections, filesToOpen } from './explorerMenu';
 import { setMenu, storeMenu, type Menu as ExplorerMenu } from './menuSettings';
 import { startupTask } from './startupTask';
@@ -426,15 +427,17 @@ async function readBackgroundSettings(change?: 'on' | 'off'): Promise<Background
   const explorerMenu = await (await explorerMenuControl())?.read();
   if (process.windowsStore) {
     const task = await startupTask(startupTaskProgram(), change ?? 'read');
-    return { explorerMenu, keepWatching: keepsInBackground, canOpenAtLogin: task !== null, openAtLogin: task?.on ?? false, loginLocked: task?.locked ?? false };
+    return { explorerMenu, keepWatching: keepsInBackground, canOpenAtLogin: true, openAtLogin: task.on, loginLocked: task.locked };
   }
   const canOpenAtLogin = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');
   if (change && canOpenAtLogin) app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: change === 'on' });
+  const openAtLogin = canOpenAtLogin && app.getLoginItemSettings(loginItemQuery()).openAtLogin;
+  if (change && (!canOpenAtLogin || openAtLogin !== (change === 'on'))) throw new Error('Could not apply login item setting');
   return {
     explorerMenu,
     keepWatching: keepsInBackground,
     canOpenAtLogin,
-    openAtLogin: canOpenAtLogin && app.getLoginItemSettings(loginItemQuery()).openAtLogin,
+    openAtLogin,
   };
 }
 
@@ -1475,9 +1478,7 @@ if (!gotSingleInstanceLock) {
   // Mutabo is running already and comes to the front. Or its folder cannot be written to, which would go unnoticed
   const folder = app.getPath('userData');
   try {
-    const probe = path.join(folder, `${crypto.randomUUID()}.tmp`);
-    writeFileSync(probe, '', { flag: 'wx', mode: 0o600 });
-    rmSync(probe);
+    probeProfile(folder);
   } catch (err) {
     language = app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
     dialog.showErrorBox(
