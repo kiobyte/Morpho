@@ -18,6 +18,10 @@ async function readAt(handle: fs.FileHandle, position: number, length: number): 
   return buffer.subarray(0, bytesRead);
 }
 
+export function isTarHeader(head: Buffer): boolean {
+  return head.length >= 263 && head.toString('latin1', 257, 262) === 'ustar';
+}
+
 /** Some programs add the name in Unicode next to the one in their own encoding. */
 function unicodeNameIn(extra: Buffer): Buffer | null {
   for (let at = 0; at + 4 <= extra.length; at += 4 + extra.readUInt16LE(at + 2)) {

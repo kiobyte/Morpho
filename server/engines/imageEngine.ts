@@ -9,9 +9,11 @@ import type {
   FileMetadata,
   WatermarkPosition,
 } from '../../shared/types.js';
+import { cameraPhoto } from './cameraRaw.js';
 import { computeCropRect, parseCropAspectRatio } from './cropRatio.js';
 import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
 import { addOriginalJpegPage, pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
+import { photoshopSize, photoshopToTiff } from './photoshop.js';
 import { readTextFile, startOf } from './textDecoding.js';
 
 // The cache goes by the name of a file: one that has been edited would give the old picture. On Windows it also keeps files locked
@@ -139,7 +141,7 @@ function buildWatermarkSvg(
 const LOSSLESS_PNG = 100;
 
 /** Pictures from these are photos nearly always. */
-export const PHOTO_FORMATS = new Set(['jpg', 'webp', 'avif', 'heif']);
+export const PHOTO_FORMATS = new Set(['jpg', 'webp', 'avif', 'heif', 'raw']);
 
 /**
  * PNG is lossless true colour unless a quality below 100 asks for a palette of at most 256 colours. Photos get almost half
@@ -399,15 +401,43 @@ function buildIcoBuffer(pngEntries: Array<{ size: number; data: Buffer }>): Buff
   return Buffer.concat([header, ...dirEntries, ...pngEntries.map((e) => e.data)]);
 }
 
-/**
- * Extract largest PNG/bitmap from an ICO or fall back to FFmpeg decoding.
- */
+/** Below this, a photo in a camera original is only meant for the list of photos on the camera. */
+const SMALL_PHOTO_PIXELS = 1_000_000;
+
+interface ReadablePicture {
+  path: string;
+  /** To be deleted afterwards. */
+  cleanup?: string;
+  /** A camera original that has nothing but a small photo in it; how large that is. */
+  smallPhoto?: string;
+}
+
+async function takeCameraPhoto(inputPath: string, outputPath: string): Promise<ReadablePicture> {
+  const photo = await cameraPhoto(inputPath);
+  if (!photo) throw new Error('这张相机原片里没有相机存好的照片，转不了。请先用相机厂家的软件导出 JPG');
+  await fs.writeFile(outputPath, photo.jpeg);
+  const isSmall = photo.width * photo.height < Math.max(SMALL_PHOTO_PIXELS, (photo.originalPixels ?? 0) * 0.5);
+  return { path: outputPath, cleanup: outputPath, ...(isSmall ? { smallPhoto: `${photo.width} × ${photo.height}` } : {}) };
+}
+
+/** Makes a file that sharp can open out of the pictures that it does not know. */
 export async function normalizeInputForSharp(
   inputPath: string,
   sourceFormat: string,
   tempDir: string,
   signal?: AbortSignal
-): Promise<{ path: string; cleanup?: string }> {
+): Promise<ReadablePicture> {
+  if (sourceFormat === 'psd' || sourceFormat === 'raw') {
+    const decodedPath = path.join(tempDir, `decoded-${Date.now()}-${nanoid(6)}.${sourceFormat === 'psd' ? 'tif' : 'jpg'}`);
+    try {
+      if (sourceFormat === 'raw') return await takeCameraPhoto(inputPath, decodedPath);
+      await photoshopToTiff(inputPath, decodedPath);
+      return { path: decodedPath, cleanup: decodedPath };
+    } catch (err) {
+      await fs.rm(decodedPath, { force: true });
+      throw err;
+    }
+  }
   if (['bmp', 'ico', 'tga', 'ppm', 'heif', 'qoi', 'jp2'].includes(sourceFormat)) {
     const decodedPath = path.join(tempDir, `decoded-${Date.now()}-${nanoid(6)}.png`);
     await runFfmpeg(['-y', '-i', inputPath, '-frames:v', '1', decodedPath], undefined, undefined, signal);
@@ -423,6 +453,13 @@ export async function probeImageMetadata(
   try {
     if (['bmp', 'ico', 'tga', 'ppm', 'qoi', 'jp2'].includes(sourceFormat)) {
       return { format: sourceFormat.toUpperCase() };
+    }
+    if (sourceFormat === 'psd') return { ...(await photoshopSize(filePath)), format: 'PSD' };
+    if (sourceFormat === 'raw') {
+      const photo = await cameraPhoto(filePath);
+      if (!photo) return { format: 'RAW' };
+      const { autoOrient } = await sharp(photo.jpeg).metadata();
+      return { ...autoOrient, format: 'RAW' };
     }
     const meta = await sharp(filePath, { animated: sourceFormat === 'gif' || sourceFormat === 'webp' }).metadata();
     return {
@@ -534,6 +571,9 @@ export async function convertImage(
       Boolean(options.targetSizeKB && options.targetSizeKB > 0) &&
       ['jpg', 'webp', 'avif', 'png'].includes(targetFormat);
     const warnings: string[] = [];
+    if (norm.smallPhoto) {
+      warnings.push(`相机在原片里只存了一张小照片（${norm.smallPhoto}），结果就是这个大小。要原片的全部细节，请用相机厂家的软件导出`);
+    }
 
     // Vector pictures have the size they declare; asking for a larger one draws them larger instead of blowing up pixels
     const oversampling = sourceFormat === 'svg' ? svgOversampling(await sharp(norm.path).metadata(), targetFormat, options) : 1;

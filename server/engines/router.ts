@@ -168,7 +168,7 @@ export class ConversionManager {
         return { metadata: { format: 'ZIP' } };
       }
     }
-    if (cat === 'archive' && (formatId === '7z' || formatId === 'rar')) {
+    if (['7z', 'rar', 'iso', 'cab'].includes(formatId)) {
       try {
         const entries = await inspectArchiveWithSevenZip(filePath);
         return { metadata: { entries: entries.length, format: formatId.toUpperCase() } };

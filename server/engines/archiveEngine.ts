@@ -10,7 +10,7 @@ import { nanoid } from 'nanoid';
 import JSZip from 'jszip';
 import * as tar from 'tar';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
-import { readZipDirectory } from '../registry/containerDirectory.js';
+import { isTarHeader, readZipDirectory } from '../registry/containerDirectory.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { resolveSevenZipCommand } from './sevenZipLocator.js';
 import { decodeText, startOf } from './textDecoding.js';
@@ -117,6 +117,13 @@ const SEVEN_ZIP_MEANINGS: Array<[RegExp, string]> = [
   [/data error|crc failed|headers error|unexpected end|unconfirmed start|(can ?not|can't) open (the )?(file )?as|is not archive|there are data after/i, '压缩包已损坏或不完整，无法完整解压'],
 ];
 
+function sevenZipFailure(code: number | null, stderr: string, stdout = ''): Error {
+  const said = `${stderr}\n${stdout}`;
+  if (/wrong password|encrypted|can not open encrypted/i.test(said)) return new Error('该压缩包已设置密码加密，暂不支持无密码直接解包');
+  const meaning = SEVEN_ZIP_MEANINGS.find(([sign]) => sign.test(said))?.[1];
+  return new Error(meaning ?? `7-Zip 执行失败 (exit ${code})`, { cause: stderr.trim() || stdout.trim() });
+}
+
 function runSevenZip(
   cmd: string,
   args: string[],
@@ -164,18 +171,8 @@ function runSevenZip(
       if (settled) return;
       settled = true;
       cleanup();
-      if (code === 0) {
-        resolve({ stdout, stderr });
-      } else {
-        const combined = `${stderr}\n${stdout}`;
-        if (/wrong password|encrypted|can not open encrypted/i.test(combined)) {
-          reject(new Error('该压缩包已设置密码加密，暂不支持无密码直接解包'));
-        } else {
-          const details = stderr.trim() || stdout.trim();
-          const meaning = SEVEN_ZIP_MEANINGS.find(([sign]) => sign.test(combined))?.[1];
-          reject(new Error(meaning ?? `7-Zip 执行失败 (exit ${code})`, { cause: details }));
-        }
-      }
+      if (code === 0) resolve({ stdout, stderr });
+      else reject(sevenZipFailure(code, stderr, stdout));
     });
   });
 }
@@ -209,14 +206,7 @@ async function sanitizeExtractedTree(resolvedRoot: string, currentDir = resolved
 
 /** A TAR without entries is only zero blocks, which node-tar cannot tell from a file of some other kind. */
 async function isEmptyTar(inputPath: string): Promise<boolean> {
-  const { bytesRead, buffer } = await fs.open(inputPath).then(async (handle) => {
-    try {
-      return await handle.read(Buffer.alloc(64 * 1024), 0, 64 * 1024, 0);
-    } finally {
-      await handle.close();
-    }
-  });
-  let head = buffer.subarray(0, bytesRead);
+  let head = await startOfFile(inputPath, 64 * 1024);
   if (head[0] === 0x1f && head[1] === 0x8b) {
     try {
       head = zlib.gunzipSync(head, { finishFlush: zlib.constants.Z_SYNC_FLUSH, maxOutputLength: 64 * 1024 * 1024 });
@@ -256,9 +246,51 @@ async function readGzipHeader(inputPath: string): Promise<GzipHeader> {
 
 /** What the file inside a .gz is called: the archive's own name without ".gz", like gunzip does, or the stored name. */
 function gzipContentName(archiveName: string, storedName?: string): string {
-  const fromArchive = /\.gz(ip)?$/i.test(archiveName) ? path.basename(archiveName).replace(/\.gz(ip)?$/i, '') : '';
+  const ending = /(?:\.(?:gz|gzip|xz|bz2|zst)|(\.t)(?:xz|bz2?|zst))$/i;
+  const fromArchive = ending.test(archiveName) ? path.basename(archiveName).replace(ending, (_all, tar?: string) => (tar ? '.tar' : '')) : '';
   const name = fromArchive || path.win32.basename(storedName ?? '') || path.basename(archiveName);
   return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+$|[. ]+$/g, '').slice(0, 200) || 'decompressed.bin';
+}
+
+/** These are read by 7-Zip as they are. */
+const LISTED_BY_SEVEN_ZIP = new Set(['7z', 'rar', 'iso', 'cab']);
+/** These hold a single file, which in most cases is a TAR with all the others. */
+const HOLDS_ONE_FILE = new Set(['xz', 'bz2', 'zst']);
+const usesSevenZip = (format: string): boolean => LISTED_BY_SEVEN_ZIP.has(format) || format === 'xz' || format === 'bz2';
+
+/** Writes the one file inside to `destination`, and stops when it gets out of hand. */
+async function unpackOneFile(inputPath: string, format: string, destination: string, budget: UnpackBudget, signal?: AbortSignal): Promise<void> {
+  if (format === 'zst') {
+    await pipeline(createReadStream(inputPath), zlib.createZstdDecompress({ params: { [zlib.constants.ZSTD_d_windowLogMax]: 31 } }), budget.meter(), createWriteStream(destination), { signal });
+    return;
+  }
+  const args = ['x', '-y', '-bd', '-so', format === 'xz' ? '-txz' : '-tbzip2', '--', inputPath];
+  const proc = spawn(await resolveSevenZipCommand(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let said = '';
+  proc.stderr.on('data', (chunk: Buffer) => (said += chunk.toString('utf-8')));
+  const ended = new Promise<number | null>((resolve, reject) => {
+    proc.on('error', reject);
+    proc.on('close', resolve);
+  });
+  ended.catch(() => {}); // the stream fails first
+  try {
+    await pipeline(proc.stdout, budget.meter(), createWriteStream(destination), { signal });
+  } catch (err) {
+    proc.kill();
+    throw signal?.aborted ? new ConversionCancelledError() : err;
+  }
+  const code = await ended;
+  if (code !== 0) throw sevenZipFailure(code, said);
+}
+
+async function startOfFile(filePath: string, length: number): Promise<Buffer> {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
 }
 
 /** Symbolic links are left out. Without them, hard links can only point at files from the same archive. */
@@ -531,7 +563,7 @@ export async function convertArchive(
           modes.set(entryKey(path.relative(resolvedExtractRoot, dest).replace(/\\/g, '/')), obj.unixPermissions & 0o777);
         }
       }
-    } else if (sourceFormat === '7z' || sourceFormat === 'rar') {
+    } else if (LISTED_BY_SEVEN_ZIP.has(sourceFormat)) {
       const cmd = await resolveSevenZipCommand();
       const { entries: listed, links } = await listWithSevenZip(inputPath);
       for (const entry of listed) budget.add(entry.size, 1);
@@ -549,6 +581,21 @@ export async function convertArchive(
       const { links, refused } = await unpackTar(inputPath, extractDir, budget, modes, signal);
       skippedLinks = links + (await sanitizeExtractedTree(resolvedExtractRoot));
       skippedEntries = refused;
+    } else if (HOLDS_ONE_FILE.has(sourceFormat)) {
+      const unpacked = `${extractDir}.content`;
+      const name = gzipContentName(originalName);
+      try {
+        await unpackOneFile(inputPath, sourceFormat, unpacked, budget, signal);
+        if (/\.tar$/i.test(name) || isTarHeader(await startOfFile(unpacked, 512))) {
+          const { links, refused } = await unpackTar(unpacked, extractDir, new UnpackBudget((await fs.stat(unpacked)).size), modes, signal);
+          skippedLinks = links + (await sanitizeExtractedTree(resolvedExtractRoot));
+          skippedEntries = refused;
+        } else {
+          await fs.rename(unpacked, path.join(extractDir, name));
+        }
+      } finally {
+        await fs.rm(unpacked, { force: true });
+      }
     } else if (sourceFormat === 'gz') {
       const header = await readGzipHeader(inputPath);
       const unpacked = path.join(extractDir, gzipContentName(originalName, header.name));
@@ -582,7 +629,7 @@ export async function convertArchive(
       onProgress?.(100, '归档清单导出完成');
       return {
         outputPath,
-        engineUsed: sourceFormat === '7z' || sourceFormat === 'rar' ? '7-Zip + Mutabo Inspector' : 'Mutabo Archive Inspector',
+        engineUsed: usesSevenZip(sourceFormat) ? '7-Zip + Mutabo Inspector' : 'Mutabo Archive Inspector',
         metadata: { entries: entries.length, format: 'JSON' },
         textPreview: startOf(manifest, 10_000),
         archiveEntries: entries,
@@ -637,7 +684,7 @@ export async function convertArchive(
       onProgress?.(100, 'ZIP 重打包完成');
       return {
         outputPath,
-        engineUsed: sourceFormat === '7z' || sourceFormat === 'rar' ? '7-Zip + JSZip (DEFLATE)' : 'JSZip (DEFLATE)',
+        engineUsed: usesSevenZip(sourceFormat) ? '7-Zip + JSZip (DEFLATE)' : 'JSZip (DEFLATE)',
         metadata: { entries: entries.length, format: 'ZIP' },
         archiveEntries: entries,
         warnings,

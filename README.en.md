@@ -6,7 +6,7 @@
 
 **Convert files on your own computer**
 
-Pictures, video, audio, documents, spreadsheets and archives: 74 formats, 1054 ways to convert.<br>
+Pictures, video, audio, documents, spreadsheets and archives: 90 formats, 1281 ways to convert.<br>
 Nothing is uploaded. No account, no ads.
 
 [![Latest release](https://img.shields.io/github/v/release/kiobyte/Morpho?label=release&color=2f5bff)](https://github.com/kiobyte/Morpho/releases/latest)

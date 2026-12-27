@@ -6,7 +6,7 @@
 
 **在自己的电脑上转换文件**
 
-图片、视频、音频、文档、表格、压缩包，74 种格式，1054 条转换路线。<br>
+图片、视频、音频、文档、表格、压缩包，90 种格式，1281 条转换路线。<br>
 文件不上传，没有账号，没有广告。
 
 [![最新版本](https://img.shields.io/github/v/release/kiobyte/Morpho?label=%E7%89%88%E6%9C%AC&color=2f5bff)](https://github.com/kiobyte/Morpho/releases/latest)

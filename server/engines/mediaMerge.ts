@@ -10,7 +10,7 @@ import {
   toneMappingDetection,
   type MediaConvertResult,
 } from './mediaEngine.js';
-import { canCopyVideo, hevcContainerArgs, probeStreams, type MediaStream } from './mediaStreams.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, hevcContainerArgs, isDsd, probeStreams, type MediaStream } from './mediaStreams.js';
 import { plainFailure } from './plainFailure.js';
 import { startProgram } from './startProgram.js';
 import { resolveFfprobeCommand } from './ffmpegLocator.js';
@@ -91,7 +91,7 @@ async function look(input: MediaMergeInput, isVideo: boolean): Promise<Clip> {
     width: isTurned ? Number(seen.height ?? 0) : wide,
     height: isTurned ? wide : Number(seen.height ?? 0),
     fps: fps > 0 && fps <= 120 ? fps : 30,
-    sampleRate: Number(heard.sample_rate) || 44100,
+    sampleRate: isDsd(String(heard.codec_name)) ? DSD_SAMPLE_RATE : Number(heard.sample_rate) || 44100,
     channels: Number(heard.channels) || 2,
     signature: JSON.stringify([rotation, ...[seen, heard].map((s) => DECISIVE.map((key) => s[key] ?? null))]),
   };

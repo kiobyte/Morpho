@@ -14,7 +14,7 @@ import {
 } from './ffmpegLocator.js';
 import { REMUX_TARGETS, fitAudioBitrate, fitSampleRate, videoCodecsFor } from '../../shared/mediaLimits.js';
 import { editedSize, pictureFilters, volumeFilters } from './mediaEdits.js';
-import { canCopyVideo, hevcContainerArgs, onlyWhatMatters, planStreams, probeStreams } from './mediaStreams.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, hevcContainerArgs, isDsd, onlyWhatMatters, planStreams, probeStreams } from './mediaStreams.js';
 import { chooseVideoEncoder, efficiencyOf, type VideoEncoder, type VideoRate } from './videoEncoder.js';
 import { leastMegabytes, lowerRate, planSize } from './videoSize.js';
 
@@ -589,6 +589,7 @@ export async function convertMedia(
       const sourceRate = meta?.sampleRate ?? 44100;
       if (targetFormat === 'opus') rate = 48000;
       else if (!rate && sourceRate > 48000 && LOSSY_48K_FORMATS.has(targetFormat)) rate = 48000;
+      else if (!rate && isDsd(source.codec)) rate = DSD_SAMPLE_RATE;
       else if (!rate && options.normalizeAudio) rate = sourceRate; // loudnorm works at 192 kHz and would leave it at that
       if (rate) args.push('-ar', String(rate));
 

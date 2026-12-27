@@ -33,7 +33,7 @@ try {
   checksums = '(checksums unavailable)';
 }
 
-const markdown = `在自己的电脑上转换文件：图片、视频、音频、文档、表格、压缩包，74 种格式。文件不上传，没有账号，没有广告。
+const markdown = `在自己的电脑上转换文件：图片、视频、音频、文档、表格、压缩包，90 种格式。文件不上传，没有账号，没有广告。
 
 ### 下载（Windows 10 / 11，64 位）
 ${fileRows.join('\n')}

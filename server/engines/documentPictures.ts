@@ -19,10 +19,10 @@ async function localFile(source: string, baseDir: string): Promise<string | unde
 }
 
 const WORD_SHOWS = ['png', 'jpeg', 'gif']; // and BMP
-const BROWSERS_SHOW = [...WORD_SHOWS, 'webp', 'svg'];
+export const BROWSERS_SHOW = [...WORD_SHOWS, 'webp', 'svg'];
 
 /** Everything that cannot be shown has to become a PNG first. */
-async function toShown(data: Buffer, shown: string[]): Promise<{ data: Buffer; type: string } | undefined> {
+export async function toShown(data: Buffer, shown: string[]): Promise<{ data: Buffer; type: string } | undefined> {
   try {
     const { format } = await sharp(data).metadata();
     if (format && shown.includes(format)) return { data, type: format === 'svg' ? 'svg+xml' : format };

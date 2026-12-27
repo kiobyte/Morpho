@@ -2,7 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { deflateSync } from 'node:zlib';
-import { nanoid } from 'nanoid';
 import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import sharp, { type Sharp } from 'sharp';
 import JSZip from 'jszip';
@@ -15,9 +14,10 @@ import type {
   PdfSplitMode,
 } from '../../shared/types.js';
 import { zipDate } from './archiveEngine.js';
+import { normalizeInputForSharp } from './imageEngine.js';
 import { parsePdfPageRange } from '../../shared/pdfRange.js';
 import { embedJpeg, embedOriginalJpeg, pictureSizeInPoints, type OriginalJpeg } from './pdfImagePage.js';
-import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
+import { ConversionCancelledError } from './mediaEngine.js';
 import { compressImagesInPlace } from './pdfImageCompressor.js';
 import { plainFailure } from './plainFailure.js';
 import { isSigned, PdfPageCollector, dropUnreachableObjects } from './pdfPageCopy.js';
@@ -65,8 +65,6 @@ export interface CompressPdfOptions {
   /** Turn every page into one picture. Smallest for complex pages, but text can no longer be selected or searched. */
   rasterize?: boolean;
 }
-
-const FFMPEG_DECODE_IMAGE_FORMATS = new Set(['bmp', 'ico', 'tga', 'ppm', 'heif', 'qoi', 'jp2']);
 
 const COMPRESS_PRESETS: Record<Exclude<PdfCompressPreset, 'custom'>, { dpi: number; quality: number }> = {
   screen: { dpi: 96, quality: 55 },
@@ -233,12 +231,10 @@ export async function imagesToPdf(
     let decodeTempPath: string | undefined;
 
     try {
-      let srcPath = imgInput.filePath;
-      if (FFMPEG_DECODE_IMAGE_FORMATS.has(imgInput.sourceFormat)) {
-        decodeTempPath = path.join(tempDir, `img2pdf-${Date.now()}-${nanoid(6)}.png`);
-        await runFfmpeg(['-y', '-i', imgInput.filePath, '-frames:v', '1', decodeTempPath], undefined, undefined, signal);
-        srcPath = decodeTempPath;
-      }
+      const readable = await normalizeInputForSharp(imgInput.filePath, imgInput.sourceFormat, tempDir, signal);
+      decodeTempPath = readable.cleanup;
+      const srcPath = readable.path;
+      if (readable.smallPhoto) warnings.push(`相机在 ${imgInput.originalName} 里只存了一张小照片（${readable.smallPhoto}），放进 PDF 的就是它`);
 
       const oversampling = imgInput.sourceFormat === 'svg' ? 3 : 1;
       const density = oversampling > 1 ? 72 * oversampling : undefined;

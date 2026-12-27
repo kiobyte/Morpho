@@ -21,9 +21,15 @@ export interface MediaStream {
   isFloat?: boolean;
 }
 
+/** The music of SACDs: single bits, millions of them a second. */
+export const isDsd = (codec: string): boolean => codec.startsWith('dsd_');
+/** What it becomes: more than anybody hears, and a rate that players know. */
+export const DSD_SAMPLE_RATE = 88_200;
+
 function audioDepth(stream: Record<string, unknown>): Pick<MediaStream, 'bitDepth' | 'isFloat'> {
   const codec = String(stream.codec_name ?? '');
   if (/^pcm_f/.test(codec)) return { bitDepth: 32, isFloat: true };
+  if (isDsd(codec)) return { bitDepth: 24 };
   const lossless = /^(pcm_|flac$|alac$|ape$|wavpack$|tta$|truehd$|mlp$)/.test(codec);
   if (!lossless) return {};
   const bits = Number(stream.bits_per_raw_sample) || Number(codec.match(/^pcm_[su](\d+)/)?.[1]) || 16;

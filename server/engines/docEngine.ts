@@ -30,6 +30,7 @@ import {
 } from './officeLocator.js';
 import { buildDocxFromHtml, buildDocxFromText } from './docxBuilder.js';
 import { embedLocalFiles, wordPictureSizes } from './documentPictures.js';
+import { readEbook } from './ebook.js';
 import { htmlToMarkdown, htmlToPlainText } from './htmlText.js';
 import { fitTablesOf, PAPER, printLook } from './printLayout.js';
 import { rtfToPlainText } from './rtfText.js';
@@ -922,6 +923,13 @@ export async function convertDocument(
     htmlBody = await wordPictureSizes(res.value, inputPath);
     mdText = htmlToMarkdown(htmlBody);
     plainText = htmlToPlainText(htmlBody);
+  } else if (sourceFormat === 'epub') {
+    const book = await readEbook(inputPath);
+    warnings.push(...book.warnings);
+    htmlBody = book.html;
+    // Links from one place of the book to another have nowhere to go in plain text
+    mdText = targetFormat === 'md' || targetFormat === 'docx' ? htmlToMarkdown(htmlBody.replace(/<a\b[^<>]*\shref="#[^"]*"[^<>]*>([\s\S]*?)<\/a>/gi, '$1')) : '';
+    plainText = targetFormat === 'txt' || targetFormat === 'docx' ? htmlToPlainText(htmlBody) : '';
   } else if (sourceFormat === 'rtf') {
     // Prefer LibreOffice for PDF/DOCX if installed, otherwise use Mutabo's built-in pure-TS RTF parser!
     if (targetFormat === 'pdf' || targetFormat === 'docx') {
