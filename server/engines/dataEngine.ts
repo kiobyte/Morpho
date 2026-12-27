@@ -645,8 +645,11 @@ export async function convertData(
   let sheets: DataTable[] = [];
   if (sourceFormat === 'xlsx') {
     const bytes = await fs.readFile(inputPath);
-    workbook = openWorkbook(bytes);
-    if (targetFormat !== 'xlsx') {
+    const opened = openWorkbook(bytes, targetFormat === 'xlsx');
+    workbook = opened.workbook;
+    if (targetFormat === 'xlsx') {
+      if (opened.moved.length > 0) warnings.push(`有些单元格离得太远，中间的空行和空列已去掉，公式换成了算好的结果：${opened.moved.join('、')}`);
+    } else {
       const uncalculated = await countUncalculated(bytes).catch(() => 0);
       const { tables: visible, hidden } = readWorkbookTables(workbook, ['html', 'md', 'pdf'].includes(targetFormat));
       sheets = visible;

@@ -223,6 +223,39 @@ describe('Office files that are damaged', { timeout: 60_000 }, () => {
     assert.match(found[41], /^below a gap/);
     assert.match(found[42], /lost$/);
   });
+
+  it('become an Excel workbook even if one of its sheets could not be written whole', async () => {
+    const book = XLSX.utils.book_new(XLSX.utils.aoa_to_sheet([['name', 'count'], ['pear', 3]]), 'far');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['total', { t: 'n', v: 3, f: 'far!B2' }]]), 'near');
+    const zip = await JSZip.loadAsync(XLSX.write(book, { type: 'buffer', bookType: 'ods' }));
+    const rows =
+      '<table:table-row table:number-rows-repeated="1040000"><table:table-cell/></table:table-row>' +
+      '<table:table-row><table:table-cell table:number-columns-repeated="16000"/><table:table-cell office:value-type="string"><text:p>end</text:p></table:table-cell></table:table-row></table:table>';
+    zip.file('content.xml', (await zip.file('content.xml').async('string')).replace('</table:table>', rows));
+    const started = Date.now();
+    const { bytes, warnings } = await converter.convert('far.ods', await zip.generateAsync({ type: 'nodebuffer' }), 'xlsx');
+    assert.ok(Date.now() - started < 20_000, `took ${Date.now() - started} ms`);
+    const { far, near } = XLSX.read(bytes).Sheets;
+    assert.deepEqual([far.A2.v, far.B2.v, far.D4.v], ['pear', 3, 'end']);
+    assert.deepEqual([near.B1.v, near.B1.f], [3, undefined], 'the formula would point at the wrong cells');
+    assert.match(warnings.join(), /离得太远.*：far$/);
+  });
+
+  it('keep their formulas in Excel when a single cell lies far below', async () => {
+    const data = XLSX.utils.aoa_to_sheet(Array.from({ length: 400 }, (_, r) => Array.from({ length: 19 }, (_, c) => r + c)));
+    Object.assign(data, { T1: { t: 'n', v: 171, f: 'SUM(A1:S1)' }, A65536: { t: 's', v: 'end' }, '!ref': 'A1:T65536', '!merges': [XLSX.utils.decode_range('A2:B2')] });
+    const total = XLSX.utils.aoa_to_sheet([['total']]);
+    Object.assign(total, { B1: { t: 'n', v: 418, f: 'Data!S400' }, '!ref': 'A1:B1' });
+    const book = XLSX.utils.book_new(data, 'Data');
+    XLSX.utils.book_append_sheet(book, total, 'Total');
+    const { bytes, warnings } = await converter.convert('stray.ods', XLSX.write(book, { type: 'buffer', bookType: 'ods' }), 'xlsx');
+    const { Data, Total } = XLSX.read(bytes).Sheets;
+    assert.equal(Data.T1.f, 'SUM(A1:S1)');
+    assert.equal(Data.A65536.v, 'end');
+    assert.equal(Data['!merges'].length, 1);
+    assert.match(Total.B1.f, /Data.*S400/);
+    assert.deepEqual(warnings ?? [], []);
+  });
 });
 
 describe('Pictures, archives and PDFs', () => {

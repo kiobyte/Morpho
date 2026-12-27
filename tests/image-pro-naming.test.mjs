@@ -147,6 +147,7 @@ describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates', ()
     assert.equal(templateInWords(rule, 'zh'), '{原名}_{宽}x{高}_{序号:03}_{other}');
     assert.equal(templateInWords(rule, 'en'), rule);
     assert.equal(templateFromWords(templateInWords(rule, 'zh')), rule);
+    assert.equal(templateInWords('{constructor}_{name}', 'zh'), '{constructor}_{原名}');
     assert.equal(templateFromWords('{原名'), '{原名'); // still being typed
     const parts = partsOfTemplate('{name}_{width}x{height}-{seq:03}{other}', 'zh');
     assert.equal(parts.map((p) => (p.filled ? `[${p.text}]` : p.text)).join(''), '[原名]_[宽x高]-[序号]{other}');

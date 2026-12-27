@@ -115,16 +115,20 @@ function writeDatesAsText(sheet: XLSX.WorkSheet, date1904: boolean): void {
   }
 }
 
+/** How large a sheet with little in it may be: when it is read as a table, and when it is written again as it is, which takes half a minute then. */
+const SPARSE_LIMIT = { table: 1_000_000, workbook: 50_000_000 };
+
 /**
  * The size that a sheet says it has decides how long everything takes that goes through it. Where it is far more than its
  * cells, it is taken from them; and a cell outside of what Excel has room for can only come from a damaged file. A few cells
- * that lie by themselves at the far end would still make it billions, so then the empty space before them closes.
+ * that lie by themselves at the far end would still make it billions, so then the empty space before them closes. Returns
+ * whether it did.
  */
-function measureSheet(sheet: XLSX.WorkSheet): void {
-  if (!sheet['!ref']) return;
+function measureSheet(sheet: XLSX.WorkSheet, limit: number): boolean {
+  if (!sheet['!ref']) return false;
   const { s, e } = XLSX.utils.decode_range(sheet['!ref']);
   const addresses = Object.keys(sheet).filter((key) => !key.startsWith('!'));
-  if ((e.r - s.r + 1) * (e.c - s.c + 1) <= 10_000 + addresses.length * 20) return;
+  if ((e.r - s.r + 1) * (e.c - s.c + 1) <= 10_000 + addresses.length * 20) return false;
   const used = { s: { r: Infinity, c: Infinity }, e: { r: 0, c: 0 } };
   for (const address of addresses) {
     const { r, c } = XLSX.utils.decode_cell(address);
@@ -134,10 +138,12 @@ function measureSheet(sheet: XLSX.WorkSheet): void {
   if (used.e.r >= EXCEL_LIMITS.rows || used.e.c >= EXCEL_LIMITS.columns) throw new Error(DAMAGED_FILE);
   if (addresses.length === 0) {
     delete sheet['!ref'];
-    return;
+    return false;
   }
   const area = (used.e.r - used.s.r + 1) * (used.e.c - used.s.c + 1);
-  sheet['!ref'] = area > 1_000_000 && area > addresses.length * 100 ? closeGaps(sheet, addresses) : XLSX.utils.encode_range(used);
+  const sparse = area > limit && area > addresses.length * 100;
+  sheet['!ref'] = sparse ? closeGaps(sheet, addresses) : XLSX.utils.encode_range(used);
+  return sparse;
 }
 
 /** Leaves one empty row or column where there were several. Returns what is taken up afterwards. */
@@ -156,18 +162,26 @@ function closeGaps(sheet: XLSX.WorkSheet, addresses: string[]): string {
   const rows = squeeze(cells.map(([{ r }]) => r));
   const columns = squeeze(cells.map(([{ c }]) => c));
   for (const address of addresses) delete sheet[address];
-  for (const [{ r, c }, cell] of cells) {
-    // What a formula points at is somewhere else now. Its result stays
-    delete cell.f;
-    delete cell.F;
-    sheet[XLSX.utils.encode_cell({ r: rows.places.get(r)!, c: columns.places.get(c)! })] = cell;
-  }
-  // So are merged cells, widths and filters
+  for (const [{ r, c }, cell] of cells) sheet[XLSX.utils.encode_cell({ r: rows.places.get(r)!, c: columns.places.get(c)! })] = cell;
+  // These are about places that are somewhere else now
   for (const key of ['!merges', '!cols', '!rows', '!autofilter']) delete sheet[key];
   return XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.end, c: columns.end } });
 }
 
-export function openWorkbook(data: Buffer): XLSX.WorkBook {
+/** What formulas and names point at has moved. The results stay. */
+function dropFormulas(workbook: XLSX.WorkBook): void {
+  for (const sheet of Object.values(workbook.Sheets)) {
+    for (const [address, cell] of Object.entries(sheet) as Array<[string, XLSX.CellObject]>) {
+      if (address.startsWith('!')) continue;
+      delete cell.f;
+      delete cell.F;
+    }
+  }
+  if (workbook.Workbook) delete workbook.Workbook.Names;
+}
+
+/** `whole`: it is going to be written again with all that is in it. `moved` are the sheets where that would never have come to an end. */
+export function openWorkbook(data: Buffer, whole = false): { workbook: XLSX.WorkBook; moved: string[] } {
   assertSoundZip(data);
   let workbook: XLSX.WorkBook;
   try {
@@ -176,8 +190,10 @@ export function openWorkbook(data: Buffer): XLSX.WorkBook {
     // It stumbles over what it did not find
     throw err instanceof TypeError ? new Error(DAMAGED_FILE, { cause: err }) : err;
   }
-  for (const sheet of Object.values(workbook.Sheets)) measureSheet(sheet);
-  return workbook;
+  const limit = whole ? SPARSE_LIMIT.workbook : SPARSE_LIMIT.table;
+  const moved = workbook.SheetNames.filter((name) => workbook.Sheets[name] && measureSheet(workbook.Sheets[name], limit));
+  if (moved.length > 0) dropFormulas(workbook);
+  return { workbook, moved };
 }
 
 /** Programs other than Excel can leave out what a formula comes to. SheetJS drops such cells without a word. */

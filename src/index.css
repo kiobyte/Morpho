@@ -766,7 +766,7 @@
   [data-land]:is(aside, [data-land='done']) {
     outline: 12px solid Canvas;
   }
-  :is([aria-current='true'], [aria-selected='true']) > span.absolute {
+  :is([aria-current], [aria-selected='true']) > span.absolute {
     background: transparent;
   }
   :is([aria-checked='true'], [aria-pressed='true'], [aria-selected='true'], [aria-current='page'], [aria-current='true'], [data-active='true'], .btn-main):not(.switch, .tick, :has(.tick)) {
@@ -825,7 +825,13 @@
     color: GrayText;
     outline-color: GrayText;
   }
-  :is(a, button, input, textarea, select, [tabindex]):focus-visible {
+  .toast,
+  .toast button {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+  /* Whole parts of the page get the focus only so that it is not lost */
+  :is(a, button, input, textarea, select, [tabindex]:not([data-land], main)):focus-visible {
     outline: 3px solid Highlight;
     outline-offset: 2px;
   }

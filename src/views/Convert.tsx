@@ -67,23 +67,23 @@ function usePhase(item: UploadedFileItem, again: boolean): Phase {
   return done && !again ? 'done' : 'choose';
 }
 
-/** While several files are converted, the one that is being worked on is shown, until another one is picked by hand. */
-function useFollow(conv: Converter, item: UploadedFileItem, phase: Phase) {
-  const follow = useRef<{ on: boolean; id: string } | null>(null);
-  const { items, setSelectedId } = conv;
+/**
+ * While several files are converted, the one that is being worked on is shown, until another one is picked by hand. Between
+ * two of them nothing is done yet, so the phase stays the same.
+ */
+function useFollow(conv: Converter, item: UploadedFileItem, phase: Phase): Phase {
+  const { items, setSelectedId, followRef: follow } = conv;
+  const running = items.length > 1 && items.some(isBusy);
   useEffect(() => {
-    if (items.length < 2 || !items.some(isBusy)) {
-      follow.current = null;
-      return;
-    }
-    follow.current ??= { on: true, id: item.id };
+    if (!running) return;
     if (item.id !== follow.current.id) follow.current.on = false;
     if (!follow.current.on || item.status === 'converting' || (phase === 'working' && item.status !== 'queued')) return;
     const next = items.find((i) => i.status === 'converting');
     if (!next) return;
     follow.current.id = next.id;
     setSelectedId(next.id);
-  }, [items, item, phase, setSelectedId]);
+  }, [running, items, item, phase, follow, setSelectedId]);
+  return phase === 'done' && running && follow.current.on && follow.current.id === item.id ? 'working' : phase;
 }
 
 const wide = (picture: string | null) => picture && `${picture}?wide=1`;
@@ -129,8 +129,7 @@ export function Convert(props: ConvertProps) {
   useAccent(categoryOf(item.targetFormat));
 
   const [again, setAgain] = useState<string | null>(null);
-  const phase = usePhase(item, again === item.id);
-  useFollow(conv, item, phase);
+  const phase = useFollow(conv, item, usePhase(item, again === item.id));
   useEffect(() => {
     if (phase === 'working') setAgain(null);
   }, [phase]);
@@ -456,6 +455,7 @@ function Done({
   const warnings = (result.warnings ?? []).map(said);
   const finished = conv.items.flatMap((i) => finishedOf(i) ?? []);
   const pending = conv.items.filter(isPending);
+  const busy = conv.items.filter(isBusy);
   const saved = window.mutaboDesktop && result.savedPath;
   // Once nothing but failures is left, it is about all of them together
   const together = finished.length > 1 && conv.items.every((i) => finishedOf(i) || i.status === 'error');
@@ -500,7 +500,11 @@ function Done({
           <button type="button" className="btn btn-raised h-12 rounded-full px-[30px]" onClick={() => onInspect(item)}>
             {item.category === 'image' ? tr('对比原图', 'Compare') : tr('对比', 'Compare')}
           </button>
-          {pending.length > 0 ? (
+          {busy.length > 0 ? (
+            <button type="button" className="btn btn-white h-12 rounded-full px-9 text-[15px]" onClick={() => conv.setSelectedId((busy.find((i) => i.status === 'converting') ?? busy[0]).id)}>
+              {tr(`看剩下 ${busy.length} 个的进度`, `See the other ${busy.length === 1 ? 'one' : busy.length} convert`)}
+            </button>
+          ) : pending.length > 0 ? (
             <button type="button" className="btn btn-white h-12 rounded-full px-9 text-[15px]" onClick={() => void conv.convertAllPending()}>
               {pending.every((i) => i.status === 'error')
                 ? tr(`没成功的 ${pending.length} 个再试一次`, `Try the failed ${pending.length === 1 ? 'one' : pending.length} again`)

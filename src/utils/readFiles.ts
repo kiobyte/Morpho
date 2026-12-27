@@ -12,6 +12,13 @@ export type Picked = { paths: string[]; mayBeFolders?: boolean } | { files: File
 export interface ReadResult {
   files: ReadFile[];
   skipped: SkippedFile[];
+  /** What was not read any more, because the list it was for is gone. */
+  rest?: Picked;
+}
+
+/** The list that files are read for. It is `gone` once it was emptied, unless that is taken back. */
+export interface List {
+  gone: boolean;
 }
 
 /** Long lists are read in parts, a small one first, so that some files are there right away. The server takes at most 100 per upload. */
@@ -64,9 +71,6 @@ const upload = (files: File[]) => {
   return post('/api/upload', { body: form });
 };
 
-/** How often a list was emptied. */
-type Emptied = { readonly current: number };
-
 /** Puts the files of a dropped folder in its place. */
 async function openFolders(paths: string[]): Promise<{ paths: string[]; skipped: SkippedFile[] }> {
   const res = await fetch('/api/open-folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paths }) });
@@ -75,12 +79,15 @@ async function openFolders(paths: string[]): Promise<{ paths: string[]; skipped:
   return data;
 }
 
-/** `onBatch` gets the files in their order, those of a long list as they arrive. If the list is emptied after that, the rest is left out. */
-export async function readFiles(picked: Picked, onBatch: (files: ReadFile[]) => void, emptied: Emptied = { current: 0 }): Promise<ReadResult> {
-  if ('files' in picked) return readInBatches(picked.files, (f) => f.name, upload, onBatch, emptied);
+/** `onBatch` gets the files in their order, those of a long list as they arrive. If the list they went to is emptied after that, the rest is left out. */
+export async function readFiles(picked: Picked, onBatch: (files: ReadFile[]) => void, listNow: () => List = () => ({ gone: false })): Promise<ReadResult> {
+  if ('files' in picked) {
+    const { left, ...read } = await readInBatches(picked.files, (f) => f.name, upload, onBatch, listNow);
+    return left ? { ...read, rest: { files: left } } : read;
+  }
   const { paths, skipped } = picked.mayBeFolders ? await openFolders(picked.paths) : { paths: picked.paths, skipped: [] };
-  const read = await readInBatches(paths, (p) => p.split(/[\\/]/).pop()!, registerPaths, onBatch, emptied);
-  return { files: read.files, skipped: [...skipped, ...read.skipped] };
+  const { left, ...read } = await readInBatches(paths, (p) => p.split(/[\\/]/).pop()!, registerPaths, onBatch, listNow);
+  return left ? { ...read, rest: { paths: left } } : { files: read.files, skipped: [...skipped, ...read.skipped] };
 }
 
 async function readInBatches<T>(
@@ -88,12 +95,13 @@ async function readInBatches<T>(
   nameOf: (one: T) => string,
   send: (batch: T[]) => ReturnType<typeof post>,
   onBatch: (files: ReadFile[]) => void,
-  emptied: Emptied
-): Promise<ReadResult> {
+  listNow: () => List
+): Promise<ReadResult & { left?: T[] }> {
   const total: ReadResult = { files: [], skipped: [] };
   const started = performance.now();
   let handedOver = 0;
-  let emptiedBefore = 0;
+  let list: List | undefined;
+  let inList = 0;
   let unusable: string | undefined;
   let failure: unknown;
   for (let read = 0; read < all.length; ) {
@@ -108,15 +116,16 @@ async function readInBatches<T>(
       failure ??= err;
       total.skipped.push(...batch.map((f) => ({ name: nameOf(f), reason: reasonOf(err, String(err)) })));
     }
-    if (handedOver > 0 && emptied.current !== emptiedBefore) return { files: [], skipped: [] };
+    if (list?.gone) return { files: [], skipped: [], left: all.slice(inList) };
     read += batch.length;
     const wait = ((performance.now() - started) / read) * (all.length - read);
     const arrived = total.files.slice(handedOver);
     // The whole list is drawn anew each time. Waiting until it doubles keeps that to a few times, however long it gets
     if (arrived.length > 0 && (read === all.length || (wait > SHORT_WAIT_MS && arrived.length >= handedOver))) {
-      if (handedOver === 0) emptiedBefore = emptied.current;
+      list ??= listNow();
       onBatch(arrived);
       handedOver = total.files.length;
+      inList = read;
     }
   }
   if (total.files.length === 0) throw failure ?? new Error(describeSkipped(total.skipped) ?? unusable);

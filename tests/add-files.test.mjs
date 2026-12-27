@@ -231,18 +231,38 @@ describe('Adding files', () => {
 
   it('leaves out the rest when the list is emptied in the meantime', async () => {
     const paths = await write('emptied', numbered(120));
-    const emptied = { current: 0 };
+    const list = { gone: false };
     useServer(400);
-    assert.deepEqual(await readFiles({ paths }, () => emptied.current++, emptied), { files: [], skipped: [] });
-    assert.equal(requests, 2);
+    let first;
+    const empty = (batch) => ((first = names(batch)), (list.gone = true));
+    const { files: none, skipped, rest } = await readFiles({ paths }, empty, () => list);
+    assert.deepEqual([none, skipped, requests], [[], [], 2]);
+    assert.deepEqual([...first, ...rest.paths.map((p) => path.basename(p))], numbered(120), 'nothing is lost if that is taken back later');
 
     // What was in the list before the first of them has nothing to do with them
     useServer(400);
+    const lists = [{ gone: false }];
     const answer = globalThis.fetch;
-    globalThis.fetch = (url, init) => (emptied.current === 1 && emptied.current++, answer(url, init));
-    const { files } = await readFiles({ paths }, () => {}, emptied);
-    assert.equal(emptied.current, 2);
+    globalThis.fetch = (url, init) => {
+      if (lists.length === 1) {
+        lists[0].gone = true;
+        lists.push({ gone: false });
+      }
+      return answer(url, init);
+    };
+    const { files } = await readFiles({ paths }, () => {}, () => lists.at(-1));
     assert.deepEqual(names(files), numbered(120));
+  });
+
+  it('goes on reading when the emptied list is back before the next answer', async () => {
+    const paths = await write('back', numbered(120));
+    const list = { gone: false };
+    useServer(400);
+    const files = await readFiles({ paths }, () => {
+      list.gone = true;
+      setTimeout(() => (list.gone = false), 100);
+    }, () => list);
+    assert.deepEqual(names(files.files), numbered(120));
   });
 
   it('uploads in parts where files have no path', async () => {

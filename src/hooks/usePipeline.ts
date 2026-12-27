@@ -3,7 +3,7 @@ import type { PipelineDefinition, PipelineRunResult, PipelineStep, PipelineStepE
 import { BUILTIN_PIPELINE_TEMPLATES, MAX_PIPELINE_STEPS, PIPELINE_STEP_META_BY_TYPE } from '../../shared/pipeline';
 import { tr } from '../i18n/lang';
 import { runJob } from '../utils/live';
-import { readFiles, type Picked, type ReadFile } from '../utils/readFiles';
+import { readFiles, type List, type Picked, type ReadFile } from '../utils/readFiles';
 import { reasonOf } from '../utils/reason';
 import { soundEngine } from '../utils/soundEngine';
 import type { Converter } from './useConverter';
@@ -41,7 +41,7 @@ export function usePipeline(conv: Converter) {
   const [result, setResult] = useState<PipelineRunResult | null>(null);
   const [error, setError] = useState('');
 
-  const emptiedRef = useRef(0);
+  const listRef = useRef<List>({ gone: false });
   const convRef = useRef(conv);
   convRef.current = conv;
 
@@ -138,7 +138,7 @@ export function usePipeline(conv: Converter) {
   const addFiles = async (picked: Picked) => {
     setReading(true);
     try {
-      const { files, skipped } = await readFiles(picked, addInputs, emptiedRef);
+      const { files, skipped } = await readFiles(picked, addInputs, () => listRef.current);
       convRef.current.reportSkipped(files.length, skipped);
     } catch (err) {
       fail(err, tr('没能读取文件', 'Could not read the files'));
@@ -160,7 +160,10 @@ export function usePipeline(conv: Converter) {
     }
   };
   const removeInput = (id?: string) => {
-    if (!id) emptiedRef.current++;
+    if (!id) {
+      listRef.current.gone = true;
+      listRef.current = { gone: false };
+    }
     setInputs((prev) => (id ? prev.filter((f) => f.id !== id) : []));
     forgetRun();
   };

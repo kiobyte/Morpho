@@ -55,6 +55,11 @@ describe('Microsoft Store package', () => {
     assert.ok(leftOut.some((glob) => path.posix.matchesGlob('node_modules/pdf-lib/es/index.js', glob)));
   });
 
+  it('keeps the languages that decide whether Chinese is shown', () => {
+    // Without zh-TW, Electron takes Windows in Traditional Chinese for English
+    for (const language of ['zh-CN', 'zh-TW', 'en-US']) assert.ok(build.electronLanguages.includes(language), language);
+  });
+
   it('has a picture for every tile', () => {
     for (const tile of ['StoreLogo', 'Square44x44Logo', 'Square150x150Logo', 'Wide310x150Logo', 'SmallTile']) {
       assert.ok(existsSync(`build/appx/${tile}.scale-200.png`), tile);

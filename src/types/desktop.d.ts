@@ -51,6 +51,8 @@ export interface MutaboDesktopAPI {
   quickOverlayReady: () => void;
   quickOverlayDismiss: () => void;
   quickOverlayKeep: () => void;
+  /** Files are being converted from the wheel, which its window has to outlast. */
+  quickOverlayWorks: (works: boolean) => void;
   quickOverlayOpenInMain: (paths: string[]) => void;
   quickOverlayNotifyConverted: (data: {
     files: QuickInspectFile[];

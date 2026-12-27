@@ -25,26 +25,26 @@ export const NAMING_TEMPLATE_PRESETS: Array<{
 ];
 
 /** What the parts of a rule are called where Chinese is read. Rules are stored and worked with in English. */
-const IN_CHINESE: Record<string, string> = {
-  name: '原名',
-  width: '宽',
-  height: '高',
-  date: '日期',
-  time: '时间',
-  seq: '序号',
-  format: '格式',
-  ext: '后缀',
-  source: '原格式',
-};
-const IN_ENGLISH = Object.fromEntries(Object.entries(IN_CHINESE).map(([english, chinese]) => [chinese, english]));
+const IN_CHINESE = new Map([
+  ['name', '原名'],
+  ['width', '宽'],
+  ['height', '高'],
+  ['date', '日期'],
+  ['time', '时间'],
+  ['seq', '序号'],
+  ['format', '格式'],
+  ['ext', '后缀'],
+  ['source', '原格式'],
+]);
+const IN_ENGLISH = new Map([...IN_CHINESE].map(([english, chinese]) => [chinese, english]));
 
 /** The rule as it is written in the field: "{原名}_{日期}". */
 export const templateInWords = (template: string, lang: 'zh' | 'en'): string =>
-  lang === 'zh' ? template.replace(/\{([a-zA-Z]+)(?=(?::0?\d+)?\})/g, (part, key: string) => (IN_CHINESE[key.toLowerCase()] ? `{${IN_CHINESE[key.toLowerCase()]}` : part)) : template;
+  lang === 'zh' ? template.replace(/\{([a-zA-Z]+)(?=(?::0?\d+)?\})/g, (part, key: string) => (IN_CHINESE.has(key.toLowerCase()) ? `{${IN_CHINESE.get(key.toLowerCase())}` : part)) : template;
 
 /** The other way round. Both languages are understood. */
 export const templateFromWords = (words: string): string =>
-  words.replace(/\{([\u4e00-\u9fff]+)(?=(?::0?\d+)?\})/g, (part, key: string) => (IN_ENGLISH[key] ? `{${IN_ENGLISH[key]}` : part));
+  words.replace(/\{([\u4e00-\u9fff]+)(?=(?::0?\d+)?\})/g, (part, key: string) => (IN_ENGLISH.has(key) ? `{${IN_ENGLISH.get(key)}` : part));
 
 /** The rule cut into what is filled in and what stands between: "{name}_{seq:03}" is the name, "_" and the number. */
 export function partsOfTemplate(template: string, lang: 'zh' | 'en'): Array<{ text: string; filled: boolean }> {
@@ -53,9 +53,9 @@ export function partsOfTemplate(template: string, lang: 'zh' | 'en'): Array<{ te
     .filter(Boolean)
     .map((piece) => {
       const keys = [...piece.matchAll(/\{([a-zA-Z]+)(?::0?\d+)?\}/g)].map((m) => m[1].toLowerCase());
-      if (keys.length === 0 || keys.some((key) => !IN_CHINESE[key])) return { text: piece, filled: false };
+      if (keys.length === 0 || keys.some((key) => !IN_CHINESE.has(key))) return { text: piece, filled: false };
       if (keys.length === 2) return { text: lang === 'zh' ? '宽x高' : 'width x height', filled: true };
-      return { text: lang === 'zh' ? IN_CHINESE[keys[0]] : { seq: 'number', ext: 'extension', source: 'old format' }[keys[0]] ?? keys[0], filled: true };
+      return { text: lang === 'zh' ? IN_CHINESE.get(keys[0])! : { seq: 'number', ext: 'extension', source: 'old format' }[keys[0]] ?? keys[0], filled: true };
     });
 }
 

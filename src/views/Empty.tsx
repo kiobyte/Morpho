@@ -50,7 +50,7 @@ export function Empty({ conv, dragged, onAdd, onPaste }: EmptyProps) {
   const labels = family ? inputs[family].slice(0, 7).map((f) => f.label) : [];
 
   return (
-    <section className="near dark relative h-full">
+    <section data-land="start" tabIndex={-1} className="near dark relative h-full outline-none">
       <StageSlot id="start" near={{ margin: 'foot', room: ROOM }} colour={form} reaching={dragged !== null} className="absolute inset-0 -top-[60px]" />
 
       <div className="pointer-events-none absolute inset-x-0 bottom-0 px-[clamp(28px,4.4vw,64px)] pb-7">
