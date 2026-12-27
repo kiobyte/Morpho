@@ -3,6 +3,7 @@ import { startProgram, versionOf } from './startProgram.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
+import sharp from 'sharp';
 import type { ConversionOptions, FileMetadata, HardwareEncoderInfo } from '../../shared/types.js';
 import { Detection } from './detection.js';
 import {
@@ -39,8 +40,12 @@ interface FfmpegDetection {
 export const ffmpegDetection = new Detection<FfmpegDetection>(findFfmpeg, { available: false, source: 'missing' }, () => true);
 export const hwEncoderDetection = new Detection<HardwareEncoderInfo[]>(findHardwareEncoders, [], () => true);
 
+/** Not every FFmpeg can convert the colors of HDR videos; the one that the app installs can. */
+const toneMappingDetection = new Detection<boolean>(findToneMapping, false, () => true);
+
 export function resetFfmpegCache(): void {
   ffmpegDetection.reset();
+  toneMappingDetection.reset();
   hwEncoderDetection.reset();
 }
 
@@ -51,6 +56,16 @@ async function findFfmpeg(): Promise<FfmpegDetection> {
   const { command, source } = resolveBinaryWithSource('ffmpeg');
   const version = await versionOf(command);
   return version ? { available: true, version, source, ffmpegPath: command } : { available: false, source: 'missing' };
+}
+
+function findToneMapping(): Promise<boolean> {
+  return new Promise((resolve) => {
+    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-filters'], { timeout: 30_000 });
+    let out = '';
+    proc.stdout.on('data', (d) => (out += d.toString()));
+    proc.on('error', () => resolve(false));
+    proc.on('close', () => resolve(/ zscale /.test(out) && / tonemap /.test(out)));
+  });
 }
 
 /**
@@ -304,6 +319,21 @@ function animationHeight(res?: ConversionOptions['resolution']): number {
   return resolutionHeight(res) ?? (res === 'original' ? 16_384 : 480);
 }
 
+/** 1080p names the short side: an upright video of 1080 x 1920 is one. Never enlarges, and keeps both sides even. */
+function scaleTo(size: number): string {
+  const short = (side: string) => `trunc(min(${size},${side})/2)*2`;
+  return `scale='if(gt(iw,ih),-2,${short('iw')})':'if(gt(iw,ih),${short('ih')},-2)'`;
+}
+
+
+/**
+ * Brings the bright colors of an HDR video down to what an ordinary screen shows. Without it the numbers are taken for
+ * ordinary ones, and the picture turns grey and pale.
+ */
+const toneMapping = (transfer: string): string =>
+  `zscale=tin=${transfer}:pin=bt2020:min=bt2020nc:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,` +
+  'tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p';
+
 /** Formats that can hold a cover picture, in the form FFmpeg writes it. */
 const COVER_FORMATS = new Set(['mp3', 'm4a', 'flac', 'aiff']);
 
@@ -388,6 +418,14 @@ export async function convertMedia(
   const [meta, streams] = await Promise.all([probeMediaMetadata(inputPath), probeStreams(inputPath)]);
   const duration = meta?.duration;
   const audioTracks = streams.filter((st) => st.type === 'audio').length;
+  const hdr = streams.find((st) => st.type === 'video' && !st.isCover)?.hdr;
+  const canToneMap = hdr !== undefined && (await toneMappingDetection.get());
+  const sdr = canToneMap ? [toneMapping(hdr)] : [];
+  const hdrNotice = !hdr
+    ? []
+    : canToneMap
+      ? ['这是 HDR 视频，颜色已转换成普通屏幕能正常显示的样子']
+      : ['这是 HDR 视频，电脑上的 FFmpeg 不能转换它的颜色，画面可能偏灰。到“设置”里装上转换用的组件再转一次就好了'];
 
   onProgress?.(10, `正在初始化 FFmpeg (${sourceFormat.toUpperCase()} -> ${targetFormat.toUpperCase()})`);
 
@@ -414,11 +452,11 @@ export async function convertMedia(
 
   // Case 1: Video / APNG -> Keyframe Image (PNG / JPG / BMP / TIFF / AVIF / ICO)
   if (['png', 'jpg', 'bmp', 'tiff', 'avif', 'ico'].includes(targetFormat)) {
-    const warnings: string[] = [];
+    const warnings = [...hdrNotice];
     const ts = sourceFormat === 'apng' ? 0 : options.frameTime ?? Math.min(1, (duration ?? 2) * 0.25);
     const frame = path.join(tempDir, `frame-${Date.now()}-${nanoid(6)}.png`);
     // 8 bits per channel are what every viewer shows; only APNG has transparency to keep
-    const picture = ['-map', '0:v:0', '-pix_fmt', sourceFormat === 'apng' ? 'rgba' : 'rgb24'];
+    const picture = ['-map', '0:v:0', ...(sdr.length > 0 ? ['-vf', sdr.join(',')] : []), '-pix_fmt', sourceFormat === 'apng' ? 'rgba' : 'rgb24'];
     try {
       await runFfmpeg(['-y', '-ss', String(ts), '-i', inputPath, ...picture, '-frames:v', '1', frame], 1, onProgress, signal);
       const isThere = () => fs.stat(frame).catch(() => null);
@@ -433,8 +471,10 @@ export async function convertMedia(
         warnings.push(`第 ${ts} 秒没有画面${duration ? `（片长 ${duration} 秒）` : ''}，已改为截取最后一帧`);
       }
       const { convertImage } = await import('./imageEngine.js');
-      const height = resolutionHeight(options.resolution);
-      const sized = height && !options.width && !options.height ? { ...options, height } : options;
+      const short = resolutionHeight(options.resolution);
+      const { width, height } = await sharp(frame).metadata();
+      const isLarger = short !== null && Math.min(width, height) > short;
+      const sized = !isLarger || options.width || options.height ? options : { ...options, [width < height ? 'width' : 'height']: short };
       const res = await convertImage(frame, 'png', targetFormat, outputPath, sized, tempDir, onProgress, signal);
       onProgress?.(100, '关键帧提取完成');
       return {
@@ -454,7 +494,7 @@ export async function convertMedia(
     const fps = options.fps && options.fps > 0 ? options.fps : 15;
     const targetH = animationHeight(options.resolution);
     const palettePath = path.join(tempDir, `palette-${Date.now()}-${nanoid(6)}.png`);
-    const vf = `fps=${fps},scale=-1:'min(${targetH},ih)':flags=lanczos`;
+    const vf = [`fps=${fps}`, `${scaleTo(targetH)}:flags=lanczos`, ...sdr].join(',');
 
     try {
       onProgress?.(25, '第 1 阶段: 生成最佳色彩调色板 (palettegen)');
@@ -486,6 +526,7 @@ export async function convertMedia(
       outputPath,
       engineUsed: 'FFmpeg (2-Pass PaletteGen)',
       metadata: outMeta,
+      warnings: hdrNotice,
       commandSummary: `ffmpeg palettegen/paletteuse fps=${fps} maxH=${targetH}`,
     };
   }
@@ -494,7 +535,7 @@ export async function convertMedia(
   if (targetFormat === 'webp' || targetFormat === 'apng') {
     const fps = options.fps && options.fps > 0 ? options.fps : 15;
     const targetH = animationHeight(options.resolution);
-    const vf = `fps=${fps},scale=-2:'min(${targetH},ih)':flags=lanczos`;
+    const vf = [`fps=${fps}`, `${scaleTo(targetH)}:flags=lanczos`, ...sdr].join(',');
     const args =
       targetFormat === 'webp'
         ? [
@@ -522,6 +563,7 @@ export async function convertMedia(
       outputPath,
       engineUsed: `FFmpeg (${targetFormat === 'webp' ? 'libwebp_anim' : 'apng'})`,
       metadata: outMeta,
+      warnings: hdrNotice,
       commandSummary: `ffmpeg -vf ${vf} -> ${targetFormat}`,
     };
   }
@@ -712,13 +754,10 @@ export async function convertMedia(
   }
 
   // Case 5b: Video -> Video transcoding (with optional GPU Hardware Acceleration + automatic CPU fallback)
+  warnings.push(...hdrNotice);
   const vFilters: string[] = [];
   const targetH = resolutionHeight(options.resolution);
-  if (targetH) {
-    vFilters.push(`scale=-2:'min(${targetH},ih)'`);
-  } else {
-    vFilters.push('scale=trunc(iw/2)*2:trunc(ih/2)*2');
-  }
+  vFilters.push(targetH ? scaleTo(targetH) : 'scale=trunc(iw/2)*2:trunc(ih/2)*2', ...sdr);
   if (options.fps && options.fps > 0) {
     vFilters.push(`fps=${options.fps}`);
   }

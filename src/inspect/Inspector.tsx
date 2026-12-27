@@ -260,7 +260,12 @@ function Side({ item, conv, live, onClose, onGoConvert }: { item: Done; conv: Co
           </p>
         ))}
 
-        {live && <Tune item={item} conv={conv} />}
+        {live && (
+          <div>
+            <Tune item={item} conv={conv} />
+            {result.savedPath && <p className="mt-3 text-[13px] text-soft first:hidden">{tr('保存好的文件会跟着更新', 'The saved file changes along')}</p>}
+          </div>
+        )}
 
         {rows.length > 0 && (
           <table className="w-full text-[13px]">

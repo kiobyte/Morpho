@@ -1,0 +1,34 @@
+import fs from 'node:fs/promises';
+import type { ConversionOptions } from '../../shared/types.js';
+import { convertData, type DataConvertResult } from './dataEngine.js';
+import { ConversionCancelledError } from './mediaEngine.js';
+import { runInOwnProcess } from './ownProcess.js';
+
+/** Smaller tables are done before a process has even started. Workbooks are packed and hold about eight times as much. */
+const LONG_JOB_BYTES = 1024 * 1024;
+const PACKED_LONG_JOB_BYTES = 128 * 1024;
+
+/** Converts a table. Reading and writing one takes all of a process, so the large ones get one of their own. */
+export async function runDataJob(
+  inputPath: string,
+  sourceFormat: string,
+  targetFormat: string,
+  outputPath: string,
+  options: ConversionOptions,
+  tempDir: string,
+  onProgress?: (percent: number, message: string) => void,
+  signal?: AbortSignal
+): Promise<DataConvertResult> {
+  if (signal?.aborted) throw new ConversionCancelledError();
+  const { size } = await fs.stat(inputPath);
+  if (size > (sourceFormat === 'xlsx' ? PACKED_LONG_JOB_BYTES : LONG_JOB_BYTES)) {
+    const result = await runInOwnProcess<DataConvertResult>(
+      { engine: 'data', inputPath, sourceFormat, targetFormat, outputPath, options, tempDir },
+      () => '这份表格太大，内存不够，没有转换成。可以把它分成几份再转',
+      onProgress,
+      signal
+    );
+    if (result) return result;
+  }
+  return convertData(inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, onProgress, signal);
+}

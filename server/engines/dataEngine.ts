@@ -15,7 +15,7 @@ import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { EXACT_YAML, parseJson, toJson } from './exactNumbers.js';
 import { countUncalculated, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
-import { readTextFile, withBom } from './textDecoding.js';
+import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 import { generateTypeScript } from './typeInference.js';
 import { buildXml, parseXml, reformatXml } from './xmlText.js';
 
@@ -493,7 +493,7 @@ function applyExcelNumbers(ws: XLSX.WorkSheet, table: DataTable): void {
     if (!isNumeric) return;
     rows.forEach((row, r) => {
       const text = row[col];
-      const cell = ws[XLSX.utils.encode_cell({ r: titles.length + 1 + r, c })] as XLSX.CellObject | undefined;
+      const cell = ws['!data']?.[titles.length + 1 + r]?.[c];
       if (!cell || typeof text !== 'string' || text === '') return;
       const decimals = text.split('.')[1]?.length ?? 0;
       cell.t = 'n';
@@ -504,11 +504,36 @@ function applyExcelNumbers(ws: XLSX.WorkSheet, table: DataTable): void {
   });
 }
 
-function toSheet(table: DataTable): XLSX.WorkSheet {
+/** What fits into a sheet and into one of its cells. */
+const EXCEL_LIMITS = { rows: 1_048_576, columns: 16_384, characters: 32_767 };
+
+/** Excel opens no sheet with more rows than it knows, so a longer table goes on in the next one. */
+function splitForExcel(table: DataTable): DataTable[] {
+  const perSheet = EXCEL_LIMITS.rows - 1 - (table.titles?.length ?? 0);
+  if (table.rows.length <= perSheet) return [table];
+  const columns = columnsOf(table);
+  return Array.from({ length: Math.ceil(table.rows.length / perSheet) }, (_, i) => ({
+    ...table,
+    columns,
+    rows: table.rows.slice(i * perSheet, (i + 1) * perSheet),
+  }));
+}
+
+function toSheet(table: DataTable, onCut: () => void): XLSX.WorkSheet {
   const names = columnsOf(table);
-  // Excel would round bigints, so they become text like all long IDs
-  const lines = table.rows.map((row) => names.map((name) => (typeof row[name] === 'bigint' ? String(row[name]) : row[name])));
-  return XLSX.utils.aoa_to_sheet([...(table.titles ?? []).map((line) => line.map((text) => text || null)), headingsOf(table), ...lines]);
+  if (names.length > EXCEL_LIMITS.columns) {
+    throw new Error(`这个表格有 ${names.length} 列，Excel 最多只能放 ${EXCEL_LIMITS.columns} 列。可以转成 CSV`);
+  }
+  const cell = (value: unknown): unknown => {
+    if (typeof value === 'bigint') return String(value); // Excel would round it, so it becomes text like all long IDs
+    if (typeof value !== 'string' || value.length <= EXCEL_LIMITS.characters) return value;
+    onCut();
+    return value.slice(0, EXCEL_LIMITS.characters);
+  };
+  const lines = table.rows.map((row) => names.map((name) => cell(row[name])));
+  const titles = (table.titles ?? []).map((line) => line.map((text) => text || null));
+  // Dense: with one property per cell, JavaScript gives up at eight million of them
+  return XLSX.utils.aoa_to_sheet([...titles, headingsOf(table)].concat(lines as string[][]), { dense: true });
 }
 
 /** Applies the lossless number rule to the text nodes of a parsed XML tree; attributes stay text. */
@@ -533,6 +558,21 @@ function withLine<T>(format: string, raw: string, parse: () => T): T {
   }
 }
 
+/** Everything a file says itself counts less than this or the length of the file. */
+const MAX_REPEATED_VALUES = 2_000_000;
+
+/** How many values there are once everything that is repeated by reference is written out. */
+function sizeWithRepeats(value: unknown, known = new Map<object, number>()): number {
+  if (!value || typeof value !== 'object') return 1;
+  const counted = known.get(value);
+  if (counted !== undefined) return counted;
+  known.set(value, Infinity); // a list that contains itself never ends
+  let size = 1;
+  for (const child of Object.values(value)) size += sizeWithRepeats(child, known);
+  known.set(value, size);
+  return size;
+}
+
 /** Several YAML documents in one file, as used by Kubernetes; they are written back the same way. */
 class YamlDocuments extends Array<unknown> {}
 
@@ -555,6 +595,9 @@ async function parseStructuredData(
     case 'yaml': {
       const read = () => yaml.loadAll(raw, undefined, { schema: EXACT_YAML }) as unknown[];
       const documents = withLine('YAML', raw, read).filter((d) => d !== null && d !== undefined);
+      if (sizeWithRepeats(documents) > Math.max(MAX_REPEATED_VALUES, raw.length)) {
+        throw new Error('这个 YAML 文件用引用（& 和 *）把内容重复了太多次，全部写出来会大得打不开，没有转换');
+      }
       return documents.length > 1 ? YamlDocuments.from(documents) : documents[0] ?? null;
     }
     case 'toml':
@@ -650,13 +693,21 @@ export async function convertData(
     if (!wb) {
       wb = XLSX.utils.book_new();
       const used = new Set<string>();
-      for (const table of tables) {
-        const ws = toSheet(columnsOf(table).length > 0 ? table : { name: '', rows: [{ data: toJson(data) }] });
-        if (sourceFormat === 'csv' || sourceFormat === 'tsv') applyExcelNumbers(ws, table);
-        XLSX.utils.book_append_sheet(wb, ws, sheetName(table.name || 'MutaboData', used));
+      let cut = 0;
+      for (const whole of tables) {
+        const parts = splitForExcel(columnsOf(whole).length > 0 ? whole : { name: '', rows: [{ data: toJson(data) }] });
+        for (const table of parts) {
+          const ws = toSheet(table, () => cut++);
+          if (sourceFormat === 'csv' || sourceFormat === 'tsv') applyExcelNumbers(ws, table);
+          XLSX.utils.book_append_sheet(wb, ws, sheetName(table.name || 'MutaboData', used));
+        }
+        if (parts.length > 1) {
+          warnings.push(`表格有 ${whole.rows.length} 行，Excel 一个工作表最多 ${EXCEL_LIMITS.rows} 行，已分到 ${parts.length} 个工作表`);
+        }
       }
+      if (cut > 0) warnings.push(`有 ${cut} 个单元格超过 Excel 的上限（${EXCEL_LIMITS.characters} 个字符），后面的内容没有放进去`);
     }
-    await fs.writeFile(outputPath, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+    await fs.writeFile(outputPath, XLSX.write(wb, { type: 'buffer', bookType: 'xlsx', compression: true }));
     const records = workbook ? undefined : recordCount;
     onProgress?.(100, `Excel 工作簿已生成 (${wb.SheetNames.length} 个工作表)`);
     return {
@@ -813,14 +864,14 @@ export async function convertData(
 
   const needsBom = targetFormat === 'csv' || targetFormat === 'tsv';
   await fs.writeFile(outputPath, needsBom ? withBom(outputText) : outputText, 'utf-8');
-  const lineCount = outputText.split(/\r?\n/).length;
+  const lineCount = countLines(outputText);
   onProgress?.(100, `转换完成 (${lineCount} 行)`);
 
   return {
     outputPath,
     engineUsed,
     metadata: { lines: lineCount, chars: outputText.length, records: recordCount, format: targetFormat.toUpperCase() },
-    textPreview: outputText.slice(0, 12000),
+    textPreview: startOf(outputText, 12_000),
     warnings,
     commandSummary: `${sourceFormat} -> ${targetFormat}${pretty ? ` indent=${indent}` : ' minified'}`,
   };

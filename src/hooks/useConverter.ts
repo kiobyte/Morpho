@@ -626,7 +626,7 @@ export function useConverter() {
   );
 
   const convertSingleItem = useCallback(
-    async (item: UploadedFileItem, batchSeq = 1): Promise<'done' | 'failed' | 'cancelled'> => {
+    async (item: UploadedFileItem, batchSeq = 1, replaces?: string): Promise<'done' | 'failed' | 'cancelled'> => {
       cancelledItemIdsRef.current.delete(item.id); // left over from an earlier run
       let needs: InstallableTool | undefined;
       const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -707,6 +707,7 @@ export function useConverter() {
               jobId,
               outputMode,
               customOutputDir: outputMode === 'custom' ? customOutputDir : undefined,
+              replaces,
             };
 
         const res = await runJob(endpoint, jobId, payload, onProgress, controller.signal);
@@ -761,7 +762,7 @@ export function useConverter() {
               result,
               completedAt: Date.now(),
             },
-            ...prev,
+            ...(data.replaced ? prev.filter((r) => r.id !== replaces) : prev),
           ].slice(0, HISTORY_LIMIT)
         );
         return 'done';
@@ -875,6 +876,7 @@ export function useConverter() {
     else if (done > 0) soundEngine.playComplete();
   }, [items, convertQueue, showToast]);
 
+  /** Tries other settings on a finished file. The new result takes the place of the one before. */
   const reconvertWithChanges = useCallback(
     async (
       itemId: string,
@@ -895,7 +897,7 @@ export function useConverter() {
             : it
         )
       );
-      await convertSingleItem(merged);
+      await convertSingleItem(merged, 1, targetItem.result?.jobId);
     },
     [items, convertSingleItem]
   );

@@ -13,7 +13,7 @@ import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../sh
 import { readZipDirectory } from '../registry/containerDirectory.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { resolveSevenZipCommand } from './sevenZipLocator.js';
-import { decodeText } from './textDecoding.js';
+import { decodeText, startOf } from './textDecoding.js';
 import { UnpackBudget } from './unpackBudget.js';
 
 /** Chinese Windows writes GBK entry names without setting the UTF-8 flag. */
@@ -548,7 +548,7 @@ export async function convertArchive(
           outputPath,
           engineUsed: 'Node zlib (gunzip)',
           metadata: { chars: text.length, format: 'TXT' },
-          textPreview: text.slice(0, 10000),
+          textPreview: startOf(text, 10_000),
           commandSummary: 'gunzip -> txt',
         };
       }
@@ -568,7 +568,7 @@ export async function convertArchive(
         outputPath,
         engineUsed: sourceFormat === '7z' || sourceFormat === 'rar' ? '7-Zip + Mutabo Inspector' : 'Mutabo Archive Inspector',
         metadata: { entries: entries.length, format: 'JSON' },
-        textPreview: manifest.slice(0, 10000),
+        textPreview: startOf(manifest, 10_000),
         archiveEntries: entries,
         warnings,
         commandSummary: `archive-inspect (${entries.length} entries)`,

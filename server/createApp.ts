@@ -70,7 +70,7 @@ import {
   type CreateWatchRuleInput,
 } from './engines/watchFolderEngine.js';
 import { PipelineEngine, PipelineValidationError } from './engines/pipelineEngine.js';
-import { copyWithoutOverwrite } from './engines/safeFiles.js';
+import { copyWithoutOverwrite, replaceWithCopy } from './engines/safeFiles.js';
 import { openFolders } from './engines/openFolders.js';
 import { mapAtOnce } from './engines/mapAtOnce.js';
 import { describeSkipped, type SkippedFile } from '../shared/skippedFiles.js';
@@ -303,6 +303,8 @@ export async function startMutaboServer(options: {
   // Track original native source paths for desktop files so we can save right next to them!
   const nativeSourcePaths = new Map<string, string>();
   const savedDiskPaths = new Map<string, string>();
+  /** The same files as they were written, to tell whether somebody has changed them since. */
+  const savedFiles = new Map<string, { path: string; name: string; size: number; mtimeMs: number }>();
 
   const storage = multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, manager.uploadsDir),
@@ -757,14 +759,16 @@ export async function startMutaboServer(options: {
     req.on('close', () => manager.events.off(jobId, listener));
   });
 
+  /** `replaces` is the job whose file this result takes the place of. Returns whether it did. */
   async function persistOutputToDisk(
     result: ConversionResult,
     primaryUploadId: string,
     outputMode?: 'source' | 'custom' | 'default',
-    customOutputDir?: string
-  ): Promise<void> {
+    customOutputDir?: string,
+    replaces?: string
+  ): Promise<boolean> {
     const storedOut = manager.outputs.get(result.jobId);
-    if (!storedOut) return;
+    if (!storedOut) return false;
 
     const srcNative = nativeSourcePaths.get(primaryUploadId);
     let destDir = defaultOutputDir;
@@ -773,21 +777,46 @@ export async function startMutaboServer(options: {
     } else if (outputMode === 'source' && srcNative) {
       destDir = path.dirname(srcNative);
     }
-    const save = async (dir: string): Promise<void> => {
-      const savedPath = await copyWithoutOverwrite(storedOut.outputPath, dir, result.outputName);
+    const keep = async (savedPath: string): Promise<void> => {
       savedDiskPaths.set(result.jobId, savedPath);
       result.savedPath = savedPath;
+      const written = await fs.stat(savedPath).catch(() => null);
+      if (written) savedFiles.set(result.jobId, { path: savedPath, name: result.outputName, size: written.size, mtimeMs: written.mtimeMs });
     };
+    const save = async (dir: string): Promise<void> => keep(await copyWithoutOverwrite(storedOut.outputPath, dir, result.outputName));
     const warn = (message: string): void => {
       result.warnings = [...(result.warnings ?? []), message];
     };
+    const earlier = replaces === undefined ? undefined : savedFiles.get(replaces);
+    /** Whoever has worked on the file since keeps it. */
+    const isAsWritten = async (): Promise<boolean> => {
+      const now = await fs.lstat(earlier!.path).catch(() => null);
+      return Boolean(now?.isFile() && now.size === earlier!.size && now.mtimeMs === earlier!.mtimeMs);
+    };
+    const forget = (): void => {
+      savedFiles.delete(replaces!);
+      savedDiskPaths.delete(replaces!);
+    };
     try {
+      if (earlier && earlier.name === result.outputName && path.dirname(earlier.path) === path.resolve(destDir) && (await isAsWritten())) {
+        if (await replaceWithCopy(storedOut.outputPath, earlier.path, isAsWritten)) {
+          forget();
+          await keep(earlier.path);
+          return true;
+        }
+      }
       await save(destDir);
+      if (earlier && (await isAsWritten())) {
+        await fs.unlink(earlier.path);
+        forget();
+        return true;
+      }
     } catch (err) {
+      if (result.savedPath) return false; // only the earlier file could not be removed
       const reason = `无法保存到 ${destDir}（${describeWriteError(err)}）`;
       if (path.resolve(destDir) === path.resolve(defaultOutputDir)) {
         warn(`${reason}，请用「另存为」保存到其他位置`);
-        return;
+        return false;
       }
       try {
         await save(defaultOutputDir);
@@ -796,6 +825,7 @@ export async function startMutaboServer(options: {
         warn(`${reason}，默认输出目录也无法写入（${describeWriteError(fallbackErr)}），请用「另存为」保存到其他位置`);
       }
     }
+    return false;
   }
 
   function handleJobError(res: express.Response, err: unknown, fallbackMessage: string): void {
@@ -830,6 +860,7 @@ export async function startMutaboServer(options: {
         customOutputDir,
         namingTemplate,
         batchSeq,
+        replaces,
       } = req.body as {
         uploadId: string;
         targetFormat: string;
@@ -839,6 +870,7 @@ export async function startMutaboServer(options: {
         customOutputDir?: string;
         namingTemplate?: string;
         batchSeq?: number;
+        replaces?: string;
       };
       if (!uploadId || !targetFormat) {
         res.status(400).json({ error: '缺少 uploadId 或 targetFormat' });
@@ -860,8 +892,8 @@ export async function startMutaboServer(options: {
       };
 
       const result = await manager.runConversion(uploadId, targetFormat, mergedOptions, jobId);
-      await persistOutputToDisk(result, uploadId, outputMode, customOutputDir);
-      res.json({ result });
+      const replaced = await persistOutputToDisk(result, uploadId, outputMode, customOutputDir, typeof replaces === 'string' ? replaces : undefined);
+      res.json({ result, replaced });
     } catch (err) {
       handleJobError(res, err, '转换失败');
     }

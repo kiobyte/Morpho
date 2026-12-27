@@ -4,13 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import sharp from 'sharp';
-import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
+import { Document, HeadingLevel, Packer, Paragraph } from 'docx';
 import type { ConversionOptions, FileMetadata, OcrLanguage } from '../../shared/types.js';
 import { normalizeInputForSharp } from './imageEngine.js';
 import { Detection } from './detection.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { chooseOcrLanguage, joinEastAsianText } from './ocrLanguage.js';
 import { prepareOcrTiles } from './ocrTiles.js';
+import { countLines, startOf } from './textDecoding.js';
 
 export type OcrEngineKind = 'windows-ocr' | 'tesseract' | 'none';
 
@@ -282,6 +283,17 @@ export async function recognizeImageFile(
   }
 }
 
+/** Headings between pages are in the language of the text. Nothing else is added to what was on the pages. */
+const pageHeading = (language: string, page: number): string =>
+  language === 'zh' ? `第 ${page} 页` : language === 'ja' ? `${page} ページ` : `Page ${page}`;
+
+function textLanguage(text: string): string {
+  const kana = text.match(/[\u3041-\u3096\u30a1-\u30fa]/g)?.length ?? 0;
+  const han = text.match(/[\u4e00-\u9fff]/g)?.length ?? 0;
+  if (kana > han * 0.1) return 'ja'; // a few turn up in Chinese by mistake
+  return han > 0 ? 'zh' : 'en';
+}
+
 export async function writeOcrOutputDocument(
   pages: Array<{ pageNumber: number; text: string }>,
   targetFormat: string,
@@ -290,88 +302,36 @@ export async function writeOcrOutputDocument(
   languageUsed: string
 ): Promise<OcrConvertResult> {
   const isMultiPage = pages.length > 1;
-  const plainJoined = isMultiPage
-    ? pages.map((p) => `--- Page ${p.pageNumber} ---\n${p.text}`).join('\n\n').trim()
-    : (pages[0]?.text || '').trim();
+  const language = textLanguage(pages.map((p) => p.text).join('\n'));
+  const joined = (heading: (title: string) => string): string =>
+    (isMultiPage ? pages.map((p) => `${heading(pageHeading(language, p.pageNumber))}${p.text}`).join('\n\n') : (pages[0]?.text ?? '')).trim();
+  const chars = pages.reduce((sum, p) => sum + p.text.length, 0);
 
-  if (targetFormat === 'txt') {
-    await fs.writeFile(outputPath, plainJoined, 'utf-8');
+  if (targetFormat === 'txt' || targetFormat === 'md') {
+    const text = targetFormat === 'txt' ? joined((title) => `--- ${title} ---\n`) : `${joined((title) => `## ${title}\n\n`)}\n`;
+    await fs.writeFile(outputPath, text, 'utf-8');
     return {
       outputPath,
       engineUsed,
       metadata: {
-        chars: plainJoined.length,
-        lines: plainJoined ? plainJoined.split(/\r?\n/).length : 0,
+        chars: text.length,
+        lines: text.trim() ? countLines(text.trimEnd()) : 0,
         pages: pages.length,
-        format: 'TXT',
+        format: targetFormat.toUpperCase(),
       },
-      textPreview: plainJoined.slice(0, 12000),
-      commandSummary: `ocr (${languageUsed}) -> txt (${plainJoined.length} chars)`,
-    };
-  }
-
-  if (targetFormat === 'md') {
-    const mdBlocks = [
-      `# OCR 文字识别结果`,
-      '',
-      `> 识别引擎：${engineUsed} · 语言：${languageUsed}${isMultiPage ? ` · 共 ${pages.length} 页` : ''}`,
-      '',
-      ...(isMultiPage
-        ? pages.flatMap((p) => [`## 第 ${p.pageNumber} 页`, '', p.text || '*(本页未识别到文字)*', ''])
-        : [pages[0]?.text || '*(未识别到文字)*']),
-    ];
-    const mdText = mdBlocks.join('\n').trim() + '\n';
-    await fs.writeFile(outputPath, mdText, 'utf-8');
-    return {
-      outputPath,
-      engineUsed,
-      metadata: {
-        chars: mdText.length,
-        lines: mdText.split(/\r?\n/).length,
-        pages: pages.length,
-        format: 'MD',
-      },
-      textPreview: mdText.slice(0, 12000),
-      commandSummary: `ocr (${languageUsed}) -> md (${plainJoined.length} chars)`,
+      textPreview: startOf(text, 12_000),
+      commandSummary: `ocr (${languageUsed}) -> ${targetFormat} (${chars} chars)`,
     };
   }
 
   // DOCX output
-  const children: Paragraph[] = [
-    new Paragraph({
-      text: 'OCR 文字识别结果',
-      heading: HeadingLevel.HEADING_1,
-    }),
-    new Paragraph({
-      children: [
-        new TextRun({
-          text: `识别引擎：${engineUsed} · 语言：${languageUsed}${isMultiPage ? ` · 共 ${pages.length} 页` : ''}`,
-          italics: true,
-          size: 20,
-          color: '666666',
-        }),
-      ],
-    }),
-  ];
-
-  for (const p of pages) {
-    if (isMultiPage) {
-      children.push(
-        new Paragraph({
-          text: `第 ${p.pageNumber} 页`,
-          heading: HeadingLevel.HEADING_2,
-        })
-      );
-    }
-    const paraLines = (p.text || '').split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (paraLines.length === 0) {
-      children.push(new Paragraph({ text: '(未识别到文字)' }));
-    } else {
-      for (const line of paraLines) {
-        children.push(new Paragraph({ text: line }));
-      }
-    }
-  }
+  const children = pages.flatMap((p) => [
+    ...(isMultiPage ? [new Paragraph({ text: pageHeading(language, p.pageNumber), heading: HeadingLevel.HEADING_2 })] : []),
+    ...p.text
+      .split(/\r?\n/)
+      .filter((line) => line.trim())
+      .map((line) => new Paragraph({ text: line })),
+  ]);
 
   const doc = new Document({ sections: [{ children }] });
   const buf = await Packer.toBuffer(doc);
@@ -380,13 +340,9 @@ export async function writeOcrOutputDocument(
   return {
     outputPath,
     engineUsed,
-    metadata: {
-      chars: plainJoined.length,
-      pages: pages.length,
-      format: 'DOCX',
-    },
-    textPreview: plainJoined.slice(0, 12000),
-    commandSummary: `ocr (${languageUsed}) -> docx (${plainJoined.length} chars)`,
+    metadata: { chars, pages: pages.length, format: 'DOCX' },
+    textPreview: startOf(joined((title) => `${title}\n`), 12_000),
+    commandSummary: `ocr (${languageUsed}) -> docx (${chars} chars)`,
   };
 }
 

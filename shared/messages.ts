@@ -228,6 +228,13 @@ const ENGLISH: Record<string, string> = {
   '为保留列表外的字段，整个对象已写为一条记录：{}': 'The entire object was written as one record to preserve these fields outside the list: {}',
   '共有 {} 个表，每个表导出为一个 {}，已打包成 ZIP': 'Each of the {} tables became one {}, together in a ZIP',
   'TOML 没有空值，已略去 {} 处空值': 'TOML has no empty values, so {} were left out',
+  '这个 YAML 文件用引用（& 和 *）把内容重复了太多次，全部写出来会大得打不开，没有转换':
+    'This YAML file repeats itself by reference (& and *) so often that the result would be too large to open. It was not converted',
+  '这个表格有 {} 列，Excel 最多只能放 {} 列。可以转成 CSV': 'This table has {} columns and Excel holds {} at most. CSV works',
+  '表格有 {} 行，Excel 一个工作表最多 {} 行，已分到 {} 个工作表': 'The table has {} rows and an Excel sheet holds {} at most, so it is spread over {} sheets',
+  '有 {} 个单元格超过 Excel 的上限（{} 个字符），后面的内容没有放进去': '{} cells were longer than Excel allows ({} characters). The rest of their text was left out',
+  '文件太大，内存不够，没法一次转换。可以把它分成几份再转': 'The file is too large for the memory of this computer. Split it and try again',
+  '这份表格太大，内存不够，没有转换成。可以把它分成几份再转': 'This table is too large for the memory of this computer. Split it and try again',
   '有 {} 个名称不能直接用作 XML 标签，已调整：{}': '{} names cannot be XML tags and were changed: {}',
 
   // Documents
@@ -236,6 +243,11 @@ const ENGLISH: Record<string, string> = {
   '没有识别到任何字幕，请确认文件内容完整': 'There are no subtitles in this file. Check that it is complete',
   '有 {} 条字幕的时间码无法识别，已跳过': '{} subtitles had times that make no sense and were left out',
   '这份 PDF 没有可提取的文字，可能是扫描件；{}': 'This PDF has no text in it and may be a scan. {}',
+  '这份 PDF 是空白的，里面没有文字': 'This PDF is blank, there is no text in it',
+  '有 {} 页没有可提取的文字，可能是扫描的图片：第 {} 页；{}': '{} pages have no text in them and may be scans: page {}. {}',
+  '有 {} 页是扫描的图片，文字是识别出来的，可能有错字：第 {} 页': 'The text of {} scanned pages was recognized from their pictures and may have mistakes: page {}',
+  '有 {} 页是图片，没有识别到文字：第 {} 页': 'No text was found in {} pages that are pictures: page {}',
+  '图片页太多，只识别了前 {} 页，这些页没有文字：第 {} 页': 'Only the first {} scanned pages were read. These have no text: page {}',
   '本机还没有离线 OCR 引擎或语言包，装好后可自动识别': 'Its text can be read once text recognition or its language pack is installed',
   '请把“文字从哪来”改为“自动判断”': 'Set “Where the text comes from” to “Automatic”',
   '转成 TXT、MD 或 DOCX 时可自动识别文字': 'Its text can be read when it is converted to TXT, MD or DOCX',
@@ -338,6 +350,9 @@ const ENGLISH: Record<string, string> = {
   '{}不能直接放进 {}，已重新编码，不是无损换封装': '{} does not fit into {} as it is and was encoded anew, with a small loss',
   '{} 视频': '{} video',
   源视频: 'The video',
+  '这是 HDR 视频，颜色已转换成普通屏幕能正常显示的样子': 'This is an HDR video. Its colours were converted for ordinary screens',
+  '这是 HDR 视频，电脑上的 FFmpeg 不能转换它的颜色，画面可能偏灰。到“设置”里装上转换用的组件再转一次就好了':
+    'This is an HDR video and the FFmpeg on this computer cannot convert its colours, so the picture may look pale. Install the component in Settings and convert it again',
   '{} 不支持 {} 编码，已改用默认编码': '{} cannot hold {}, the usual codec was used',
   '部分音轨或字幕无法转换，只保留了主要的视频和音频': 'Some sound tracks or subtitles could not be converted, only the main ones were kept',
   '源文件有 {} 条视频轨，只保留了 1 条': 'Of {} video tracks one was kept',
