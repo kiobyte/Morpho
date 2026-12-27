@@ -9,6 +9,8 @@ import sharp from 'sharp';
 import { PDFDocument } from 'pdf-lib';
 
 import { detectFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
+import { PipelineEngine } from '../dist-server/server/engines/pipelineEngine.js';
+import { PIPELINE_STEP_META_BY_TYPE } from '../dist-server/shared/pipeline.js';
 import { resolveFfmpegCommand, resolveFfprobeCommand } from '../dist-server/server/engines/ffmpegLocator.js';
 import { createConverter } from './helpers/convert.mjs';
 
@@ -141,6 +143,38 @@ describe('Audio and video', () => {
     await ffmpeg('-f', 'lavfi', '-i', 'anoisesrc=d=1:r=48000:a=0.5', '-ac', '2', file('n.wav'));
   });
   after(() => converter.dispose());
+
+  it('remuxes a saved pipeline even if its old default resolution and fps are still set', async (t) => {
+    if (!available) return t.skip('FFmpeg is not available');
+    const source = path.join(converter.work, 'large.mp4');
+    await ffmpeg('-f', 'lavfi', '-i', 'color=blue:s=2048x1152:d=0.25:r=8', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', source);
+    const input = await converter.manager.registerUpload(source, 'large.mp4', 'mp4', 'video/mp4');
+    const engine = new PipelineEngine(converter.work, converter.manager);
+    const step = PIPELINE_STEP_META_BY_TYPE['media-transcode'].defaultStep;
+    const { outputs: [result] } = await engine.runPipeline({
+      uploadIds: [input.id], steps: [{ ...step, targetFormat: 'mkv', options: { ...step.options, fps: 30, remuxCopy: true } }],
+    });
+    assert.match(result.engineUsed, /Remux/);
+    const [track] = await streams(converter.manager.outputs.get(result.jobId).outputPath);
+    assert.equal(track.height, 1152);
+    assert.equal(track.avg_frame_rate, '8/1');
+  });
+
+  it('infers MPEG-TS from a video and .ts, and TypeScript from JSON and .ts in the CLI', async (t) => {
+    if (!available) return t.skip('FFmpeg is not available');
+    const cli = path.resolve('dist-server/cli/mutabo.js');
+    const transport = path.join(converter.work, 'video.ts');
+    await run(process.execPath, [cli, 'convert', video, '-o', transport, '--remux']);
+    const { stdout } = await run(resolveFfprobeCommand(), ['-v', 'error', '-show_entries', 'format=format_name', '-of', 'json', transport]);
+    assert.equal(JSON.parse(stdout).format.format_name, 'mpegts');
+    const source = path.join(converter.work, 'data.json');
+    const types = path.join(converter.work, 'data.ts');
+    await fs.writeFile(source, '{"name":"one"}');
+    await run(process.execPath, [cli, 'convert', source, '-o', types]);
+    assert.match(await fs.readFile(types, 'utf8'), /MutaboRoot/);
+    await assert.rejects(run(process.execPath, [cli, 'convert', video, '-t', 'ts', '-o', types, '--force']));
+    assert.match(await fs.readFile(types, 'utf8'), /MutaboRoot/);
+  });
 
   it('keeps every audio track and subtitle when only the container changes', async (t) => {
     if (!available) return t.skip('FFmpeg is not available');

@@ -1,5 +1,6 @@
 import type { ConversionOptions, CropAspectPreset, PdfCompressPreset, PdfImageEncoding, PdfImagePageSize, PipelineStep } from '../../shared/types';
 import { labelOf } from '../form/formats';
+import { REMUX_TARGETS, remuxOptions } from '../../shared/mediaLimits';
 import { tr } from '../i18n/lang';
 import { NumberField } from '../ui/NumberField';
 import { Choice, Ruler, Setting, SwitchLine } from '../ui/controls';
@@ -20,6 +21,7 @@ const FORMATS: Partial<Record<PipelineStep['type'], string[]>> = {
 export function StepOptions({ step, onStep, onOptions }: StepOptionsProps) {
   const o = step.options ?? {};
   const formats = FORMATS[step.type];
+  const canCopy = REMUX_TARGETS.has(step.targetFormat ?? 'mp4');
   return (
     <div className="space-y-6">
       {formats && (
@@ -28,7 +30,9 @@ export function StepOptions({ step, onStep, onOptions }: StepOptionsProps) {
             label={tr('变成', 'Turn into')}
             value={step.targetFormat ?? formats[0]}
             options={formats.map((value) => ({ value, label: labelOf(value) }))}
-            onChange={(targetFormat) => onStep({ targetFormat })}
+            onChange={(targetFormat) => onStep(step.type === 'media-transcode' && o.remuxCopy && !REMUX_TARGETS.has(targetFormat)
+              ? { targetFormat, options: { ...o, remuxCopy: false } }
+              : { targetFormat })}
           />
         </Setting>
       )}
@@ -147,8 +151,10 @@ export function StepOptions({ step, onStep, onOptions }: StepOptionsProps) {
       )}
       {step.type === 'media-transcode' && (
         <>
-          <SwitchLine label={tr('只换外壳', 'Keep the video as it is')} hint={tr('很快，没有损失', 'Fast, nothing lost')} checked={Boolean(o.remuxCopy)} onChange={(remuxCopy) => onOptions({ remuxCopy })} />
-          {!o.remuxCopy && (
+          {canCopy && (
+            <SwitchLine label={tr('只换外壳', 'Keep the video as it is')} hint={tr('很快，没有损失', 'Fast, nothing lost')} checked={Boolean(o.remuxCopy)} onChange={(remuxCopy) => onOptions(remuxOptions(remuxCopy))} />
+          )}
+          {(!canCopy || !o.remuxCopy) && (
             <Setting label={tr('清晰度', 'Resolution')}>
               <Choice
                 label={tr('清晰度', 'Resolution')}

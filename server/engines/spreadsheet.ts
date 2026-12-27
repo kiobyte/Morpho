@@ -19,13 +19,20 @@ export interface DataTable {
 
 const TITLE_LINES = 10;
 const isBlank = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
+// A sparse row may itself be the heading. Require evidence of a report title, date or explanatory note.
+const TITLE_HINT = /报表|报告|汇总|明细|统计|清单|一览表|标题|[:：]|\b(?:annual|quarterly|monthly|weekly|report|summary|overview|in thousands)\b|(?:^|\D)(?:19|20)\d{2}(?:\D|$)/i;
 
 /** Where the heading is: titles above it fill one cell each. */
 function headingLine(lines: string[][]): number {
   const first = lines.slice(0, TITLE_LINES).findIndex((line) => line.filter((text) => !isBlank(text)).length > 1);
-  if (first < 1) return 0;
-  // A heading has words. "id", then "1,2" is a table with a heading that is too short
-  return Number.isNaN(Number(lines[first].find((text) => !isBlank(text)))) ? first : 0;
+  if (first < 1 || first === lines.length - 1) return 0;
+  // Neither a short first row nor a change from text (e.g. N/A) to numbers proves that a heading follows.
+  const prefix = lines.slice(0, first).flat().filter((text) => !isBlank(text));
+  if (prefix.some((text) => !TITLE_HINT.test(text))) return 0;
+  const numeric = (text: string) => !isBlank(text) && Number.isFinite(Number(text));
+  const candidate = lines[first];
+  if (candidate.some((text) => numeric(text) && !/^(19|20)\d\d$/.test(text.trim()))) return 0;
+  return candidate.some((text) => !isBlank(text) && !numeric(text)) ? first : 0;
 }
 
 function nameColumns(heading: string[]): { columns: string[]; unnamed: Set<string> } {

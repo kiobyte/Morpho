@@ -92,6 +92,24 @@ describe('Adding files', () => {
     assert.equal((await post('/api/open-folders', ['relative/folder'])).status, 400);
   });
 
+  it('opens files below twelve levels and reports an unreadable subfolder while continuing with its siblings', async () => {
+    const [blocked] = await write('deep', ['blocked/', 'z/']);
+    const [deep] = await write(path.join('deep', ...Array(14).fill('a')), ['found.json']);
+    const [end] = await write('deep/z', ['end.json']);
+    const { readdir } = fsp;
+    fsp.readdir = async (dir, ...args) => {
+      if (dir === path.resolve(blocked)) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return readdir(dir, ...args);
+    };
+    try {
+      const opened = await post('/api/open-folders', [path.join(work, 'deep')]);
+      assert.deepEqual(opened.paths, [deep, end]);
+      assert.deepEqual(opened.skipped, [{ name: 'blocked', reason: '文件夹打不开' }]);
+    } finally {
+      fsp.readdir = readdir;
+    }
+  });
+
   for (const url of ['/api/register-paths', '/api/quick-inspect']) {
     it(`${url} looks at several files together and answers in the order asked for`, async () => {
       const dir = url.split('/').pop();

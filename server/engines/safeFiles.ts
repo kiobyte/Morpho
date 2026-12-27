@@ -7,16 +7,18 @@ import { nanoid } from 'nanoid';
 const inTheWay = (err: unknown) => ['EPERM', 'EACCES', 'EBUSY'].includes((err as NodeJS.ErrnoException).code ?? '');
 
 /** Windows lets nobody replace or move a file while a virus scanner, a backup or a search index has it open, which is soon over. */
-export async function renameWhenFree(from: string, to: string, wanted = () => true): Promise<void> {
-  for (let wait = 20; wanted(); wait *= 2) {
+export async function renameWhenFree(from: string, to: string, wanted?: () => boolean | Promise<boolean>): Promise<boolean> {
+  for (let wait = 20; ; wait *= 2) {
+    // A different file may have taken either name while we were waiting. Only the caller knows what may be removed.
+    if (wanted && !(await wanted())) return false;
     try {
-      return await fs.rename(from, to);
+      await fs.rename(from, to);
+      return true;
     } catch (err) {
       if (!inTheWay(err) || wait > 640) throw err;
     }
     await sleep(wait);
   }
-  await fs.rm(from, { force: true });
 }
 
 /** Creates a file in `destDir`, which is made if needed. Never replaces one: a taken name becomes "name (1).ext". */
@@ -60,11 +62,13 @@ export async function copyWithoutOverwrite(srcPath: string, destDir: string, fil
 }
 
 /** Puts a copy of `srcPath` in the place of `destPath`, which stays as it is until the copy is complete. */
-export async function replaceWithCopy(srcPath: string, destPath: string): Promise<void> {
+export async function replaceWithCopy(srcPath: string, destPath: string, stillOurs?: () => Promise<boolean>): Promise<boolean> {
   const copy = path.join(path.dirname(destPath), `.${nanoid(10)}.part`);
   try {
     await fs.copyFile(srcPath, copy, fsConstants.COPYFILE_EXCL);
-    await renameWhenFree(copy, destPath);
+    if (await renameWhenFree(copy, destPath, stillOurs)) return true;
+    await fs.unlink(copy);
+    return false;
   } catch (err) {
     await fs.unlink(copy).catch(() => {});
     throw err;
@@ -72,16 +76,23 @@ export async function replaceWithCopy(srcPath: string, destPath: string): Promis
 }
 
 /** Moves a file within its disk. It stays where it is when that fails. */
-export async function moveWithoutOverwrite(srcPath: string, destDir: string, fileName: string): Promise<string> {
+export async function moveWithoutOverwrite(srcPath: string, destDir: string, fileName: string, stillOurs?: () => Promise<boolean>): Promise<string> {
   // Renaming replaces whatever has the name, so an empty file takes the free name first
-  const dest = await createWithoutOverwrite(destDir, fileName, async (candidate) => (await fs.open(candidate, 'wx')).close());
-  try {
-    await renameWhenFree(srcPath, dest);
-  } catch (err) {
-    await fs.unlink(dest).catch(() => {});
-    throw err;
-  }
-  return dest;
+  return createWithoutOverwrite(destDir, fileName, async (dest) => {
+    const handle = await fs.open(dest, 'wx');
+    const held = await handle.stat().finally(() => handle.close());
+    const stillReserved = async () => {
+      const now = await fs.lstat(dest).catch(() => null);
+      return !!now?.isFile() && now.size === 0 && now.dev === held.dev && now.ino === held.ino && now.birthtimeMs === held.birthtimeMs && now.ctimeMs === held.ctimeMs;
+    };
+    try {
+      const moved = await renameWhenFree(srcPath, dest, async () => (!stillOurs || await stillOurs()) && await stillReserved());
+      if (!moved) throw Object.assign(new Error('文件在移动时发生了变化'), { code: 'EBUSY' });
+    } catch (err) {
+      if (await stillReserved()) await fs.unlink(dest).catch(() => {});
+      throw err;
+    }
+  });
 }
 
 /**
@@ -141,7 +152,7 @@ export class JsonListFile {
       const tmp = `${this.filePath}.${nanoid(6)}.tmp`;
       try {
         await fs.writeFile(tmp, snapshot, 'utf-8');
-        await renameWhenFree(tmp, this.filePath, () => !this.closed);
+        if (!(await renameWhenFree(tmp, this.filePath, () => !this.closed))) throw new Error('程序正在关闭，更改未保存');
       } catch (err) {
         await fs.rm(tmp, { force: true }).catch(() => {});
         throw err;

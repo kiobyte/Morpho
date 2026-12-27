@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { createWriteStream } from 'node:fs';
+import { constants as fsConstants, createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -20,9 +20,10 @@ import {
   PIPELINE_STEP_META_BY_TYPE,
 } from '../../shared/pipeline.js';
 import { formatOutputFilename } from '../../shared/namingTemplate.js';
+import { REMUX_TARGETS, remuxOptions } from '../../shared/mediaLimits.js';
 import { FORMAT_BY_ID, getCategoryForFormat } from '../registry/formats.js';
 import { reasonOf } from './plainFailure.js';
-import type { ConversionManager } from './router.js';
+import type { ConversionManager, StoredOutput } from './router.js';
 import { runImageJob } from './imageJob.js';
 import { compressPdf, imagesToPdf, mergePdfs, splitPdf } from './pdfToolboxEngine.js';
 import { ocrImageToDocument } from './ocrEngine.js';
@@ -107,13 +108,17 @@ function sanitizeSteps(raw: unknown): PipelineStep[] {
     if (!s.type || !VALID_STEP_TYPES.has(s.type)) {
       throw new PipelineValidationError(`不支持的流水线步骤类型: ${String(s.type)}`, 400);
     }
+    const targetFormat = typeof s.targetFormat === 'string' ? s.targetFormat.trim().toLowerCase() : undefined;
+    const options = s.options && typeof s.options === 'object' ? { ...s.options } : undefined;
+    // Older pipelines kept the default 1080p even when the user chose stream copy.
+    if (s.type === 'media-transcode' && options?.remuxCopy) Object.assign(options, remuxOptions(REMUX_TARGETS.has(targetFormat || 'mp4')));
     steps.push({
       id: typeof s.id === 'string' && /^[a-zA-Z0-9_-]{2,48}$/.test(s.id) ? s.id : `st-${nanoid(6)}`,
       type: s.type,
       label: typeof s.label === 'string' ? s.label.trim().slice(0, 60) || undefined : undefined,
       enabled: s.enabled !== false,
-      targetFormat: typeof s.targetFormat === 'string' ? s.targetFormat.trim().toLowerCase() : undefined,
-      options: s.options && typeof s.options === 'object' ? { ...s.options } : undefined,
+      targetFormat,
+      options,
       pdfPageSize: s.pdfPageSize,
       pdfImageEncoding: s.pdfImageEncoding,
       pdfImageQuality: typeof s.pdfImageQuality === 'number' ? s.pdfImageQuality : undefined,
@@ -299,6 +304,7 @@ export class PipelineEngine {
     const stopIfCancelled = () => {
       if (signal.aborted) throw new ConversionCancelledError();
     };
+    const pending: StoredOutput[] = [];
 
     try {
       for (let stepIdx = 0; stepIdx < steps.length; stepIdx++) {
@@ -557,7 +563,7 @@ export class PipelineEngine {
 
             if (archFmt === 'zip') {
               const outPath = path.join(stepDir, `pack-${nanoid(6)}.zip`);
-              await pipeline(batchZip(namedEntries, signal), createWriteStream(outPath));
+              await pipeline(batchZip(namedEntries, signal, step.options?.compressionLevel), createWriteStream(outPath));
               nextArtifacts.push({
                 filePath: outPath,
                 originalName: `${archBase}.zip`,
@@ -658,11 +664,11 @@ export class PipelineEngine {
         throw new PipelineValidationError(`流水线的步骤都不适用于这些文件：${listNames(skippedFiles)}`, 400);
       }
 
-      const finalOutputs: ConversionResult[] = [];
       const totalDurationMs = Math.max(1, Date.now() - runStart);
       const resolvedOutputsRoot = path.resolve(this.conversionManager.outputsDir);
 
       for (let i = 0; i < artifacts.length; i++) {
+        stopIfCancelled();
         const art = artifacts[i];
         const fmtDef = FORMAT_BY_ID[art.format];
         const ext = fmtDef?.ext || art.format;
@@ -671,8 +677,6 @@ export class PipelineEngine {
         if (!diskDest.startsWith(resolvedOutputsRoot + path.sep)) {
           throw new PipelineValidationError('非法流水线输出路径', 400);
         }
-        await fs.copyFile(art.filePath, diskDest);
-
         const outputName = formatOutputFilename(params.namingTemplate, {
           originalName: art.originalName,
           targetExt: ext,
@@ -708,7 +712,8 @@ export class PipelineEngine {
           commandSummary: `pipeline [${steps.map((s) => s.type).join(' -> ')}]`,
         };
 
-        this.conversionManager.outputs.set(jobId, {
+        await fs.copyFile(art.filePath, diskDest, fsConstants.COPYFILE_EXCL);
+        pending.push({
           jobId,
           uploadId: art.uploadId,
           outputPath: diskDest,
@@ -719,19 +724,25 @@ export class PipelineEngine {
           createdAt: Date.now(),
         });
 
-        finalOutputs.push(result);
+        stopIfCancelled();
       }
 
+      // Make the entire run available at once, only after its last copy has succeeded.
+      for (const output of pending) this.conversionManager.outputs.set(output.jobId, output);
       return {
         runId,
         pipelineName: params.pipelineName || '自定义流水线',
         totalDurationMs,
         stepSummaries,
-        outputs: finalOutputs,
+        outputs: pending.map((output) => output.result),
         skippedFiles,
       };
+    } catch (err) {
+      await Promise.allSettled(pending.map((output) => fs.unlink(output.outputPath)));
+      stopIfCancelled();
+      throw err;
     } finally {
-      activeJobs.delete(runId);
+      if (activeJobs.get(runId) === controller) activeJobs.delete(runId);
       await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
     }
   }

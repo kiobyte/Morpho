@@ -117,6 +117,30 @@ describe('Several results as one ZIP', () => {
     assert.deepEqual(stillOpen(), []);
   });
 
+  it('rejects the entire selection before sending a partial ZIP if a result is gone', async () => {
+    const good = await result('present.txt', 'hello');
+    const gone = await result('gone.txt', null);
+    for (const missing of [gone, { jobId: 'unknown' }]) {
+      const download = await begin([good, missing]);
+      assert.equal(download.res.statusCode, 404);
+      assert.match(JSON.parse((await finish(download)).toString()).error, /1 个结果/);
+      assert.deepEqual(opened, []);
+    }
+  });
+
+  it('never finishes a compressed entry that shrank or grew after its header was sent', async () => {
+    const { batchZip } = await import('../dist-server/server/engines/batchZip.js');
+    for (const size of [128, 220000]) {
+      const { outputPath } = await result('list.csv', 'a,b\n'.repeat(50000));
+      const zip = batchZip([{ filePath: outputPath, name: 'list.csv' }]);
+      const header = await zip.next();
+      assert.equal(header.value.readUInt16LE(8), 8, 'the entry uses DEFLATE');
+      await fs.truncate(outputPath, size);
+      await assert.rejects(async () => { for await (const _ of zip) {} }, /打包时发生了变化/);
+      assert.deepEqual(stillOpen(), []);
+    }
+  });
+
   it('breaks the connection when a file is missing half-way, instead of ending an archive that is not complete', async () => {
     const content = crypto.randomBytes(LARGE);
     const results = [await result('a.mp4', content), await result('b.mp4', content)];

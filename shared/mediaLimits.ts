@@ -6,6 +6,13 @@ type VideoCodec = NonNullable<ConversionOptions['videoCodec']>;
 type AudioBitrate = NonNullable<ConversionOptions['audioBitrate']>;
 type SampleRate = NonNullable<ConversionOptions['sampleRate']>;
 
+export const REMUX_TARGETS = new Set(['mp4', 'mkv', 'mov', 'm4v', 'mpegts', 'flv']);
+
+/** Resizing or changing the frame rate would force a re-encode. */
+export function remuxOptions(remuxCopy: boolean): ConversionOptions {
+  return remuxCopy ? { remuxCopy, resolution: 'original', fps: 0 } : { remuxCopy };
+}
+
 const VIDEO_CODECS: Record<string, VideoCodec[]> = {
   mp4: ['auto', 'h264', 'h265', 'vp9', 'av1'],
   mkv: ['auto', 'h264', 'h265', 'vp9', 'av1'],
