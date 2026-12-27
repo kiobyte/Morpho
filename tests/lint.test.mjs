@@ -2,6 +2,21 @@ import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import { lintModules, lintReadme, lintWorkspace } from '../scripts/lint.mjs';
 
+it('rejects shell launches but lets a direct program receive a command as data', () => {
+  const check = (code, file = 'server/helper.ts') => lintModules([file], () => code);
+  const run = 'import { spawn as run } from "node:child_process"; ';
+  for (const code of [
+    run + 'run("PowerShell.EXE", ["-File", path])',
+    run + 'run("cmd", ["/c", text])',
+    run + 'run(program, args, { shell: true })',
+    'import * as cp from "child_process"; cp.execFileSync("C:\\\\Windows\\\\reg.exe", args)',
+    'import cp from "node:child_process"; cp.exec(text)',
+  ]) assert.equal(check(code).length, 1, code);
+  assert.deepEqual(check(run + 'run("helper.exe", ["cmd", "PowerShell"], { shell: false })'), []);
+  assert.deepEqual(check(run + 'run("reg.exe", args)', 'electron/installedMenu.ts'), []);
+  assert.deepEqual(check('const cmd = /PowerShell/.exec(text)'), []);
+});
+
 it('checks both parts of README badges and allows links into the repository', () => {
   assert.equal(lintReadme('README.md', '[![CI](../../badge.svg)](../../actions)').length, 2);
   assert.deepEqual(lintReadme('README.md', '[Docs](docs/CLI.md) [CI](https://github.com/org/repo/actions)'), []);

@@ -4,6 +4,8 @@
 
 需要 Node.js 22 或更新版本，以及 pnpm。FFmpeg、7-Zip、LibreOffice 和 Chrome 或 Edge 是可选的，没有时相关功能和测试会受影响。
 
+Windows 构建使用系统自带的 .NET Framework 编译器生成资源管理器和 OCR 辅助程序。商店版的右键菜单还需要 Visual Studio 的 C++ 工具。
+
 ```bash
 pnpm install
 ```
@@ -26,7 +28,7 @@ pnpm install
 | `pnpm run dist:store` | 打包微软商店版，只能在 Windows 上运行 |
 | `pnpm run notices` | 更新依赖后重新生成第三方许可证清单；遇到不兼容的许可证会报错 |
 
-每项历史故障对应的检查见[回归清单](docs/REGRESSIONS.md)。桌面测试需要图形会话，Linux 可以用 `xvfb-run -a pnpm test`。CI 的 Windows 安装升级测试会清空测试账户的应用数据并更改登录项，只能在专用的临时环境中运行。
+每项历史故障对应的检查见[回归清单](docs/REGRESSIONS.md)。商店包的可执行文件引用见[逐项排查记录](docs/STORE-CERTIFICATION.md)。桌面测试需要图形会话，Linux 可以用 `xvfb-run -a pnpm test`。CI 的 Windows 安装升级测试会清空测试账户的应用数据并更改登录项，只能在专用的临时环境中运行。
 
 ## 结构
 

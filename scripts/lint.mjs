@@ -16,9 +16,14 @@ export function lintModules(files, read) {
     modules.set(key, file);
 
     const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest);
-    const isPathCall = pathCallsIn(source);
+    const paths = importedFunction(source, /^(node:)?path(\/(posix|win32))?$/, ['path']);
+    const programs = importedFunction(source, /^(node:)?child_process$/);
     const visit = (node) => {
-      if (ts.isCallExpression(node) && isPathCall(node.expression)) {
+      if (ts.isCallExpression(node) && runsShell(programs(node.expression), node.arguments, file)) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        errors.push(`${file}:${line + 1}: use a direct executable and an argument array. The Store package must not invoke a command shell or registry tool.`);
+      }
+      if (ts.isCallExpression(node) && ['join', 'resolve'].includes(paths(node.expression))) {
         for (const part of node.arguments) {
           if (hasCall(part, 'Date.now') && !['nanoid', 'randomUUID', 'randomBytes'].some((id) => hasCall(part, id))) {
             const { line } = source.getLineAndCharacterOfPosition(part.getStart(source));
@@ -33,23 +38,37 @@ export function lintModules(files, read) {
   return errors;
 }
 
-function pathCallsIn(source) {
-  const namespaces = new Set(['path']);
-  const functions = new Set();
-  const builders = ['join', 'resolve'];
+// Match the imported API even when a module or a named function has been renamed locally.
+function importedFunction(source, moduleName, defaults = []) {
+  const namespaces = new Set(defaults);
+  const functions = new Map();
   for (const stmt of source.statements) {
-    if (!ts.isImportDeclaration(stmt) || !/^(node:)?path(\/(posix|win32))?$/.test(stmt.moduleSpecifier.text)) continue;
+    if (!ts.isImportDeclaration(stmt) || !moduleName.test(stmt.moduleSpecifier.text)) continue;
     const clause = stmt.importClause;
     if (clause?.name) namespaces.add(clause.name.text);
     const bindings = clause?.namedBindings;
-    if (!bindings) continue;
-    if (ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
-    else for (const spec of bindings.elements) {
-      if (builders.includes((spec.propertyName ?? spec.name).text)) functions.add(spec.name.text);
+    if (bindings && ts.isNamespaceImport(bindings)) namespaces.add(bindings.name.text);
+    if (bindings && ts.isNamedImports(bindings)) {
+      for (const item of bindings.elements) functions.set(item.name.text, (item.propertyName ?? item.name).text);
     }
   }
-  return (fn) => ts.isIdentifier(fn) ? functions.has(fn.text)
-    : ts.isPropertyAccessExpression(fn) && ts.isIdentifier(fn.expression) && namespaces.has(fn.expression.text) && builders.includes(fn.name.text);
+  return (fn) => {
+    if (ts.isIdentifier(fn)) return functions.get(fn.text);
+    if (ts.isPropertyAccessExpression(fn) && ts.isIdentifier(fn.expression) && namespaces.has(fn.expression.text)) return fn.name.text;
+  };
+}
+
+function runsShell(method, args, file) {
+  if (method === 'exec' || method === 'execSync') return true;
+  if (!['spawn', 'spawnSync', 'execFile', 'execFileSync'].includes(method)) return false;
+  for (const arg of args) {
+    if (!ts.isObjectLiteralExpression(arg)) continue;
+    if (arg.properties.some((p) => p.name?.text === 'shell' && p.initializer?.kind !== ts.SyntaxKind.FalseKeyword)) return true;
+  }
+  if (!args[0] || !ts.isStringLiteralLike(args[0])) return false;
+  const command = args[0].text.split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
+  if (command === 'reg' && file.replaceAll('\\', '/') === 'electron/installedMenu.ts') return false;
+  return ['cmd', 'reg', 'powershell', 'pwsh', 'bash', 'cscript', 'wscript'].includes(command);
 }
 
 function hasCall(node, name) {

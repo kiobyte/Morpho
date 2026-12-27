@@ -1,7 +1,9 @@
 // What the version for the Microsoft Store needs. Installing and starting it is up to scripts/test-store-package.mjs.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createPackage } from '@electron/asar';
+import JSZip from 'jszip';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -12,6 +14,33 @@ import { startMutaboServer } from '../dist-server/server/createApp.js';
 const require = createRequire(import.meta.url);
 const { parseStartupState } = require('../dist-electron/startupTask.js');
 const { build } = JSON.parse(await fs.readFile('package.json', 'utf-8'));
+
+it('distinguishes WACK string matches from new executable names and native launch imports', async (t) => {
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-wack-'));
+  t.after(() => fs.rm(work, { recursive: true, force: true }));
+  const appx = path.join(work, 'test.appx');
+  const messages = path.join(work, 'messages.txt');
+  const dir = path.join(work, 'source');
+  await fs.mkdir(dir);
+  const api = (file) => `File app\\${file} contains a reference to a "Launch Process" related API kernel32.dll!CreateProcessW`;
+  const word = (name) => `File app.asar contains a blocked executable reference to "${name}".`;
+  const check = async (code, findings) => {
+    await fs.writeFile(path.join(dir, 'app.js'), code);
+    const asar = path.join(work, 'app.asar');
+    await createPackage(dir, asar);
+    const zip = new JSZip().file('app/resources/app.asar', await fs.readFile(asar));
+    await fs.writeFile(appx, await zip.generateAsync({ type: 'nodebuffer' }));
+    await fs.writeFile(messages, findings.join('\r\n'));
+    return spawnSync(process.execPath, ['scripts/trace-store.mjs', appx, messages], { encoding: 'utf8', timeout: 30_000 });
+  };
+  const reviewed = [api('Mutabo.exe'), word('cmd.exe'), word('cmd')];
+  const normal = await check('const cmd = data.cmd; // colours in cmd.exe', reviewed);
+  assert.equal(normal.status, 0, normal.stderr);
+  assert.match(normal.stdout, /app\.js.+colours in cmd\.exe/);
+  const changed = await check('spawn("cmd.exe", args)', [...reviewed, api('new.dll'), word('powershell.exe')]);
+  assert.equal(changed.status, 1);
+  for (const error of ['app.js refers to cmd.exe', 'new.dll', 'powershell.exe']) assert.ok(changed.stderr.includes(error), changed.stderr);
+});
 
 it('keeps production JavaScript chunks within the 500 kB Vite warning threshold', async () => {
   const dir = path.join('dist', 'assets');

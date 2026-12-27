@@ -1,10 +1,19 @@
 // WACK gives a basename and a string, even for a whole ASAR. Find examples for human review.
-// This is diagnostic only. A byte sequence by itself cannot tell us that a program was started.
+// A short byte sequence by itself cannot tell us that a program was started.
 import { extractFile, listPackage, statFile } from '@electron/asar';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
+import ts from 'typescript';
+
+// These are actual imports in the upstream Electron and sharp distributions. Never allow an
+// additional process launcher just because the total number of WACK messages went down.
+const processImports = new Set([
+  'app/mutabo.exe',
+  'app/resources/app.asar.unpacked/node_modules/@img/sharp-win32-x64/lib/libvips-42.dll',
+]);
+const review = new Set();
 
 function examples(data, token) {
   const contexts = [];
@@ -30,19 +39,44 @@ function report(name, data, tokens) {
   }
 }
 
-async function traceAsar(file, tokens) {
+// An executable in a library comment is informational. A new string literal merits review.
+function mentionsCmd(name, code) {
+  if (!/\bcmd\.exe\b/i.test(code)) return false;
+  const source = ts.createSourceFile(name, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+  const contains = (node) => {
+    if ((ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) && /\bcmd\.exe\b/i.test(node.text)) return true;
+    return ts.forEachChild(node, contains);
+  };
+  return contains(source);
+}
+
+function traceAsar(file, tokens) {
   for (const entry of listPackage(file)) {
     const name = entry.slice(1);
     const info = statFile(file, name, false);
     if (info.unpacked || !('offset' in info)) continue;
-    report(name, extractFile(file, name), tokens);
+    const data = extractFile(file, name);
+    report(name, data, tokens);
+    if (/\.[cm]?js$/i.test(name) && mentionsCmd(name, data.toString())) review.add(name + ' refers to cmd.exe');
   }
 }
 
 const [, , appx, messages] = process.argv;
 const findings = new Map();
-for (const [, file, token] of (await fs.readFile(messages, 'utf8')).matchAll(/File (.+?) contains a blocked executable reference to "([^"]+)"/g)) {
+for (const line of (await fs.readFile(messages, 'utf8')).split(/\r?\n/).filter(Boolean)) {
+  const api = /^File (.+?) contains a reference to a "Launch Process" related API (.+)$/i.exec(line);
+  if (api) {
+    if (!processImports.has(api[1].replaceAll('\\', '/').toLowerCase()) || !/^kernel32\.dll!CreateProcessW$/i.test(api[2])) review.add(line);
+    continue;
+  }
+  const match = /^File (.+?) contains a blocked executable reference to "([^"]+)"/i.exec(line);
+  if (!match) {
+    review.add(line);
+    continue;
+  }
+  const [, file, token] = match;
   const key = path.win32.basename(file).toLowerCase();
+  if (/\.exe$/i.test(token) && !(token.toLowerCase() === 'cmd.exe' && ['app.asar', 'mutabo.exe'].includes(key))) review.add(line);
   if (!findings.has(key)) findings.set(key, new Set());
   findings.get(key).add(token);
 }
@@ -61,9 +95,13 @@ if (findings.size) {
     try {
       const file = path.join(work, base);
       await fs.writeFile(file, data);
-      await traceAsar(file, tokens);
+      traceAsar(file, tokens);
     } finally {
       await fs.rm(work, { recursive: true, force: true });
     }
   }
+}
+if (review.size) {
+  for (const finding of review) console.error('Review this executable reference:', finding);
+  process.exitCode = 1;
 }
