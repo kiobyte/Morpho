@@ -379,7 +379,7 @@ function Toast({ toast, onClose }: { toast: ToastMessage | null; onClose: () => 
   const Symbol = toast?.tone === 'success' ? CheckCircle : toast?.tone === 'error' ? WarningCircle : Info;
   return (
     <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[66px] z-[60] flex justify-center px-6">
-      <AnimatePresence mode="popLayout" onExitComplete={() => requestAnimationFrame(() => giveFocusBack(null))}>
+      <AnimatePresence mode="popLayout" onExitComplete={() => requestAnimationFrame(() => !layerOpen() && giveFocusBack(null))}>
         {toast && (
           <motion.div
             key={toast.message}

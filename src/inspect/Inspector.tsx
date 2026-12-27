@@ -69,10 +69,11 @@ export function Inspector({ item, conv, live, near, onClose, onGoConvert }: Insp
   useEffect(() => {
     if (!shown) return;
     const before = document.activeElement as HTMLElement | null;
-    box.current?.focus({ preventScroll: true });
+    const layer = box.current;
+    layer?.focus({ preventScroll: true });
     return () => {
       stage.cover(false);
-      giveFocusBack(before);
+      giveFocusBack(before, layer);
     };
   }, [shown]);
   // It unfolds out of the form, and folds up into it again

@@ -37,9 +37,10 @@ const Items = createContext<UploadedFileItem[]>([]);
 export function FileList({ conv, selected, height, reaching, onAdd, onMade }: FileListProps) {
   const { items, reorderItems } = conv;
   const failed = items.filter((i) => i.status === 'error').length;
-  // Nothing changes places while files are being converted. Their own order stays, and is that of a PDF they are combined into
+  // Until they are done, and nothing changes places while files are being converted. The order of the list itself stays, and
+  // is that of a PDF they are combined into
   const front = useRef<ReadonlySet<string>>(new Set());
-  if (!items.some(isBusy)) front.current = new Set(items.filter((i) => i.status === 'error').map((i) => i.id));
+  if (!items.some(isBusy)) front.current = new Set(items.filter((i) => i.status === 'error' || (front.current.has(i.id) && i.status !== 'done')).map((i) => i.id));
   const shown = useMemo(() => withFirst(items, front.current), [items]);
   // Stays the same array until files come, go or change places
   const order = useRef<string[]>([]);

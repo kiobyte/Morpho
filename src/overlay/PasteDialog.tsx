@@ -34,7 +34,6 @@ export function PasteDialog({ open, onClose, onSubmit }: PasteDialogProps) {
   return (
     <Dialog open={open} title={tr('粘贴文字或代码', 'Paste text or code')} width={620} onClose={onClose}>
       <textarea
-        autoFocus
         rows={11}
         spellCheck={false}
         aria-label={tr('内容', 'Content')}
