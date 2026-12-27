@@ -1,0 +1,11 @@
+import fs from 'node:fs/promises'; import path from 'node:path';
+const root = process.argv[2]; const { createConverter } = await import(path.join(root, 'tests/helpers/convert.mjs')); const c = await createConverter('t'); const X = await import(path.join(root, 'node_modules/xlsx/xlsx.mjs')).catch(() => null);
+const show = async (label, name, content, to = 'json') => { try { const r = await c.convert(name, content, to); console.log(`${label.padEnd(34)} ${r.text.replace(/\s+/g, ' ').slice(0, 150)}${r.warnings?.length ? '   !! ' + r.warnings.join(' | ').slice(0, 90) : ''}`); } catch (e) { console.log(`${label.padEnd(34)} REFUSED ${e.message.slice(0, 130)}`); } };
+const body = '姓名,语文,数学\n张三,90,80\n李四,70,60\n';
+for (const t of ['学生成绩表', '员工花名册', '库存', '2024年销售表', '销售数据', '值班安排', '工资表（单位：元）', 'Sales', 'Employee list', 'Q3 results', 'Inventory']) await show(`title ${t}`, 't.csv', `${t},,\n${body}`);
+await show('title 学生成绩表, blank line', 't.csv', `学生成绩表,,\n,,\n${body}`);
+await show('years as columns', 'y.csv', '销售报表,,\n产品,2023,2024\n笔,1,2\n');
+await show('quoted word first, tsv', 'q.tsv', 'id\ttext\n1\t"Hello" he said\n2\tfine\n'); await show('quoted word first, csv', 'q.csv', 'id,text\n1,"Smith" and "Jones"\n2,fine\n');
+await show('inches', 'i.csv', 'id,size\n1,5" pipe\n2,6" pipe\n'); await show('space before quote', 's.csv', 'id,text\n1, "a, b"\n2,c\n'); await show('last line open quote', 'l.csv', 'id,text\n1,a\n2,"b\n');
+await show('orders ndjson', 'o.json', '{"code":0,"message":"ok","data":[{"id":1},{"id":2}]}', 'ndjson'); await show('orders csv', 'o.json', '{"code":0,"message":"ok","data":[{"id":1},{"id":2}]}', 'csv');
+process.exit(0);

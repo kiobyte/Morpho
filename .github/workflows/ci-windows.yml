@@ -21,18 +21,10 @@ permissions:
   contents: read
 
 jobs:
-  repeat:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { label: main, ref: 78750d0 }
-          - { label: fixes, ref: claude/funny-cerf-r7rmcu-fixes }
-          - { label: fixes-suite, ref: claude/funny-cerf-r7rmcu-fixes }
-          - { label: main-suite, ref: 78750d0 }
-    name: ${{ matrix.label }}
+  compare:
+    name: compare
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     env:
       npm_config_node_linker: hoisted
     steps:
@@ -44,16 +36,14 @@ jobs:
         with: { node-version: 22, cache: pnpm }
       - shell: pwsh
         run: |
-          Copy-Item scripts/large.mjs $env:RUNNER_TEMP
-          git checkout -q ${{ matrix.ref }}
-          if ($LASTEXITCODE) { git checkout -q origin/${{ matrix.ref }} }
-          git log --oneline -1
-          pnpm install --frozen-lockfile
-          npx tsc -p tsconfig.server.json
-          Copy-Item $env:RUNNER_TEMP/large.mjs scripts/
-      - if: ${{ !endsWith(matrix.label, 'suite') }}
-        run: node scripts/large.mjs 5 ${{ matrix.label }}
-      - if: ${{ endsWith(matrix.label, 'suite') }}
-        shell: bash
+          Copy-Item scripts/watch.mjs $env:RUNNER_TEMP
+          foreach ($v in @(@('main','3aa2701'), @('pr14','43ec14f'))) {
+            git worktree add -q --detach "../$($v[0])" $v[1]
+            Push-Location "../$($v[0])"; git log --oneline -1; pnpm install --frozen-lockfile | Select-Object -Last 1; npx tsc -p tsconfig.server.json; Pop-Location
+          }
+      - shell: bash
         run: |
-          for i in 1 2 3 4 5 6; do node --test tests/watch-rules.test.mjs > out.txt 2>&1 || true; echo "SUITE ${{ matrix.label }} $i: $(grep -E '^# (pass|fail)' out.txt | tr '\n' ' ') $(grep -E '^ +not ok' out.txt | tr '\n' ' ')"; grep -A12 -E '^ +not ok' out.txt || true; done
+          W=$(cygpath -m "$RUNNER_TEMP")/watch.mjs
+          for r in "main main" "pr14 pr14" "main pr14"; do set -- $r; (node "$W" ../$1 ../$2 > out-$1-$2.txt 2>&1) & done; wait
+          ATTR="+P -U" node "$W" ../pr14 ../pr14 > out-pinned-pr14.txt 2>&1 || true
+          for f in out-*.txt; do sed "s/^/CMP $f: /" $f; done
