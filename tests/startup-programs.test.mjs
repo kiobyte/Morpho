@@ -4,6 +4,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -20,14 +21,15 @@ const office = ({ args }) => args[0] === '--version';
 const officeWorker = ({ args }) => args.includes('--convert-to');
 const probe = ({ args }) => args.includes('-show_streams');
 const ocr = ({ args }) => args.includes('probe') || args.includes('--list-langs');
+const reading = ({ args }) => args[0] === 'recognize' || args.includes('--psm');
 
 /** The programs that are looked for answer only when the test says so. */
 const started = [];
 const realSpawn = childProcess.spawn;
 childProcess.spawn = (command, args, options) => {
-  if (command !== 'taskkill' && ![ffmpeg, encoders, sevenZip, office, officeWorker, ocr, probe].some((which) => which({ args }))) return realSpawn(command, args, options);
+  if (command !== 'taskkill' && ![ffmpeg, encoders, sevenZip, office, officeWorker, ocr, reading, probe].some((which) => which({ args }))) return realSpawn(command, args, options);
   const program = Object.assign(new EventEmitter(), {
-    command, args, options, pid: 1000 + started.length, stdout: new EventEmitter(), stderr: new EventEmitter(),
+    command, args, options, pid: 1000 + started.length, stdout: new PassThrough(), stderr: new PassThrough(),
     kill() { this.killed = true; },
   });
   started.push(program);
@@ -131,6 +133,22 @@ describe('The programs on this computer at startup', () => {
   it('answers at once when the window waits for nothing that is still looked for', async () => {
     assert.deepEqual((await ask('?waiting=ffmpeg,nonsense')).looking, []);
     assert.deepEqual((await ask('?waiting=nonsense')).looking, []);
+  });
+
+  it('passes the image directly to the recognizer and preserves characters split across pipe reads', async () => {
+    const { recognizeImageFile } = await import('../dist-server/server/engines/ocrEngine.js');
+    const result = recognizeImageFile(path.resolve('assets/icon.png'), work);
+    const program = await until(() => started.find(reading));
+    const windows = process.platform === 'win32';
+    assert.equal(path.basename(program.command), windows ? 'win-ocr.exe' : 'tesseract');
+    assert.ok(!program.options.shell);
+    const text = '文字';
+    const bytes = Buffer.from(windows ? JSON.stringify({ ok: true, text }) : text);
+    const split = bytes.indexOf(text) + 1;
+    program.stdout.write(bytes.subarray(0, split));
+    program.stdout.end(bytes.subarray(split));
+    program.emit('close', 0);
+    assert.equal((await result).text, text);
   });
 
   it('stops the Office worker and releases its private profile on cancellation', async () => {

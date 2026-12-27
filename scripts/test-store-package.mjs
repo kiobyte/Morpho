@@ -150,7 +150,7 @@ public static class Menu {
   );
   return { title, icon, shown: state === 0 };
 }
-const chosen = [path.join(work, 'first one.json'), path.join(work, 'second.csv')];
+const chosen = [path.join(work, 'first one.json'), path.join(work, '第二个文件.csv')];
 const program = path.join(work, 'tool.exe');
 for (const file of [...chosen, program]) await fs.writeFile(file, '{"a": 1}');
 const entry = menuOf(chosen);
@@ -167,7 +167,7 @@ const listed = await until('the files from the menu', async () => {
   const rows = await run(`[...document.querySelectorAll('[data-file]')].map((row) => row.textContent)`);
   return rows.length > 1 && rows;
 });
-assert.ok(listed.length === 2 && listed[0].includes('first one.json') && listed[1].includes('second.csv'), `Not the files that were chosen: ${listed}`);
+assert.ok(listed.length === chosen.length && chosen.every((file, i) => listed[i].includes(path.basename(file))), `Not the files that were chosen: ${listed}`);
 
 // The Windows helpers, native libraries and programs that are fetched later all have to run from inside the package
 const caps = await run(`fetch('/api/capabilities').then((r) => r.json())`);

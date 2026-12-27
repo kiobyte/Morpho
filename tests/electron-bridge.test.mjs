@@ -14,10 +14,16 @@ describe('Electron Windows Explorer Bridge IPC', { skip: process.platform !== 'w
       const keys = await bridge.getKeysState([0x12, 0x51]);
       assert.equal(keys.ok, true);
       assert.ok(Array.isArray(keys.down));
+      assert.equal(keys.anyDown, keys.down.length > 0);
+      assert.equal(keys.allDown, keys.down.length === 2);
 
       const sel = await bridge.inspectSelection();
       assert.equal(sel.ok, true);
       assert.ok(['explorer', 'desktop', 'none'].includes(sel.source));
+      assert.ok(Array.isArray(sel.files) && sel.files.length <= sel.totalSelected);
+      assert.equal(sel.hasFoldersOnly, sel.totalSelected > 0 && !sel.files.length);
+      assert.equal(sel.rects.length % 4, 0);
+      assert.ok(Number.isInteger(sel.cursor.x) && Number.isInteger(sel.cursor.y));
     } finally {
       bridge.dispose();
     }

@@ -108,8 +108,9 @@ function runSubprocess(
 
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
-    proc.stdout.on('data', (d) => (stdout += d.toString('utf-8')));
-    proc.stderr.on('data', (d) => (stderr += d.toString('utf-8')));
+    // One JSON line can span multiple pipe reads, including in the middle of a UTF-8 character.
+    proc.stdout.setEncoding('utf8').on('data', (d) => (stdout += d));
+    proc.stderr.setEncoding('utf8').on('data', (d) => (stderr += d));
     proc.on('error', (err) => {
       if (settled) return;
       settled = true;
