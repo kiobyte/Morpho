@@ -14,7 +14,7 @@ import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import type { SkippedFile } from '../../shared/skippedFiles';
 import { plural, said, tr } from '../i18n/lang';
 import { askCapabilities } from '../utils/capabilities';
-import { readFiles, type Picked } from '../utils/readFiles';
+import { readFiles, type List, type Picked } from '../utils/readFiles';
 import { reasonOf } from '../utils/reason';
 import { runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
@@ -198,11 +198,8 @@ export function withTarget(item: UploadedFileItem, targetFormat: string, categor
   };
 }
 
-/** What did not work stands at the top, where it cannot be missed. */
-export function failedFirst(items: UploadedFileItem[]): UploadedFileItem[] {
-  const failed = items.filter((it) => it.status === 'error');
-  return failed.length === 0 ? items : [...failed, ...items.filter((it) => it.status !== 'error')];
-}
+/** For how long emptying the list can be taken back. */
+const UNDO_MS = 9000;
 
 /** The list as it was before it was emptied, ahead of what has come since. What was running then waits to be started again. */
 export const refilled = (before: UploadedFileItem[], since: UploadedFileItem[]): UploadedFileItem[] => [
@@ -231,6 +228,7 @@ export function useConverter() {
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
   const [history, setHistory] = useState<HistoryRecord[]>(() => loadPersistedHistory());
   // Counted, because a second selection can be read while a long one still is
   const [readings, setReadings] = useState(0);
@@ -249,7 +247,14 @@ export function useConverter() {
   const activeJobIdsRef = useRef<Map<string, string>>(new Map());
   const batchSeqRef = useRef<Map<string, number>>(new Map());
   const cancelledItemIdsRef = useRef<Set<string>>(new Set());
-  const emptiedRef = useRef(0);
+  /** The list that new files go to, and before it those that came back. */
+  const listsRef = useRef<List[]>([{ gone: false }]);
+  /** Brings back the list that was emptied last. */
+  const undoRef = useRef<{ run: () => void; until: number } | null>(null);
+  /** What a list that is gone would still have got. */
+  const unreadRef = useRef<Array<{ picked: Picked; target?: string }>>([]);
+  /** Whether the page goes along with the files as they are converted, and which one it is at. Picking another one ends that. */
+  const followRef = useRef<{ on: boolean; id: string | null }>({ on: false, id: null });
 
   const showToast = useCallback((message: string, tone: ToastMessage['tone'] = 'info', action?: ToastMessage['action']) => {
     setToast({ message: tone === 'error' ? said(message) : message, tone, action });
@@ -272,7 +277,7 @@ export function useConverter() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), toast.action ? 9000 : toast.tone === 'error' ? 7000 : 4000);
+    const t = window.setTimeout(() => setToast(null), toast.action ? UNDO_MS : toast.tone === 'error' ? 7000 : 4000);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -359,18 +364,18 @@ export function useConverter() {
   }, []);
 
   const addFiles = useCallback(
-    async (picked: Picked, explicitTarget?: string) => {
+    async (picked: Picked, explicitTarget?: string, more = false) => {
       setUploading(true);
       try {
-        let more = false;
-        const { files, skipped } = await readFiles(
+        const { files, skipped, rest } = await readFiles(
           picked,
           (batch) => {
             addItems(batch.map((f) => hydrateUploaded(f, explicitTarget)), more);
             more = true;
           },
-          emptiedRef
+          () => listsRef.current[listsRef.current.length - 1]
         );
+        if (rest) unreadRef.current.push({ picked: rest, target: explicitTarget });
         reportSkipped(files.length, skipped);
       } catch (err) {
         showToast(reasonOf(err, tr('没能读取文件', 'Could not read the files')), 'error');
@@ -598,9 +603,21 @@ export function useConverter() {
     });
   }, []);
 
+  /** Brings the emptied list back, once. Another message in its place does not take that away. */
+  const takeBack = useCallback((): boolean => {
+    const undo = undoRef.current;
+    undoRef.current = null;
+    if (!undo || Date.now() > undo.until) return false;
+    undo.run();
+    return true;
+  }, []);
+
   /** Makes room for the next files. */
   const startOver = useCallback(() => {
-    emptiedRef.current++;
+    for (const list of listsRef.current) list.gone = true;
+    listsRef.current = [{ gone: false }];
+    undoRef.current = null;
+    unreadRef.current = [];
     setConvertOnceRead(false);
     soundEngine.playClick(380);
     items.forEach((it) => stopJob(it.id));
@@ -612,17 +629,22 @@ export function useConverter() {
   /** Empties the list, which can be taken back for a few seconds. */
   const clearQueue = useCallback(() => {
     const numbers = new Map(batchSeqRef.current);
+    const lists = listsRef.current;
     startOver();
     if (items.length === 0) return;
-    const undo = () => {
+    const run = () => {
+      for (const list of lists) list.gone = false;
+      listsRef.current = [...lists, ...listsRef.current];
       batchSeqRef.current = new Map([...numbers, ...batchSeqRef.current]);
       setItems((prev) => refilled(items, prev));
       setSelectedId(selectedId);
-      setToast(null);
+      setToast((now) => (now?.action ? null : now));
       soundEngine.playSnap();
+      for (const { picked, target } of unreadRef.current.splice(0)) void addFiles(picked, target, true);
     };
-    showToast(tr(`清空了 ${items.length} 个文件`, `Took ${plural(items.length, 'file')} off the list`), 'info', { label: tr('撤销', 'Undo'), run: undo });
-  }, [items, selectedId, showToast, startOver]);
+    undoRef.current = { run, until: Date.now() + UNDO_MS };
+    showToast(tr(`清空了 ${items.length} 个文件`, `Took ${plural(items.length, 'file')} off the list`), 'info', { label: tr('撤销', 'Undo'), run: () => void takeBack() });
+  }, [addFiles, items, selectedId, showToast, startOver, takeBack]);
 
   const clearHistory = useCallback(() => {
     soundEngine.playClick(380);
@@ -863,9 +885,12 @@ export function useConverter() {
     [customOutputDir, namingTemplate, outputMode]
   );
 
-  /** Three at a time. Items that are cancelled or removed before their turn are left out. */
+  /** Three at a time. Items that are cancelled or removed before their turn are left out. `asked`: by the user, just now. */
   const convertQueue = useCallback(
-    async (targets: UploadedFileItem[]) => {
+    async (targets: UploadedFileItem[], asked: boolean) => {
+      const at = selectedIdRef.current;
+      const follow = { on: targets.length > 1 && (asked || targets.some((it) => it.id === at)), id: at };
+      followRef.current = follow;
       targets.forEach((item) => cancelledItemIdsRef.current.delete(item.id));
       const listed = itemsRef.current;
       // Without a result the numbers are in no name yet, and go by the order of the list as it is now
@@ -874,6 +899,8 @@ export function useConverter() {
       const queue = [...targets];
       const count = { done: 0, failed: 0, cancelled: 0 };
       const failures = new Set<string>();
+      /** How the last file that was begun ended: a run that was stopped as a whole ends with one that was cancelled. */
+      let last: keyof typeof count = 'cancelled';
       const worker = async () => {
         for (let item = queue.shift(); item; item = queue.shift()) {
           const { id } = item;
@@ -881,17 +908,16 @@ export function useConverter() {
           // As it is set now, which may not be how it was set when the run began
           const outcome = stopped ? 'cancelled' : await convertSingleItem(itemsRef.current.find((i) => i.id === id) ?? item);
           count[outcome]++;
+          if (!stopped) last = outcome;
           if (outcome === 'failed') failures.add(id);
         }
       };
       await Promise.all(Array.from({ length: 3 }, worker));
-      if (failures.size > 0 && targets.length > 1) {
-        setItems(failedFirst);
-        const first = itemsRef.current.find((it) => failures.has(it.id));
-        // Whoever is at another file by now is left there
-        if (first) setSelectedId((now) => (targets.some((it) => it.id === now) ? first.id : now));
-      }
-      return count;
+      // Whoever is at another file by now is left there
+      const first = follow.on && itemsRef.current.find((it) => failures.has(it.id));
+      if (first) setSelectedId(first.id);
+      follow.on = false;
+      return { ...count, stopped: last === 'cancelled' };
     },
     [convertSingleItem]
   );
@@ -915,7 +941,9 @@ export function useConverter() {
       )
     );
 
-    const { done, failed, cancelled } = await convertQueue(targets);
+    const list = listsRef.current[listsRef.current.length - 1];
+    const { done, failed, stopped } = await convertQueue(targets, true);
+    if (list.gone) return;
     if (failed > 0) {
       soundEngine.playClick(340);
       showToast(
@@ -924,7 +952,7 @@ export function useConverter() {
           : tr(`${failed} 个文件没有转换成功`, `${plural(failed, 'file')} could not be converted`),
         'error'
       );
-    } else if (done > 0 && cancelled === 0) {
+    } else if (done > 0 && !stopped) {
       soundEngine.playComplete();
     }
   }, [items, convertQueue, showToast, uploading]);
@@ -944,7 +972,7 @@ export function useConverter() {
     if (ready.length === 0) return;
     // Capabilities can change again before all of them had their turn
     setItems((prev) => prev.map((it) => (ready.some((r) => r.id === it.id) ? { ...it, status: 'queued', progress: 0, stageMessage: tr('排队中', 'Waiting') } : it)));
-    void convertQueue(ready);
+    void convertQueue(ready, false);
   }, [capabilities, convertQueue]);
 
   /** Tries other settings on a finished file. The new result takes the place of the one before. */
@@ -1166,6 +1194,7 @@ export function useConverter() {
     () => items.find((i) => i.id === selectedId) ?? items[0] ?? null,
     [items, selectedId]
   );
+  selectedIdRef.current = selectedItem?.id ?? null;
 
   return {
     capabilities,
@@ -1174,6 +1203,7 @@ export function useConverter() {
     selectedItem,
     selectedId,
     setSelectedId,
+    followRef,
     history,
     uploading,
     pdfToolboxBusy,
@@ -1202,6 +1232,7 @@ export function useConverter() {
     removeItem,
     reorderItems,
     clearQueue,
+    takeBack,
     startOver,
     clearHistory,
     removeHistory,

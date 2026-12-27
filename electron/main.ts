@@ -117,6 +117,8 @@ let quickSettings: QuickConvertSettings = {
 let overlayVisible = false;
 /** Something has been picked: from here on letting go of the keys must not close it. */
 let overlayKept = false;
+/** Files are being converted from it. That goes on after it has been closed, as long as its window is there. */
+let overlayWorks = false;
 let overlayOpenedAt = 0;
 let overlaySessionId = 0;
 /** The keys have been let go since it appeared, so pressing them again is meant to close it. */
@@ -836,6 +838,7 @@ async function createOverlayWindow(): Promise<void> {
   overlayWindow.on('closed', () => {
     overlayWindow = null;
     overlayRendererReady = false;
+    overlayWorks = false;
   });
 
   // The next press of the shortcut makes a new one
@@ -1140,7 +1143,7 @@ async function createMainWindow() {
 function readyWheel(): void {
   if (!quickSettings.enabled) {
     explorerBridge.dispose();
-    if (overlayWindow && !overlayWindow.isDestroyed() && !overlayVisible) overlayWindow.destroy();
+    if (overlayWindow && !overlayWindow.isDestroyed() && !overlayVisible && !overlayWorks) overlayWindow.destroy();
     return;
   }
   void createOverlayWindow().catch((err) => logStartup(`quick wheel: no window: ${err instanceof Error ? err.message : String(err)}`));
@@ -1319,9 +1322,6 @@ handleFromApp('mutabo:quick-update-settings', async (_ev, patch: Partial<QuickCo
 
 async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boolean> {
   if (!internalApiUrl) return false;
-  if (!overlayWindow || overlayWindow.isDestroyed()) {
-    await createOverlayWindow();
-  }
 
   let targetPaths = Array.isArray(customPaths) ? customPaths.filter((p) => p && existsSync(p)) : [];
   if (targetPaths.length === 0) {
@@ -1356,6 +1356,8 @@ async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boole
     sessionId
   );
 
+  // Last, because with the wheel turned off its window goes away a moment after it was closed
+  await createOverlayWindow();
   presentOverlay(payload, placement, false);
   return true;
 }
@@ -1378,6 +1380,12 @@ listenToApp('mutabo:quick-overlay-dismiss', () => {
 
 listenToApp('mutabo:quick-overlay-keep', () => {
   overlayKept = true;
+});
+
+listenToApp('mutabo:quick-overlay-works', (_ev, works: boolean) => {
+  overlayWorks = works === true;
+  // It may have been turned off in the meantime. What the window says about the end has to be seen first
+  if (!overlayWorks) setTimeout(() => !quickSettings.enabled && readyWheel(), 10_000);
 });
 
 listenToApp('mutabo:quick-overlay-open-in-main', (_ev, paths: string[]) => {

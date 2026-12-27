@@ -62,10 +62,20 @@ describe('Settings of the files in the list', () => {
   });
 
   it('puts the files that failed first and leaves the others in their order', async () => {
-    const { failedFirst } = await vite.ssrLoadModule('/src/hooks/useConverter.ts');
-    const list = [file('a', { status: 'done' }), file('b', { status: 'error' }), file('c'), file('d', { status: 'error' })];
-    assert.deepEqual(failedFirst(list).map((i) => i.id), ['b', 'd', 'a', 'c']);
-    assert.equal(failedFirst([list[0], list[2]]).length, 2);
+    const { withFirst, moveInOrder } = await vite.ssrLoadModule('/src/views/rows.ts');
+    const order = ['a', 'b', 'c', 'd', 'e'];
+    const failed = new Set(['b', 'd']);
+    const shown = withFirst(order.map((id) => ({ id })), failed).map((i) => i.id);
+    assert.deepEqual(shown, ['b', 'd', 'a', 'c', 'e']);
+    const all = [file('a'), file('c')];
+    assert.equal(withFirst(all, failed), all);
+
+    // Dragging one changes the order that the list goes back to, and only for that one
+    assert.deepEqual(moveInOrder(order, ['b', 'd', 'a', 'e', 'c'], 'e', failed), ['a', 'e', 'b', 'c', 'd']);
+    assert.deepEqual(moveInOrder(order, ['b', 'd', 'e', 'a', 'c'], 'e', failed), ['e', 'a', 'b', 'c', 'd'], 'the first of those that did not fail');
+    assert.deepEqual(moveInOrder(order, ['d', 'b', 'a', 'c', 'e'], 'd', failed), ['a', 'd', 'b', 'c', 'e']);
+    assert.deepEqual(moveInOrder(order, ['a', 'b', 'd', 'c', 'e'], 'a', failed), order, 'not above those that failed');
+    assert.deepEqual(moveInOrder(order, ['b', 'a', 'c', 'd', 'e'], 'b', new Set()), ['b', 'a', 'c', 'd', 'e']);
   });
 
   it('leaves damaged entries of the history out instead of failing on them', async () => {

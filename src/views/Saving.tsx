@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CaretUpDown, Check, FolderOpen } from '@phosphor-icons/react';
 import type { UploadedFileItem } from '../../shared/types';
 import { DEFAULT_NAMING_TEMPLATE, NAMING_TEMPLATE_PRESETS, formatOutputFilename, partsOfTemplate, templateFromWords, templateInWords } from '../../shared/namingTemplate';
@@ -72,13 +72,27 @@ function NameRule({ template }: { template: string }) {
 /** Where a rule is typed, in the words of the interface. */
 export function NamingField({ value, disabled, onChange }: { value: string; disabled?: boolean; onChange: (template: string) => void }) {
   const lang = getLang();
+  const input = useRef<HTMLInputElement>(null);
+  const shown = templateInWords(value, lang);
+  // A part that was typed in the other language is replaced as soon as it is complete, which would put the cursor at the end
+  const cursor = useRef<number>(null);
+  useLayoutEffect(() => {
+    if (cursor.current !== null) input.current?.setSelectionRange(cursor.current, cursor.current);
+    cursor.current = null;
+  }, [shown]);
   return (
     <input
+      ref={input}
       className="field font-mono text-[13px]"
       disabled={disabled}
-      value={templateInWords(value, lang)}
+      value={shown}
       placeholder={templateInWords(DEFAULT_NAMING_TEMPLATE, lang)}
-      onChange={(e) => onChange(templateFromWords(e.target.value))}
+      onChange={({ target }) => {
+        const next = templateFromWords(target.value);
+        const before = target.value.slice(0, target.selectionStart ?? undefined);
+        cursor.current = templateInWords(next, lang) === target.value ? null : templateInWords(templateFromWords(before), lang).length;
+        onChange(next);
+      }}
     />
   );
 }

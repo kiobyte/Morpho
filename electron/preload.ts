@@ -44,6 +44,7 @@ export interface MutaboDesktopAPI {
   quickOverlayReady: () => void;
   quickOverlayDismiss: () => void;
   quickOverlayKeep: () => void;
+  quickOverlayWorks: (works: boolean) => void;
   quickOverlayOpenInMain: (paths: string[]) => void;
   quickOverlayNotifyConverted: (data: {
     files: QuickInspectFile[];
@@ -97,6 +98,7 @@ const api: MutaboDesktopAPI = {
   quickOverlayReady: () => ipcRenderer.send('mutabo:quick-overlay-ready'),
   quickOverlayDismiss: () => ipcRenderer.send('mutabo:quick-overlay-dismiss'),
   quickOverlayKeep: () => ipcRenderer.send('mutabo:quick-overlay-keep'),
+  quickOverlayWorks: (works) => ipcRenderer.send('mutabo:quick-overlay-works', works),
   quickOverlayOpenInMain: (paths) => ipcRenderer.send('mutabo:quick-overlay-open-in-main', paths),
   quickOverlayNotifyConverted: (data) => ipcRenderer.send('mutabo:quick-overlay-converted', data),
   onLoadNativePaths: (cb) => {

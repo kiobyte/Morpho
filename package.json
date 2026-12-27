@@ -39,6 +39,7 @@
     "npmRebuild": false,
     "electronLanguages": [
       "zh-CN",
+      "zh-TW",
       "en-US"
     ],
     "compression": "normal",

@@ -77,6 +77,8 @@ export function QuickOverlay() {
   /** The session on screen. A conversion can go on after its window has been closed, and must not show up in the next one. */
   const current = useRef<number | null>(null);
   const stop = useRef<(() => void) | null>(null);
+  /** How many conversions are under way: another one can be started while the last one goes on unseen. */
+  const works = useRef(0);
 
   const dismiss = useCallback(() => {
     clearTimeout(timer.current);
@@ -137,6 +139,7 @@ export function QuickOverlay() {
     busy.current = true;
     // From here on letting go of the keys must not close it
     window.mutaboDesktop?.quickOverlayKeep();
+    window.mutaboDesktop?.quickOverlayWorks(++works.current > 0);
     // Among several formats some files can be what is wanted already. A preset does more than change the format
     const mixed = new Set(wanted.map((j) => j.file.sourceFormat)).size > 1;
     const jobs = wanted.filter(({ file, action }) => !mixed || action.preset || file.sourceFormat !== action.format);
@@ -191,6 +194,11 @@ export function QuickOverlay() {
     if (state.results.length > 0) {
       window.mutaboDesktop?.quickOverlayNotifyConverted({ files: jobs.filter((_, i) => outcome[i]).map((j) => j.file), results: state.results });
     }
+    if (!onScreen() && !stopped) {
+      const { title, detail } = summary(state);
+      new Notification(title, { body: detail });
+    }
+    window.mutaboDesktop?.quickOverlayWorks(--works.current > 0);
     if (stopped) return;
     show();
     if (state.results.length > 0) soundEngine.playComplete();
@@ -198,9 +206,6 @@ export function QuickOverlay() {
       stop.current = null;
       busy.current = false;
       closeIn(state.failed.length > 0 || movedElsewhere(state) ? 7000 : 2200);
-    } else {
-      const { title, detail } = summary(state);
-      new Notification(title, { body: detail });
     }
   };
 

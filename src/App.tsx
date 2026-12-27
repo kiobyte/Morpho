@@ -15,7 +15,7 @@ import { PasteDialog } from './overlay/PasteDialog';
 import { ErrorBoundary } from './ui/ErrorBoundary';
 import { TitleBar, type Page } from './ui/TitleBar';
 import { IconButton, isComposing, isTyping } from './ui/controls';
-import { layerOpen } from './ui/layers';
+import { giveFocusBack, layerOpen } from './ui/layers';
 import { TOSS } from './ui/motion';
 import { Convert } from './views/Convert';
 import { Empty } from './views/Empty';
@@ -146,9 +146,8 @@ export function App() {
       if (e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearching((v) => !v);
-      } else if (e.key.toLowerCase() === 'z' && !e.shiftKey && !isTyping(e.target) && latest.current.conv.toast?.action) {
+      } else if (e.key.toLowerCase() === 'z' && !e.shiftKey && !isTyping(e.target) && latest.current.conv.takeBack()) {
         e.preventDefault();
-        latest.current.conv.toast.action.run();
       } else if (e.key === 'Enter' && latest.current.page === 'convert' && !layerOpen()) {
         e.preventDefault();
         if (!latest.current.conv.items.some(isBusy)) void latest.current.conv.convertAllPending();
@@ -288,6 +287,14 @@ export function App() {
     }
   };
 
+  // The first file and the last one take the whole page away, and with it the button that was pressed
+  const empty = conv.items.length === 0;
+  const wasEmpty = useRef(empty);
+  useEffect(() => {
+    if (wasEmpty.current !== empty) giveFocusBack(null);
+    wasEmpty.current = empty;
+  }, [empty]);
+
   const near = page === 'convert' && Boolean(conv.capabilities);
   // The desktop window takes this for the strip that shows while it is being made larger
   const strip = near ? '#06070d' : dark ? '#050506' : '#eceef2';
@@ -372,7 +379,7 @@ function Toast({ toast, onClose }: { toast: ToastMessage | null; onClose: () => 
   const Symbol = toast?.tone === 'success' ? CheckCircle : toast?.tone === 'error' ? WarningCircle : Info;
   return (
     <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 top-[66px] z-[60] flex justify-center px-6">
-      <AnimatePresence mode="popLayout">
+      <AnimatePresence mode="popLayout" onExitComplete={() => requestAnimationFrame(() => giveFocusBack(null))}>
         {toast && (
           <motion.div
             key={toast.message}
@@ -380,7 +387,7 @@ function Toast({ toast, onClose }: { toast: ToastMessage | null; onClose: () => 
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -20, scale: 0.92, transition: { duration: 0.15 } }}
             transition={{ ...TOSS, opacity: { duration: 0.14 } }}
-            className="pointer-events-auto flex max-w-[640px] items-center gap-2.5 rounded-[22px] bg-ink py-2.5 pl-4 pr-2 text-sheet shadow-[var(--lift)]"
+            className="toast pointer-events-auto flex max-w-[640px] items-center gap-2.5 rounded-[22px] bg-ink py-2.5 pl-4 pr-2 text-sheet shadow-[var(--lift)]"
           >
             <Symbol size={18} weight="fill" className="shrink-0" />
             <span className="copyable">{toast.message}</span>
@@ -388,6 +395,8 @@ function Toast({ toast, onClose }: { toast: ToastMessage | null; onClose: () => 
               <button
                 type="button"
                 onClick={toast.action.run}
+                title="Ctrl+Z"
+                aria-keyshortcuts="Control+Z"
                 className="min-h-7 shrink-0 rounded-full bg-[color-mix(in_srgb,currentColor_18%,transparent)] px-3 font-semibold transition-colors hover:bg-[color-mix(in_srgb,currentColor_30%,transparent)]"
               >
                 {toast.action.label}

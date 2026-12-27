@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useEffect, useRef, useState, type SyntheticEvent } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence, Reorder, motion, useIsPresent, usePresenceData } from 'motion/react';
 import { FilePdf, Plus, Trash, Warning, X } from '@phosphor-icons/react';
@@ -11,7 +11,7 @@ import { CheckMark, Choice, IconButton, Setting } from '../ui/controls';
 import { Popover } from '../ui/layers';
 import { Digits, EASE, SETTLE } from '../ui/motion';
 import { describeChange, formatBytes } from '../utils/formatUtils';
-import { ROW, firstRow, moveTo, rowsNear } from './rows';
+import { ROW, firstRow, moveInOrder, moveTo, rowsNear, withFirst } from './rows';
 
 interface FileListProps {
   conv: Converter;
@@ -35,11 +35,21 @@ export const pictureOf = (format: string, category: string, previewUrl: string |
 const Items = createContext<UploadedFileItem[]>([]);
 
 export function FileList({ conv, selected, height, reaching, onAdd, onMade }: FileListProps) {
-  const { items } = conv;
+  const { items, reorderItems } = conv;
+  const failed = items.filter((i) => i.status === 'error').length;
+  // Nothing changes places while files are being converted. Their own order stays, and is that of a PDF they are combined into
+  const front = useRef<ReadonlySet<string>>(new Set());
+  if (!items.some(isBusy)) front.current = new Set(items.filter((i) => i.status === 'error').map((i) => i.id));
+  const shown = useMemo(() => withFirst(items, front.current), [items]);
   // Stays the same array until files come, go or change places
   const order = useRef<string[]>([]);
-  const failed = items.filter((i) => i.status === 'error').length;
-  if (items.length !== order.current.length || items.some((item, i) => item.id !== order.current[i])) order.current = items.map((i) => i.id);
+  if (shown.length !== order.current.length || shown.some((item, i) => item.id !== order.current[i])) order.current = shown.map((i) => i.id);
+  const latest = useRef(items);
+  latest.current = items;
+  const reorder = useCallback(
+    (moved: string, next: string[]) => reorderItems(moveInOrder(latest.current.map((i) => i.id), next, moved, front.current)),
+    [reorderItems]
+  );
 
   return (
     <div className="panel rise from-left relative z-10 flex max-h-full w-[264px] shrink-0 flex-col self-start">
@@ -56,8 +66,8 @@ export function FileList({ conv, selected, height, reaching, onAdd, onMade }: Fi
           {tr('添加', 'Add')}
         </button>
       </div>
-      <Items.Provider value={items}>
-        <Rows ids={order.current} selected={selected.id} height={height} onSelect={conv.setSelectedId} onRemove={conv.removeItem} onReorder={conv.reorderItems} />
+      <Items.Provider value={shown}>
+        <Rows ids={order.current} selected={selected.id} height={height} onSelect={conv.setSelectedId} onRemove={conv.removeItem} onReorder={reorder} />
       </Items.Provider>
       <AnimatePresence>
         {reaching && (
@@ -83,7 +93,7 @@ interface RowsProps {
   height: number;
   onSelect: (id: string) => void;
   onRemove: (id: string) => void;
-  onReorder: (ids: string[]) => void;
+  onReorder: (moved: string, ids: string[]) => void;
 }
 
 const fileAt = (e: SyntheticEvent) => (e.target as Element).closest<HTMLElement>('[data-file]')?.dataset.file;
@@ -104,7 +114,7 @@ const Rows = memo(function Rows({ ids, selected, height, onSelect, onRemove, onR
   }, [ids]);
 
   const at = ids.indexOf(selected);
-  // What failed is put there and chosen, see failedFirst()
+  // What failed stands there and is chosen
   useEffect(() => {
     if (at === 0) list.current?.scrollTo({ top: 0 });
   }, [at]);
@@ -119,7 +129,7 @@ const Rows = memo(function Rows({ ids, selected, height, onSelect, onRemove, onR
       as="ul"
       axis="y"
       values={ids}
-      onReorder={(next) => onReorder(pressed === undefined ? next : moveTo(ids, pressed, next.indexOf(pressed)))}
+      onReorder={(next) => pressed !== undefined && onReorder(pressed, moveTo(ids, pressed, next.indexOf(pressed)))}
       role="listbox"
       aria-label={tr('文件', 'Files')}
       className="edge-fade relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-2 [scrollbar-width:none]"
@@ -136,7 +146,7 @@ const Rows = memo(function Rows({ ids, selected, height, onSelect, onRemove, onR
           const next = at + step;
           if (next < 0 || next >= ids.length) return;
           if (e.altKey) {
-            onReorder(moveTo(ids, selected, next));
+            onReorder(selected, moveTo(ids, selected, next));
           } else {
             onSelect(ids[next]);
             focusRow(ids[next]);
@@ -187,6 +197,8 @@ interface FileRowProps extends Pick<RowsProps, 'onSelect' | 'onRemove'> {
 function FileRow({ id, place, of, gap, fresh, selected, onSelect, onRemove }: FileRowProps) {
   const present = useIsPresent();
   const ids = usePresenceData() as string[];
+  // Coming back to the window gives the focus back to the row that had it, which picks nothing
+  const leftWindow = useRef(false);
   // Only files that are removed fade out, not those that are scrolled away
   if (!present && (gap > 0 || ids.includes(id))) return null;
   const movable = of > 1;
@@ -203,7 +215,11 @@ function FileRow({ id, place, of, gap, fresh, selected, onSelect, onRemove }: Fi
       tabIndex={selected ? 0 : -1}
       data-file={id}
       onPointerDown={() => onSelect(id)}
-      onFocus={(e) => e.target === e.currentTarget && onSelect(id)}
+      onBlur={() => (leftWindow.current = !document.hasFocus())}
+      onFocus={(e) => {
+        if (e.target === e.currentTarget && !leftWindow.current) onSelect(id);
+        leftWindow.current = false;
+      }}
       title={movable ? tr('拖动可以调整顺序', 'Drag to change the order') : undefined}
       initial={fresh && { opacity: 0, x: -28 }}
       animate={{ opacity: 1, x: 0, transition: { duration: 0.42, ease: EASE, delay: Math.min(place, 12) * 0.035 } }}
