@@ -250,34 +250,32 @@ describe('Connections of the windows', () => {
     noListenersLeft();
   });
 
-  for (const route of ['/api/events', '/api/watch/events']) {
-    it(`cuts off who stopped reading ${route}, and nobody else`, async () => {
-      const page = await openWindow();
-      let received = 0;
-      const stop = page.listen((event) => event?.type === 'watch' && received++);
-      await until(() => inUse() === 1, 'the stream');
-      const hanging = net.connect(server.port, '127.0.0.1');
-      hanging.on('error', () => {});
-      hanging.write(`GET ${route} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`);
-      await new Promise((resolve) => hanging.once('data', resolve));
-      hanging.pause();
-      const farEnd = () => [...sockets].find((socket) => socket.remotePort === hanging.localPort);
-      await until(farEnd, 'the connection that hangs');
-      const far = farEnd();
+  it('cuts off who stopped reading, and nobody else', async () => {
+    const page = await openWindow();
+    let received = 0;
+    const stop = page.listen((event) => event?.type === 'watch' && received++);
+    await until(() => inUse() === 1, 'the stream');
+    const hanging = net.connect(server.port, '127.0.0.1');
+    hanging.on('error', () => {});
+    hanging.write(`GET /api/events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`);
+    await new Promise((resolve) => hanging.once('data', resolve));
+    hanging.pause();
+    const farEnd = () => [...sockets].find((socket) => socket.remotePort === hanging.localPort);
+    await until(farEnd, 'the connection that hangs');
+    const far = farEnd();
 
-      const activity = { id: 'wev-2', status: 'done', fileName: 'x'.repeat(256 * 1024) };
-      let most = 0;
-      let sent = 0;
-      while (!far.destroyed && sent < 400) {
-        server.watchManager.events.emit('activity', activity);
-        sent++;
-        most = Math.max(most, far.writableLength);
-        await until(() => received === sent, 'the event');
-      }
-      assert.ok(far.destroyed, 'still connected');
-      assert.ok(most < 1024 * 1024, `${most} bytes kept`);
-      stop();
-      hanging.destroy();
-    });
-  }
+    const activity = { id: 'wev-2', status: 'done', fileName: 'x'.repeat(256 * 1024) };
+    let most = 0;
+    let sent = 0;
+    while (!far.destroyed && sent < 400) {
+      server.watchManager.events.emit('activity', activity);
+      sent++;
+      most = Math.max(most, far.writableLength);
+      await until(() => received === sent, 'the event');
+    }
+    assert.ok(far.destroyed, 'still connected');
+    assert.ok(most < 1024 * 1024, `${most} bytes kept`);
+    stop();
+    hanging.destroy();
+  });
 });

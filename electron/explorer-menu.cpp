@@ -110,10 +110,10 @@ public:
     IFACEMETHODIMP GetState(IShellItemArray *items, BOOL, EXPCMDSTATE *state) override
     {
         *state = ECS_HIDDEN;
-        DWORD count = 0;
-        if (!items || FAILED(items->GetCount(&count)) || isTurnedOff()) return S_OK;
+        DWORD selected = 0;
+        if (!items || FAILED(items->GetCount(&selected)) || isTurnedOff()) return S_OK;
         // The menu waits for this. Whoever selects more than that many has one of them at the start
-        for (DWORD i = 0; i < count && i < 50; i++)
+        for (DWORD i = 0; i < selected && i < 50; i++)
         {
             if (!isKnown(pathAt(items, i))) continue;
             *state = ECS_ENABLED;
@@ -123,10 +123,10 @@ public:
     }
     IFACEMETHODIMP Invoke(IShellItemArray *items, IBindCtx *) override
     {
-        DWORD count = 0;
-        if (!items || FAILED(items->GetCount(&count))) return E_INVALIDARG;
+        DWORD selected = 0;
+        if (!items || FAILED(items->GetCount(&selected))) return E_INVALIDARG;
         std::wstring paths;
-        for (DWORD i = 0; i < count; i++)
+        for (DWORD i = 0; i < selected; i++)
         {
             const std::wstring path = pathAt(items, i);
             if (!path.empty()) paths += path + L"\n";

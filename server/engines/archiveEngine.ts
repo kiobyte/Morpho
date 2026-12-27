@@ -410,7 +410,7 @@ interface SevenZipListing {
   locked: Array<{ path: string; size: number }>;
 }
 
-async function listWithSevenZip(archivePath: string, password?: string, codePage: string[] = []): Promise<SevenZipListing> {
+export async function listWithSevenZip(archivePath: string, password?: string, codePage: string[] = []): Promise<SevenZipListing> {
   const cmd = await resolveSevenZipCommand();
   const { stdout } = await runSevenZip(cmd, ['l', '-slt', ...passwordArgs(password), ...codePage, '--', archivePath], undefined, undefined, password);
   const entries: ArchiveEntryInfo[] = [];

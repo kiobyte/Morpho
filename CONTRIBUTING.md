@@ -30,7 +30,7 @@ pnpm install
 | --- | --- |
 | `src/` | 界面。`views/` 是各个页面，`inspect/` 是查看和对比结果，`overlay/` 是快转盘等浮层，`ui/` 是通用控件 |
 | `src/form/` | 鳞片画面。`stage.ts` 决定什么时候画什么，`field.ts` 让翅膀铺满窗口，`layouts.ts` 排出蝴蝶和各种格式的形体，`looks.ts` 把文字和声音画成图，`swarm.ts` 负责运动，`scaleRenderer.ts` 用 WebGL2 绘制，`flatRenderer.ts` 在没有 WebGL2 时代替它 |
-| `server/` | 本地引擎。`registry/` 是格式表和文件识别，`engines/` 是各类转换，`createApp.ts` 是接口 |
+| `server/` | 本地引擎。`registry/` 是格式表和文件识别，`engines/` 是各类转换，`createApp.ts` 和 `routes/` 是接口 |
 | `shared/` | 界面和引擎共用的类型、预设、命名模板、流水线步骤 |
 | `electron/` | 桌面外壳：窗口、托盘、快转盘，以及读取资源管理器选中项的 PowerShell 脚本 |
 | `cli/` | [命令行](docs/CLI.md) |
@@ -40,7 +40,7 @@ pnpm install
 
 **安全**
 
-- 不要放开跨域。`createApp.ts` 里的 Host 白名单、来源检查和 `X-Mutabo-Token` 校验要保留。
+- 不要放开跨域。`localOnly.ts` 里的 Host 白名单、来源检查和 `X-Mutabo-Token` 校验要保留。
 - 任务、规则和预设的 ID 要先通过白名单校验。写盘和解压前要确认目标路径没有越出允许的文件夹，也不能借符号链接绕出去。
 - 预览接口要保留 `nosniff` 和 `Content-Security-Policy: sandbox`。HTML 转 PDF 前必须经过清理，打印它的隐藏页面（`electron/documentPrinter.ts`）不能联网、运行脚本或读取别的文件。
 

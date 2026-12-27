@@ -50,6 +50,8 @@ const WINDOW_SETTINGS_FILE = 'window-settings.json';
  * would be forgotten each time. Below the range Windows hands out by itself.
  */
 const ENGINE_PORT = 38471;
+/** Where the page comes from while working on it, see `pnpm dev`. A finished program only shows its own. */
+const DEV_URL = app.isPackaged ? undefined : process.env.MUTABO_DEV_URL;
 const PROJECT_PAGES = 'https://github.com/kiobyte/Morpho/';
 
 /**
@@ -57,7 +59,7 @@ const PROJECT_PAGES = 'https://github.com/kiobyte/Morpho/';
  * name: up to 2.2.0 it was Morpho, and up to 2.0.1 the folder had the name of the package. While an older version is still
  * running, its folder stays where it is.
  */
-function useNamedDataFolder(): void {
+function settleDataFolder(): void {
   const named = (name: string) => path.join(app.getPath('appData'), name);
   const folder = named('Mutabo');
   const old = ['Morpho', 'morpho-converter-factory'].map(named).find((dir) => existsSync(dir));
@@ -76,7 +78,7 @@ function useNamedDataFolder(): void {
   }
   app.setPath('userData', folder);
 }
-useNamedDataFolder();
+settleDataFolder();
 
 /** Follows the language chosen in the window; until that is known, the language of the system. */
 let language: 'zh' | 'en' = 'en';
@@ -786,7 +788,7 @@ function registerQuickShortcut(): boolean {
 
 async function bootLocalEngine(): Promise<{ url: string; port: number }> {
   const projectRoot = resolveProjectRoot();
-  const isDev = Boolean(process.env.MUTABO_DEV_URL);
+  const isDev = Boolean(DEV_URL);
   const serverModulePath = path.join(projectRoot, 'dist-server', 'server', 'createApp.js');
   const mod = await nativeImport(pathToFileURL(serverModulePath).href);
   internalAuthToken = crypto.randomBytes(24).toString('hex');
@@ -984,7 +986,7 @@ async function createMainWindow() {
   logStartup('bootLocalEngine() starting');
   const engine = await bootLocalEngine();
   logStartup(`bootLocalEngine() ready at ${engine.url}`);
-  baseLoadUrl = process.env.MUTABO_DEV_URL || engine.url;
+  baseLoadUrl = DEV_URL || engine.url;
 
   const appIconPath = resolveAppIconPath();
   const areas = screen.getAllDisplays().map((display) => display.workArea);
@@ -1112,84 +1114,6 @@ async function createMainWindow() {
 
   await mainWindow.loadURL(baseLoadUrl);
   revealMainWindow('post-loadURL');
-
-  // Optional CI packaged-GUI smoke hook (only active when MUTABO_SMOKE_PING_FILE env var is explicitly set)
-  const smokePingFile = process.env.MUTABO_SMOKE_PING_FILE;
-  if (smokePingFile && mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      const probe = (await mainWindow.webContents.executeJavaScript(`
-        (async () => {
-          for (let i = 0; i < 40; i++) {
-            const root = document.getElementById('root');
-            if (root && root.childElementCount > 0) break;
-            await new Promise((r) => setTimeout(r, 100));
-          }
-          const capResp = await fetch('/api/capabilities');
-          const caps = capResp.ok ? await capResp.json() : null;
-          const smpResp = await fetch('/api/sample/sample-poster-png', { method: 'POST' });
-          const smp = smpResp.ok ? await smpResp.json() : null;
-          let webpSize = 0;
-          let pdfSize = 0;
-          if (smp && smp.file && smp.file.id) {
-            const outDir = ${JSON.stringify(path.join(os.tmpdir(), 'mutabo-gui-smoke-out'))};
-            const convResp = await fetch('/api/convert', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uploadId: smp.file.id,
-                targetFormat: 'webp',
-                outputMode: 'custom',
-                customOutputDir: outDir,
-              }),
-            });
-            if (convResp.ok) {
-              const conv = await convResp.json();
-              webpSize = conv?.result?.outputSize || 0;
-            }
-            const pdfResp = await fetch('/api/convert', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uploadId: smp.file.id,
-                targetFormat: 'pdf',
-                outputMode: 'custom',
-                customOutputDir: outDir,
-              }),
-            });
-            if (pdfResp.ok) {
-              const pdfConv = await pdfResp.json();
-              pdfSize = pdfConv?.result?.outputSize || 0;
-            }
-          }
-          return {
-            title: document.title,
-            rootChildren: document.getElementById('root')?.childElementCount || 0,
-            totalFormats: caps?.totalFormats || 0,
-            webpSize,
-            pdfSize,
-          };
-        })()
-      `)) as { title: string; rootChildren: number; totalFormats: number; webpSize: number; pdfSize: number };
-      const payload = {
-        pid: process.pid,
-        appVersion: app.getVersion(),
-        visible: mainWindow.isVisible(),
-        url: engine.url,
-        port: engine.port,
-        ...probe,
-      };
-      await fs.writeFile(smokePingFile, JSON.stringify(payload, null, 2), 'utf-8');
-      logStartup(`smoke ping written to ${smokePingFile}: ${JSON.stringify(payload)}`);
-      if (process.env.MUTABO_SMOKE_AUTO_QUIT === '1') {
-        setTimeout(() => {
-          app.quit();
-        }, 250);
-        return;
-      }
-    } catch (err) {
-      logStartup(`smoke probe error: ${err instanceof Error ? err.stack || err.message : String(err)}`);
-    }
-  }
 
   readyWheel();
 }
@@ -1573,15 +1497,13 @@ if (!gotSingleInstanceLock) {
       const detail = err instanceof Error ? err.stack || err.message : String(err);
       logStartup(`FATAL startup error: ${detail}`);
       console.error('[Mutabo Main] Fatal startup error:', err);
-      if (!process.env.MUTABO_SMOKE_PING_FILE) {
-        try {
-          dialog.showErrorBox(
-            say('Mutabo 没能启动', 'Mutabo could not start'),
-            `${err instanceof Error ? err.message : String(err)}\n\n${say('日志在这里：', 'The log is here: ')}${startupLogPath()}`
-          );
-        } catch {
-          // Ignore dialog error if Electron GUI is unavailable
-        }
+      try {
+        dialog.showErrorBox(
+          say('Mutabo 没能启动', 'Mutabo could not start'),
+          `${err instanceof Error ? err.message : String(err)}\n\n${say('日志在这里：', 'The log is here: ')}${startupLogPath()}`
+        );
+      } catch {
+        // Ignore dialog error if Electron GUI is unavailable
       }
       app.exit(1);
     });

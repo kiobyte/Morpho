@@ -11,7 +11,7 @@ const HEARTBEAT_MS = 20_000;
 const MAX_UNREAD_BYTES = 512 * 1024;
 
 /** One that stopped reading is cut off, or its events would pile up in memory. It can connect again. */
-export function openEventStream(res: Response): (event: unknown) => void {
+function openEventStream(res: Response): (event: unknown) => void {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');

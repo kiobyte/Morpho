@@ -24,7 +24,7 @@ import { FileList, isBusy, pictureOf } from './FileList';
 import { FormatWheel } from './FormatWheel';
 import { OptionsPanel } from './OptionsPanel';
 import { PresetMenu } from './PresetMenu';
-import { SavingRows, folderName, parentFolder } from './Saving';
+import { SavingRows, parentFolder } from './Saving';
 
 export interface ConvertProps {
   conv: Converter;

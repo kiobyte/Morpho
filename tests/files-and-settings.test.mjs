@@ -188,7 +188,7 @@ describe('Saving files and settings', { concurrency: true }, () => {
       assert.ok(result.warnings?.some((w) => w.includes(chosen)), JSON.stringify(result.warnings));
       assert.ok(await exists(result.savedPath));
 
-      const stream = await fetch(`${handle.url}/api/watch/events`);
+      const stream = await fetch(`${handle.url}/api/events`);
       const temporary = handle.manager.outputs.get(result.jobId).outputPath;
       assert.ok(await exists(temporary));
       const started = Date.now();
@@ -455,7 +455,7 @@ it('leaves user files in place if either end of a move is replaced during a retr
   for (const changed of [from, to]) {
     await fs.writeFile(from, 'original');
     const { ino } = await fs.stat(from);
-    const attempt = t.mock.method(fs, 'rename', async (src, dest) => {
+    const attempt = t.mock.method(fs, 'rename', async () => {
       await fs.writeFile(changed + '.new', 'userdata');
       await rename(changed + '.new', changed);
       throw Object.assign(new Error('file busy'), { code: 'EBUSY' });

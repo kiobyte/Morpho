@@ -29,6 +29,7 @@ function guessBomlessUtf16(buf: Buffer): 'utf-16le' | 'utf-16be' | null {
 }
 
 /** Letters outside today's alphabets, and accents without a letter. */
+// oxlint-disable-next-line no-misleading-character-class -- accents on their own are what it looks for
 const ODD_LETTER = /[\u013f\u0140\u0180-\u02ba\u02bd-\u0373\u03cf-\u03ff\u0460-\u052f\u0591-\u05c7]/;
 
 /** True when a few broken bytes (a truncated tail, one corrupt character) sit in otherwise sound text. */

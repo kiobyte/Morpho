@@ -34,7 +34,7 @@ export function BackgroundSwitches({ menu }: { menu?: boolean }) {
       )}
       {menu && settings.explorerMenu !== undefined && (
         <SwitchLine
-          label={tr('文件的右键菜单里有“用 Mutabo 转换”', '“Convert with Mutabo” in the menu of files')}
+          label={tr('文件的右键菜单里有“用 Mutabo 转换”', '"Convert with Mutabo" in the menu of files')}
           hint={tr('在资源管理器里右键点一个或多个文件，就能把它们加进来', 'Right-click one or more files in File Explorer to add them here')}
           checked={settings.explorerMenu}
           onChange={(explorerMenu) => change({ explorerMenu })}

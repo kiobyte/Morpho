@@ -5,7 +5,6 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { nanoid } from 'nanoid';
 import type {
-  ConversionOptions,
   ConversionResult,
   FileMetadata,
   PipelineDefinition,

@@ -13,7 +13,7 @@ import * as tar from 'tar';
 import * as XLSX from 'xlsx';
 
 import { detectSevenZip } from '../dist-server/server/engines/sevenZipLocator.js';
-import { inspectArchiveWithSevenZip } from '../dist-server/server/engines/archiveEngine.js';
+import { listWithSevenZip } from '../dist-server/server/engines/archiveEngine.js';
 import { detectOcrCapabilities } from '../dist-server/server/engines/ocrEngine.js';
 import { chooseOcrLanguage, joinEastAsianText } from '../dist-server/server/engines/ocrLanguage.js';
 import { prepareOcrTiles } from '../dist-server/server/engines/ocrTiles.js';
@@ -133,7 +133,7 @@ describe('Archives', () => {
   after(() => converter.dispose());
 
   async function names(file, format) {
-    if (format === '7z') return (await inspectArchiveWithSevenZip(file)).filter((e) => !e.isDir).map((e) => e.name);
+    if (format === '7z') return (await listWithSevenZip(file)).entries.filter((e) => !e.isDir).map((e) => e.name);
     if (format === 'zip') return Object.values((await JSZip.loadAsync(await fs.readFile(file))).files).filter((e) => !e.dir).map((e) => e.name);
     const found = [];
     await tar.list({ file, onEntry: (entry) => entry.type === 'File' && found.push(entry.path.replace(/^\.\//, '')) });

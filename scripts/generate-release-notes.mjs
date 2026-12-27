@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const [tag = 'v2.5.0', releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
+const [releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
 
 const resolvedReleaseDir = path.resolve(releaseDir);
 const entries = await fs.readdir(resolvedReleaseDir);

@@ -169,23 +169,30 @@ describe('Pipelines', () => {
     const { files } = await post('/api/register-paths', { paths: [big] });
     const events = new AbortController();
     const seen = [];
-    const progress = await fetch(`${server.url}/api/pipelines/progress/run-cancel`, { signal: events.signal });
+    const progress = await fetch(`${server.url}/api/events`, { signal: events.signal });
     const reading = (async () => {
       for await (const chunk of progress.body) seen.push(Buffer.from(chunk).toString());
     })().catch(() => {});
 
-    const running = post('/api/pipelines/run', {
-      uploadIds: [files[0].id],
-      steps: [{ id: 's1', type: 'image-convert', targetFormat: 'avif', options: { quality: 90 } }],
-      runId: 'run-cancel',
+    const { status } = await fetch(`${server.url}/api/pipelines/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Prefer: 'respond-async' },
+      body: JSON.stringify({
+        uploadIds: [files[0].id],
+        steps: [{ id: 's1', type: 'image-convert', targetFormat: 'avif', options: { quality: 90 } }],
+        runId: 'run-cancel',
+      }),
     });
+    assert.equal(status, 202);
     for (let i = 0; i < 100 && !/"percent":/.test(seen.join('')); i++) await new Promise((r) => setTimeout(r, 50));
     assert.match(seen.join(''), /"percent":\d/);
     const cancelledAt = Date.now();
     assert.equal((await post('/api/cancel/run-cancel', {})).cancelled, true);
-    const res = await running;
+    let res;
+    do res = await fetch(`${server.url}/api/answers/run-cancel`);
+    while (res.status === 202);
     assert.equal(res.status, 499);
-    assert.equal(res.cancelled, true);
+    assert.equal((await res.json()).cancelled, true);
     assert.ok(Date.now() - cancelledAt < 3000, 'cancelling took too long');
     assert.deepEqual((await fs.readdir(server.manager.tempRoot)).filter((name) => name.startsWith('pipe-')), []);
     events.abort();

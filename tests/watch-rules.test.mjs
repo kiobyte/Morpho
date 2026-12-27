@@ -199,7 +199,7 @@ describe('Watch rules', { concurrency: true }, () => {
       fs.rename(at('mine.png'), at('yours.png')),
       fs.rename(at('taken.png'), at('free.png')),
       fs.rename(at('trip', 'day1'), at('trip', 'day2')),
-      fs.writeFile(at('edited.png'), await color('#f00')).then(() => fs.rename(at('edited.png'), at('edited2.png'))),
+      color('#f00').then((red) => fs.writeFile(at('edited.png'), red)).then(() => fs.rename(at('edited.png'), at('edited2.png'))),
       fs.copyFile(at('both.png'), at('copy.png')),
     ]);
     const after = ['both.webp', 'copy.webp', 'edited2.webp', 'free (1).webp', 'free.webp', 'late.webp', 'mine.webp', 'trip/b.webp', 'trip/day2/x.webp', 'trip/day2/y.webp', '假期.webp'];

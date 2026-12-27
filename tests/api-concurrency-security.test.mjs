@@ -180,7 +180,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     const jobId = 'sse-job-check-01';
     const sseEvents = [];
     const ctrl = new AbortController();
-    const sseTask = fetch(`${baseUrl}/api/progress/${jobId}`, { headers: authHeaders(), signal: ctrl.signal })
+    const sseTask = fetch(`${baseUrl}/api/events`, { headers: authHeaders(), signal: ctrl.signal })
       .then(async (resp) => {
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
@@ -199,13 +199,13 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     await new Promise((r) => setTimeout(r, 30));
     const r1 = await fetch(`${baseUrl}/api/convert`, {
       method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      headers: authHeaders({ 'Content-Type': 'application/json', Prefer: 'respond-async' }),
       body: JSON.stringify({ uploadId: file.id, targetFormat: 'yaml', jobId, outputMode: 'custom', customOutputDir: customOut }),
     });
     const { result: res1 } = await r1.json();
     await Promise.race([sseTask, new Promise((r) => setTimeout(r, 300))]);
     ctrl.abort();
-    assert.ok(sseEvents.some((e) => e.status === 'done'));
+    assert.ok(sseEvents.some((e) => e.type === 'progress' && e.id === jobId && e.data.status === 'done'));
 
     const r2 = await fetch(`${baseUrl}/api/convert`, {
       method: 'POST',

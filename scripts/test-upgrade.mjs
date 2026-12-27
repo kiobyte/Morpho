@@ -6,11 +6,12 @@
  *   node scripts/test-upgrade.mjs release/Mutabo-Setup-….exe
  */
 import assert from 'node:assert/strict';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { powershell, reachMain, sleep, until } from './drive-window.mjs';
 
 const [newSetup] = process.argv.slice(2);
 assert.ok(newSetup && existsSync(newSetup), 'Usage: node scripts/test-upgrade.mjs <new setup.exe>');
@@ -21,15 +22,6 @@ const NAMES = /^(Morpho|Mutabo)\b/;
 const DEBUG_PORT = 9339;
 const SHORTCUT = 'Alt+Shift+F9';
 const NET_LOG = path.join(os.tmpdir(), 'upgrade-test-net.json');
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, check, timeoutMs = 60_000) {
-  for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(300)) {
-    const found = await check();
-    if (found) return found;
-  }
-  throw new Error(`Timed out waiting for ${what}`);
-}
-const powershell = (script) => execFileSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf-8' }).trim();
 
 async function fetchLatestSetup() {
   const headers = process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {};
@@ -72,29 +64,7 @@ function installed() {
 /** Starts the program and hands over a function that runs a piece of script in its window. */
 async function open(exe) {
   const child = spawn(exe, [`--remote-debugging-port=${DEBUG_PORT}`, `--log-net-log=${NET_LOG}`], { stdio: 'ignore' });
-  const target = await until('the window', async () => {
-    const targets = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then((r) => r.json(), () => []);
-    return targets.find(({ type, url }) => type === 'page' && url.startsWith('http') && !url.includes('mode='));
-  });
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => Object.assign(socket, { onopen: resolve, onerror: reject }));
-  let last = 0;
-  const run = (expression) =>
-    new Promise((resolve, reject) => {
-      const id = ++last;
-      socket.addEventListener('message', function answer({ data }) {
-        const message = JSON.parse(data);
-        if (message.id !== id) return;
-        socket.removeEventListener('message', answer);
-        const failure = message.error ?? message.result.exceptionDetails;
-        if (failure) reject(new Error(`${expression}: ${JSON.stringify(failure)}`));
-        else resolve(message.result.result.value);
-      });
-      // The object the window talks to the desktop through is named after the app
-      const app = `window[Object.keys(window).find((key) => /^(morpho|mutabo)Desktop$/.test(key))]`;
-      socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: `(async (app) => (${expression}))(${app})`, awaitPromise: true, returnByValue: true } }));
-    });
-  await until('the page', () => run(`Boolean(app && document.querySelector('nav'))`));
+  const run = await reachMain(DEBUG_PORT);
   const close = async () => {
     const gone = child.exitCode !== null || new Promise((resolve) => child.once('exit', () => resolve(true)));
     run('app.close()').catch(() => {});

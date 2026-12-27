@@ -90,7 +90,7 @@ function escapeHtml(text: string): string {
 
 const PAGE_MARGIN_X = 61; // 16 mm in px
 
-export function wrapStyledHtml(
+function wrapStyledHtml(
   bodyHtml: string,
   title: string,
   theme: ConversionOptions['pdfTheme'] = 'swiss',

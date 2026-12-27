@@ -25,7 +25,7 @@ const right = (b: Box) => b.x + b.width;
 const bottom = (b: Box) => b.y + b.height;
 const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(high, v));
 
-export function overlap(a: Box, b: Box): Box | null {
+function overlap(a: Box, b: Box): Box | null {
   const x = Math.max(a.x, b.x);
   const y = Math.max(a.y, b.y);
   const width = Math.min(right(a), right(b)) - x;

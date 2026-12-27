@@ -392,7 +392,7 @@ export function useConverter() {
         setUploading(false);
       }
     },
-    [addItems, hydrateUploaded, reportSkipped, showToast]
+    [addItems, hydrateUploaded, reportSkipped, setUploading, showToast]
   );
 
   /** What is done to several files at once waits until a long selection is in the list as a whole. */
@@ -463,7 +463,7 @@ export function useConverter() {
         setUploading(false);
       }
     },
-    [addItems, hydrateUploaded, showToast]
+    [addItems, hydrateUploaded, setUploading, showToast]
   );
 
   const loadSample = useCallback(
@@ -481,7 +481,7 @@ export function useConverter() {
         setUploading(false);
       }
     },
-    [addItems, hydrateUploaded, showToast]
+    [addItems, hydrateUploaded, setUploading, showToast]
   );
 
   const chainOutputToInput = useCallback(
@@ -517,7 +517,7 @@ export function useConverter() {
         setUploading(false);
       }
     },
-    [addItems, history, hydrateUploaded, items, showToast]
+    [addItems, history, hydrateUploaded, items, setUploading, showToast]
   );
 
   const categoryOf = useCallback((format: string) => capabilities?.formats.find((f) => f.id === format)?.category, [capabilities]);

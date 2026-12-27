@@ -34,7 +34,7 @@ const LONGEST_WORD = 14;
 /** Chinese could stand in a column of single characters, but nobody can read that. */
 const READABLE_LINE = 6;
 
-export function widestWord(text: string, mono = false): number {
+function widestWord(text: string, mono = false): number {
   let widest = Math.min(READABLE_LINE, text.match(WIDE)?.length ?? 0);
   for (const word of text.replace(WIDE, ' ').split(/\s+/)) if (word) widest = Math.max(widest, textWidth(word, mono));
   return widest;

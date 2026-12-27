@@ -187,7 +187,7 @@ async function findHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
 }
 
 /** A file on a slow share takes its time, but a program that never ends must not hold up everything. */
-export const PROBE_TIME_LIMIT_MS = 20_000;
+const PROBE_TIME_LIMIT_MS = 20_000;
 
 export async function probeMediaMetadata(filePath: string): Promise<FileMetadata | undefined> {
   return new Promise((resolve) => {

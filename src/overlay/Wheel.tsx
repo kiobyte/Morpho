@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { CaretRight, X } from '@phosphor-icons/react';
 import { motion } from 'motion/react';
 import type { FormatCategory } from '../../shared/types';

@@ -1196,7 +1196,7 @@ const DATA_OUTPUTS = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjs
  * Every listed target is genuinely convertible by our local engines;
  * impossible cross-domain paths (e.g. PDF -> audio, audio -> image, image -> audio) NEVER appear.
  */
-export function buildConversionMap(): Record<string, string[]> {
+function buildConversionMap(): Record<string, string[]> {
   const map: Record<string, string[]> = {};
 
   // 1. Images -> All raster formats + PDF/SVG/OCR(TXT/MD/DOCX)/ASCII/Base64/DataURI (+ Video/APNG for animated GIF)

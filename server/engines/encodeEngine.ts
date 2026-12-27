@@ -17,7 +17,7 @@ export interface EncodeConvertResult {
 const show = (text: string) => (text.length > 12 ? `${text.slice(0, 12)}…` : text);
 
 /** Reads what people paste as hex: 4869, "48 69", 48:69, 0x48,0x69, \x48\x69 or { 0x48, 0x69 }. */
-export function decodeHex(text: string): Buffer {
+function decodeHex(text: string): Buffer {
   const prefixed = /0x|\\x/i.test(text);
   let tokens = text.replace(/0x|\\x/gi, ' ').split(/[\s,;:{}[\]"'-]+/).filter(Boolean);
   const wrong = tokens.find((t) => /[^0-9a-f]/i.test(t));
@@ -30,7 +30,7 @@ export function decodeHex(text: string): Buffer {
 }
 
 /** Accepts line breaks, data URIs, PEM blocks and the URL-safe alphabet. */
-export function decodeBase64(text: string): Buffer {
+function decodeBase64(text: string): Buffer {
   const compact = text
     .trim()
     .replace(/^data:[^,]*;base64,/i, '')

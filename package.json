@@ -17,7 +17,8 @@
     "dist:installer": "pnpm run build && electron-builder --win --x64 --publish never",
     "dist:store": "pnpm run build && node scripts/build-startup-task.mjs && node scripts/build-explorer-menu.mjs && electron-builder --win appx --x64 --publish never --config.toolsets.winCodeSign=1.1.0",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
-    "test": "pnpm run typecheck && pnpm run build && node --test --test-concurrency=1 tests/*.test.mjs",
+    "lint": "oxlint",
+    "test": "pnpm run lint && pnpm run typecheck && pnpm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "notices": "node scripts/generate-third-party-notices.mjs",
     "test:quick": "node --test --test-concurrency=1 tests/registry-sniffer.test.mjs tests/api-concurrency-security.test.mjs"
   },
@@ -26,6 +27,11 @@
     "productName": "Mutabo",
     "icon": "assets/icon.ico",
     "asar": true,
+    "electronFuses": {
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "onlyLoadAppFromAsar": true
+    },
     "asarUnpack": [
       "assets/**/*",
       "dist-electron/icon.*",
@@ -144,7 +150,6 @@
     "@fontsource/jetbrains-mono": "^5.2.5",
     "@pdf-lib/fontkit": "^1.1.1",
     "@phosphor-icons/react": "^2.1.7",
-    "cors": "^2.8.5",
     "docx": "^9.19.0",
     "express": "^5.1.0",
     "fast-xml-parser": "^5.2.3",
@@ -169,7 +174,6 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.7",
-    "@types/cors": "^2.8.17",
     "@types/express": "^5.0.2",
     "@types/html-to-text": "^9.0.4",
     "@types/js-yaml": "^4.0.9",
@@ -183,6 +187,7 @@
     "concurrently": "^9.1.2",
     "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
+    "oxlint": "^1.99.0",
     "tailwindcss": "^4.1.7",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",

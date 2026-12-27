@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import zlib from 'node:zlib';
 import type { FormatDetectionInfo } from '../../shared/types.js';
 import {

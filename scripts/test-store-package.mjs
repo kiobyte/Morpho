@@ -6,11 +6,11 @@
  *   node scripts/test-store-package.mjs release/Mutabo-Store-….appx
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { powershell, reach, reachMain, until } from './drive-window.mjs';
 
 const [appx] = process.argv.slice(2);
 assert.ok(appx && existsSync(appx), 'Usage: node scripts/test-store-package.mjs <package.appx>');
@@ -20,18 +20,6 @@ assert.ok(process.env.CI, 'This would change which certificates your computer tr
 const { build, version } = JSON.parse(await fs.readFile('package.json', 'utf-8'));
 const { identityName, publisher, applicationId } = build.appx;
 const DEBUG_PORT = 9340;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, check, timeoutMs = 90_000) {
-  for (const end = Date.now() + timeoutMs; Date.now() < end; await sleep(300)) {
-    const found = await check();
-    if (found) return found;
-  }
-  throw new Error(`Timed out waiting for ${what}`);
-}
-// Started from PowerShell 7, Windows PowerShell would look for its modules in the wrong place
-const env = { ...process.env, PSModulePath: undefined };
-const powershell = (script) =>
-  execFileSync('powershell.exe', ['-NoProfile', '-Command', `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; ${script}`], { encoding: 'utf-8', env }).trim();
 
 // A signed copy: the package itself goes to the Store without a signature
 const work = await fs.mkdtemp(path.join(os.tmpdir(), 'store-package-'));
@@ -74,33 +62,7 @@ public static class Starter {
 );
 console.log('Process:', pid);
 
-/** Gives a function that runs a piece of script in a window, where `app` is the desktop and `post` asks the engine for something. */
-async function reach(what, isIt) {
-  const target = await until(what, async () => {
-    const targets = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then((r) => r.json(), () => []);
-    return targets.find(({ type, url }) => type === 'page' && url.startsWith('http') && isIt(url));
-  });
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => Object.assign(socket, { onopen: resolve, onerror: reject }));
-  let last = 0;
-  return (expression) =>
-    new Promise((resolve, reject) => {
-      const id = ++last;
-      socket.addEventListener('message', function answer({ data }) {
-        const message = JSON.parse(data);
-        if (message.id !== id) return;
-        socket.removeEventListener('message', answer);
-        const failure = message.error ?? message.result.exceptionDetails;
-        if (failure) reject(new Error(`${expression}: ${JSON.stringify(failure)}`));
-        else resolve(message.result.result.value);
-      });
-      const post = `(url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }).then((r) => r.json())`;
-      const wrapped = `(async (app, post) => (${expression}))(window.mutaboDesktop, ${post})`;
-      socket.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: wrapped, awaitPromise: true, returnByValue: true } }));
-    });
-}
-const run = await reach('the window', (url) => !url.includes('mode='));
-await until('the page', () => run(`Boolean(app && document.querySelector('nav'))`));
+const run = await reachMain(DEBUG_PORT);
 
 // Opening at login: off to begin with, and the switch reaches Windows
 const login = ({ canOpenAtLogin, openAtLogin, loginLocked }) => ({ canOpenAtLogin, openAtLogin, loginLocked });
@@ -225,7 +187,7 @@ assert.match(words.result?.textPreview ?? '', /Words in a picture/, `The words w
 
 // The quick wheel shows what a file can become
 await run(`app.testQuickOverlay([${JSON.stringify(chosen[0])}])`);
-const inWheel = await reach('the wheel', (url) => url.includes('mode='));
+const inWheel = await reach(DEBUG_PORT, 'the wheel', (url) => url.includes('mode='));
 await until('its formats', () => inWheel(`document.querySelectorAll('[role=menuitem]').length > 2`));
 
 // With the quick wheel on, closing the window would leave the program in the tray
