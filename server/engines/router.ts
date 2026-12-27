@@ -20,6 +20,8 @@ import { sniffFileFormat } from '../registry/fileSniffer.js';
 import { probeImageMetadata } from './imageEngine.js';
 import { runImageJob } from './imageJob.js';
 import { ConversionCancelledError, convertMedia, probeMediaMetadata } from './mediaEngine.js';
+import { mergeMedia } from './mediaMerge.js';
+import { MERGE_TARGETS, type MediaMergeOptions } from '../../shared/mediaLimits.js';
 import { runDataJob } from './dataJob.js';
 import { convertDocument } from './docEngine.js';
 import { plainFailure } from './plainFailure.js';
@@ -609,11 +611,11 @@ export class ConversionManager {
     await Promise.all(files.map((f) => this.removeTemporary(f)));
   }
 
-  private sanitizeToolboxFilename(rawName: string | undefined, fallbackStem: string, ext: 'pdf' | 'zip'): string {
+  private sanitizeToolboxFilename(rawName: string | undefined, fallbackStem: string, ext: string): string {
     const base = path.basename((rawName || '').replace(/\0/g, '').trim());
     const stripped = base
       .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-      .replace(/\.+(pdf|zip)$/i, '')
+      .replace(new RegExp(`\\.+${ext}$`, 'i'), '')
       .replace(/^\.+|\.+$/g, '')
       .trim()
       .slice(0, 120);
@@ -621,10 +623,10 @@ export class ConversionManager {
     return `${stem}.${ext}`;
   }
 
-  private async runPdfToolboxJob(params: {
+  private async runToolboxJob(params: {
     primaryUploadId: string;
     sourceSize: number;
-    outputExt: 'pdf' | 'zip';
+    outputExt: string;
     outputName: string;
     providedJobId?: string;
     executor: (
@@ -661,7 +663,7 @@ export class ConversionManager {
     this.activeJobs.set(jobId, controller);
 
     try {
-      emitProgress(5, '正在启动 PDF 工具箱引擎');
+      emitProgress(5, '正在准备');
       const res = await executor(outputPath, emitProgress, controller.signal);
 
       if (controller.signal.aborted) {
@@ -675,7 +677,7 @@ export class ConversionManager {
           ? Math.round(((outStat.size - sourceSize) / sourceSize) * 1000) / 10
           : 0;
 
-      const outputCategory = res.outputFormat === 'zip' ? 'archive' : 'document';
+      const outputCategory = getCategoryForFormat(res.outputFormat);
       const result: ConversionResult = {
         jobId,
         outputName,
@@ -762,7 +764,7 @@ export class ConversionManager {
       'pdf'
     );
 
-    return this.runPdfToolboxJob({
+    return this.runToolboxJob({
       primaryUploadId: records[0].id,
       sourceSize: totalSourceSize,
       outputExt: 'pdf',
@@ -775,6 +777,48 @@ export class ConversionManager {
           emitProgress,
           signal
         ),
+    });
+  }
+
+  /** Puts videos or sound files one after another into one. */
+  async runMediaMerge(
+    uploadIds: string[],
+    options: MediaMergeOptions & { outputName?: string },
+    providedJobId?: string
+  ): Promise<ConversionResult> {
+    const kind = MERGE_TARGETS.video.includes(options.target) ? 'video' : 'audio';
+    if (kind === 'audio' && !MERGE_TARGETS.audio.includes(options.target)) {
+      throw new ConversionValidationError(`未知目标格式: ${options.target}`, 400);
+    }
+    const records = uploadIds.map((id) => {
+      const rec = this.uploads.get(id);
+      if (!rec) throw new ConversionValidationError(`找不到待合并的文件 (${id})，请重新添加`, 404);
+      if (getCategoryForFormat(rec.sourceFormat) !== kind) {
+        throw new ConversionValidationError(kind === 'video' ? `“${rec.originalName}”不是视频，不能和视频合并` : `“${rec.originalName}”不是音频，不能和音频合并`, 400);
+      }
+      return rec;
+    });
+    if (records.length < 2) throw new ConversionValidationError('至少要有 2 个文件才能合并', 400);
+
+    const target = FORMAT_BY_ID[options.target];
+    return this.runToolboxJob({
+      primaryUploadId: records[0].id,
+      sourceSize: records.reduce((sum, r) => sum + r.size, 0),
+      outputExt: target.ext,
+      outputName: this.sanitizeToolboxFilename(options.outputName, `${records[0].originalName.replace(/\.[^.]+$/, '')}-merged-${records.length}files`, target.ext),
+      providedJobId,
+      executor: async (outputPath, emitProgress, signal) => ({
+        ...(await mergeMedia(
+          records.map((r) => ({ filePath: r.filePath, originalName: r.originalName })),
+          options,
+          outputPath,
+          this.tempRoot,
+          emitProgress,
+          signal
+        )),
+        outputFormat: target.id,
+        mimeType: target.mimeTypes[0],
+      }),
     });
   }
 
@@ -805,7 +849,7 @@ export class ConversionManager {
       'pdf'
     );
 
-    return this.runPdfToolboxJob({
+    return this.runToolboxJob({
       primaryUploadId: records[0].id,
       sourceSize: totalSourceSize,
       outputExt: 'pdf',
@@ -859,7 +903,7 @@ export class ConversionManager {
           })
         : this.sanitizeToolboxFilename(undefined, `${baseStem}-${suffix}`, outputExt);
 
-    return this.runPdfToolboxJob({
+    return this.runToolboxJob({
       primaryUploadId: rec.id,
       sourceSize: rec.size,
       outputExt,
@@ -895,7 +939,7 @@ export class ConversionManager {
           })
         : this.sanitizeToolboxFilename(undefined, `${baseStem}-compressed`, 'pdf');
 
-    return this.runPdfToolboxJob({
+    return this.runToolboxJob({
       primaryUploadId: rec.id,
       sourceSize: rec.size,
       outputExt: 'pdf',

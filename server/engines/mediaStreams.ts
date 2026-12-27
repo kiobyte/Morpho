@@ -110,6 +110,18 @@ function subtitleCodec(codec: string, target: string): string | null {
   return null;
 }
 
+/**
+ * What a file that must not get large can do without: further sound tracks, subtitles that are stored as pictures, and
+ * the fonts for others.
+ */
+export function onlyWhatMatters(streams: MediaStream[]): { streams: MediaStream[]; warnings: string[] } {
+  const sound = streams.filter((s) => s.type === 'audio');
+  const main = sound.find((s) => s.isDefault) ?? sound[0];
+  const kept = streams.filter((s) => (s.type === 'audio' ? s === main : s.type === 'subtitle' ? TEXT_SUBTITLES.has(s.codec) : s.type !== 'attachment'));
+  const left = streams.filter((s) => !kept.includes(s) && s.type !== 'attachment').map((s) => s.label);
+  return { streams: kept, warnings: left.length > 0 ? [`为了压到指定的大小，这些音轨或字幕没有保留：${left.join('、')}`] : [] };
+}
+
 export interface StreamPlan {
   /** -map arguments plus the codec of every audio and subtitle track; the video codec is the caller's business. */
   args: string[];
@@ -123,7 +135,7 @@ export interface StreamPlan {
 export function planStreams(
   streams: MediaStream[],
   target: string,
-  options: { mute?: boolean; copy: boolean; audioArgs: (track: number) => string[] }
+  options: { mute?: boolean; copy: boolean; editsSound?: boolean; audioArgs: (track: number) => string[] }
 ): StreamPlan {
   const args: string[] = [];
   const warnings: string[] = [];
@@ -142,10 +154,10 @@ export function planStreams(
     kept.forEach((track, i) => {
       args.push('-map', `0:${track.index}`);
       const copyable = options.copy && (target === 'mkv' || COPYABLE[target]?.audio.includes(track.codec));
-      if (copyable) args.push(`-c:a:${i}`, 'copy');
+      if (copyable && !options.editsSound) args.push(`-c:a:${i}`, 'copy');
       else {
         args.push(...options.audioArgs(i));
-        if (options.copy) converted.push(track.label);
+        if (options.copy && !copyable) converted.push(track.label);
       }
     });
     if (converted.length > 0) warnings.push(`${target.toUpperCase()} 不能直接存放这些音轨，已转为 AAC：${converted.join('、')}`);

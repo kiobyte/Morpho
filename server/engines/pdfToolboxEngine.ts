@@ -25,7 +25,7 @@ import { PdfPasswordRequiredError, withPdfDocument } from './pdfiumEngine.js';
 
 export interface PdfToolboxResult {
   outputPath: string;
-  outputFormat: 'pdf' | 'zip';
+  outputFormat: string;
   mimeType: string;
   engineUsed: string;
   metadata?: FileMetadata;

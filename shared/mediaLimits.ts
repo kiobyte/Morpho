@@ -8,9 +8,22 @@ type SampleRate = NonNullable<ConversionOptions['sampleRate']>;
 
 export const REMUX_TARGETS = new Set(['mp4', 'mkv', 'mov', 'm4v', 'mpegts', 'flv']);
 
-/** Resizing or changing the frame rate would force a re-encode. */
+/** In percent; 100 leaves the sound as it is. */
+export const MAX_VOLUME = 400;
+
+/** Whatever changes the picture would force a re-encode. */
 export function remuxOptions(remuxCopy: boolean): ConversionOptions {
-  return remuxCopy ? { remuxCopy, resolution: 'original', fps: 0 } : { remuxCopy };
+  if (!remuxCopy) return { remuxCopy };
+  return { remuxCopy, resolution: 'original', fps: 0, rotate: 0, flop: false, cropAspect: 'none', targetSizeKB: undefined };
+}
+
+/** What videos and sound files can be merged into. */
+export const MERGE_TARGETS = { video: ['mp4'], audio: ['mp3', 'm4a', 'flac', 'wav'] };
+
+export interface MediaMergeOptions {
+  /** One of the formats above; it also says whether pictures or only sound are merged. */
+  target: string;
+  quality?: 'high' | 'compact';
 }
 
 const VIDEO_CODECS: Record<string, VideoCodec[]> = {

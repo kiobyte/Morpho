@@ -368,6 +368,22 @@ const ENGLISH: Record<string, string> = {
   '{} 不能直接存放这些音轨，已转为 AAC：{}': '{} cannot hold these sound tracks, they became AAC: {}',
   '{} 只能放 1 条音轨，未保留：{}': '{} holds one sound track. Left out: {}',
   '{} 无法存放这些字幕，未保留：{}；要全部保留请选 MKV': '{} cannot hold these subtitles: {}. MKV keeps them all',
+  '这段视频长 {}，压到 {} 就糊得看不清了。至少要 {} MB，也可以只转其中一段':
+    'This video lasts {}. At {} nothing could be made out any more. It takes at least {} MB, or convert only a part of it',
+  '为了放进 {}，画面缩小到了 {}p': 'To fit into {}, the picture was scaled down to {}p',
+  '已尽力压缩到 {}，仍大于目标 {}；请放宽目标，或只转其中一段': '{} is as small as it gets, not the {} you wanted. Allow more, or convert only a part of it',
+  '读不出这段视频有多长，没法压到指定的大小': 'This video does not say how long it is, so it cannot be made to fit a size',
+  '为了压到指定的大小，这些音轨或字幕没有保留：{}': 'To fit the size, these sound tracks or subtitles were left out: {}',
+  没能合并: 'Could not merge them',
+  '至少要有 2 个文件才能合并': 'Merging takes at least 2 files',
+  '“{}”不是视频，不能和视频合并': '“{}” is not a video and cannot be merged with them',
+  '“{}”不是音频，不能和音频合并': '“{}” is not a sound file and cannot be merged with them',
+  '“{}”已损坏或不完整，读不出内容': '“{}” is damaged or incomplete and cannot be read',
+  '“{}”里没有画面，不能和视频合并': 'There is no picture in “{}”, so it cannot be merged with videos',
+  '“{}”里没有声音，不能合并': 'There is no sound in “{}”, so it cannot be merged',
+  '“{}”没法合并：{}': '“{}” could not be merged: {}',
+  '合并后只有一条画面和一条声音，字幕和其他音轨没有保留': 'The merged file has one picture and one sound track. Subtitles and other sound tracks were left out',
+  '这些视频的形状不一样，画面按第一个的大小来放，空出的地方是黑边': 'These videos have different shapes. They were fitted into the size of the first, with black bars where nothing is',
 
   // Text recognition
   'Windows 原生 OCR 未返回有效结果': 'Windows text recognition gave no answer',

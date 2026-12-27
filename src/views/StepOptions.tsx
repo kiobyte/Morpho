@@ -18,6 +18,8 @@ const FORMATS: Partial<Record<PipelineStep['type'], string[]>> = {
   'data-convert': ['json', 'yaml', 'toml', 'csv', 'xlsx', 'xml', 'sql', 'ts', 'md'],
 };
 
+const VIDEO_TARGETS = ['mp4', 'webm', 'mkv'];
+
 export function StepOptions({ step, onStep, onOptions }: StepOptionsProps) {
   const o = step.options ?? {};
   const formats = FORMATS[step.type];
@@ -161,6 +163,19 @@ export function StepOptions({ step, onStep, onOptions }: StepOptionsProps) {
                 value={o.resolution ?? 'original'}
                 options={(['original', '1080p', '720p', '480p'] as const).map((value) => ({ value, label: value === 'original' ? tr('原样', 'Original') : value }))}
                 onChange={(resolution) => onOptions({ resolution })}
+              />
+            </Setting>
+          )}
+          {VIDEO_TARGETS.includes(step.targetFormat ?? 'mp4') && !o.remuxCopy && (
+            <Setting label={tr('文件不超过', 'File size at most')} value="MB">
+              <NumberField
+                aria-label={tr('文件不超过多少 MB', 'File size at most, in MB')}
+                min={1}
+                max={51200}
+                clearable
+                placeholder={tr('不限', 'Any')}
+                value={o.targetSizeKB && Math.round((o.targetSizeKB / 1024) * 10) / 10}
+                onCommit={(mb) => onOptions({ targetSizeKB: mb && mb * 1024 })}
               />
             </Setting>
           )}

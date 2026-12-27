@@ -10,6 +10,7 @@ import type {
   UploadedFileItem,
   UserPreset,
 } from '../../shared/types';
+import type { MediaMergeOptions } from '../../shared/mediaLimits';
 import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import type { SkippedFile } from '../../shared/skippedFiles';
 import { plural, said, tr } from '../i18n/lang';
@@ -171,7 +172,7 @@ const EDITS: Array<keyof ConversionOptions> = [
   'width', 'height', 'resizePercent', 'fit', 'rotate', 'flip', 'flop', 'grayscale', 'sharpen', 'stripMetadata',
   'cropAspect', 'cropCustomRatio', 'cropGravity',
   'watermarkText', 'watermarkPosition', 'watermarkOpacity', 'watermarkSize', 'watermarkColor',
-  'resolution', 'fps', 'muteAudio', 'trimStart', 'trimEnd', 'normalizeAudio', 'tempo', 'namingTemplate',
+  'resolution', 'fps', 'muteAudio', 'volume', 'trimStart', 'trimEnd', 'normalizeAudio', 'tempo', 'targetSizeKB', 'namingTemplate',
 ];
 
 const sameOptions = (a: ConversionOptions, b: ConversionOptions): boolean => {
@@ -235,7 +236,10 @@ export function useConverter() {
   const uploading = readings > 0;
   const setUploading = useCallback((on: boolean) => setReadings((n) => n + (on ? 1 : -1)), []);
   const [convertOnceRead, setConvertOnceRead] = useState(false);
-  const [pdfToolboxBusy, setPdfToolboxBusy] = useState<'merge' | 'images-to-pdf' | null>(null);
+  const [pdfToolboxBusy, setPdfToolboxBusy] = useState<'merge' | 'images-to-pdf' | 'media' | null>(null);
+  /** How far the merging of videos or sound is, in percent. */
+  const [mergeProgress, setMergeProgress] = useState(0);
+  const mergeRef = useRef<{ jobId: string; controller: AbortController } | null>(null);
   const [preferredTargetOverride, setPreferredTargetOverride] = useState<string | null>(null);
   const [outputMode, setOutputMode] = useState<OutputMode>(initialPrefs.outputMode);
   const [customOutputDir, setCustomOutputDir] = useState<string>(initialPrefs.customOutputDir);
@@ -1189,6 +1193,59 @@ export function useConverter() {
     [customOutputDir, items, outputMode, showToast, stillReading]
   );
 
+  const mergeMediaItems = useCallback(
+    async (itemIds: string[], options: MediaMergeOptions): Promise<HistoryRecord | null> => {
+      if (stillReading()) return null;
+      const parts = itemIds.map((id) => items.find((i) => i.id === id)).filter((i): i is UploadedFileItem => Boolean(i));
+      if (parts.length < 2) return null;
+      const jobId = `merge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const controller = new AbortController();
+      mergeRef.current = { jobId, controller };
+      setMergeProgress(0);
+      setPdfToolboxBusy('media');
+      soundEngine.playClick(560);
+      const failure = tr('没能合并', 'Could not merge them');
+      try {
+        const body = { uploadIds: parts.map((i) => i.id), ...options, jobId, outputMode, customOutputDir: outputMode === 'custom' ? customOutputDir : undefined };
+        const onProgress = ({ progress }: { progress?: number }) => setMergeProgress((now) => Math.max(now, progress ?? 0));
+        const res = await runJob('/api/media/merge', jobId, body, onProgress, controller.signal);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || failure);
+        const result: ConversionResult = data.result;
+        const [first] = parts;
+        const record: HistoryRecord = {
+          id: result.jobId,
+          uploadId: first.id,
+          originalName: tr(`${first.originalName} 等 ${parts.length} 个文件`, `${first.originalName} and ${parts.length - 1} more`),
+          sourceFormat: first.sourceFormat,
+          sourceCategory: first.category,
+          sourcePreviewUrl: first.previewUrl,
+          sourceMetadata: first.metadata,
+          result,
+          completedAt: Date.now(),
+        };
+        setHistory((prev) => [record, ...prev].slice(0, HISTORY_LIMIT));
+        soundEngine.playComplete();
+        return record;
+      } catch (err) {
+        if (!controller.signal.aborted) showToast(reasonOf(err, failure), 'error');
+        return null;
+      } finally {
+        mergeRef.current = null;
+        setPdfToolboxBusy(null);
+      }
+    },
+    [customOutputDir, items, outputMode, showToast, stillReading]
+  );
+
+  const stopMerging = useCallback(() => {
+    const running = mergeRef.current;
+    if (!running) return;
+    soundEngine.playClick(560);
+    running.controller.abort();
+    fetch(`/api/cancel/${encodeURIComponent(running.jobId)}`, { method: 'POST' }).catch(() => {});
+  }, []);
+
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedId) ?? items[0] ?? null,
     [items, selectedId]
@@ -1247,5 +1304,8 @@ export function useConverter() {
     downloadBatchZip,
     mergePdfItems,
     combineImagesToPdf,
+    mergeMediaItems,
+    mergeProgress,
+    stopMerging,
   };
 }

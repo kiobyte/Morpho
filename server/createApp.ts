@@ -947,6 +947,34 @@ export async function startMutaboServer(options: {
     }
   });
 
+  // Several videos or sound files one after another
+  app.post('/api/media/merge', live.job(manager.events), async (req, res) => {
+    try {
+      const { uploadIds, target, quality, outputName, jobId, outputMode, customOutputDir } = req.body as {
+        uploadIds?: string[];
+        target?: string;
+        quality?: 'high' | 'compact';
+        outputName?: string;
+        jobId?: string;
+        outputMode?: 'source' | 'custom' | 'default';
+        customOutputDir?: string;
+      };
+      if (!Array.isArray(uploadIds) || uploadIds.length < 2 || typeof target !== 'string') {
+        res.status(400).json({ error: '至少要有 2 个文件才能合并' });
+        return;
+      }
+      if (customOutputDir && customOutputDir.includes('\0')) {
+        res.status(400).json({ error: '非法输出目录路径' });
+        return;
+      }
+      const result = await manager.runMediaMerge(uploadIds, { target, quality, outputName }, jobId);
+      await persistOutputToDisk(result, uploadIds[0], outputMode, customOutputDir);
+      res.json({ result });
+    } catch (err) {
+      handleJobError(res, err, '没能合并');
+    }
+  });
+
   // 8d. PDF Toolbox — Combine multiple images into a single multi-page PDF
   app.post('/api/pdf/images-to-pdf', async (req, res) => {
     try {
