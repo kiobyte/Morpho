@@ -437,6 +437,21 @@ test('Office Sniffer (PPTX / ODT / DOC / RTF) & Native RTF Conversion without Li
   }
 });
 
+test('Standalone mutabo-cli: --force cannot overwrite a ZIP inferred from a requested CSV', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-cli-zip-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const input = path.join(dir, 'source.json');
+  const zip = path.join(dir, 'sales.zip');
+  const args = [path.join(PROJECT_ROOT, 'dist-server', 'cli', 'mutabo.js'), 'convert', input, '-o', path.join(dir, 'sales.csv'), '--force'];
+  await fs.writeFile(input, JSON.stringify({ daily: [{ day: 1, total: 12 }], weekly: [{ week: 5, total: 42 }] }));
+  await fs.writeFile(zip, 'keep this');
+  await assert.rejects(execFileAsync(process.execPath, args), /already exists: .*sales\.zip/);
+  assert.equal(await fs.readFile(zip, 'utf8'), 'keep this');
+  await fs.unlink(zip);
+  await execFileAsync(process.execPath, args);
+  assert.equal((await fs.readFile(zip)).subarray(0, 2).toString(), 'PK');
+});
+
 test('Standalone mutabo-cli: formats, info, image convert (crop+target-kb+watermark), and pdf merge', async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-cli-'));
   const cliScript = path.join(PROJECT_ROOT, 'dist-server', 'cli', 'mutabo.js');

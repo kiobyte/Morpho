@@ -16,6 +16,8 @@ import {
   fitAudioBitrate,
   fitSampleRate,
   hasChannelChoice,
+  REMUX_TARGETS,
+  remuxOptions,
   sampleRatesFor,
   videoCodecsFor,
 } from '../../shared/mediaLimits';
@@ -452,7 +454,7 @@ function TrimFields({ item, opts, set }: Pick<GroupProps, 'item' | 'opts' | 'set
 
 function VideoOptions({ item, target, opts, set, capabilities }: GroupProps & { capabilities: EngineCapabilities }) {
   const animated = ANIMATED.includes(target);
-  const canCopy = ['mp4', 'mkv', 'mov', 'm4v', 'mpegts', 'flv'].includes(target);
+  const canCopy = REMUX_TARGETS.has(target);
   const codecs = videoCodecsFor(target);
   const codec = codecs.includes(opts.videoCodec ?? 'auto') ? (opts.videoCodec ?? 'auto') : 'auto';
   const gpus = capabilities.hwEncoders ?? [];
@@ -464,10 +466,10 @@ function VideoOptions({ item, target, opts, set, capabilities }: GroupProps & { 
           label={tr('只换外壳', 'Keep the video as it is')}
           hint={tr('画面原样搬过去，很快，没有损失', 'Moves it into the new container: fast, nothing lost')}
           checked={Boolean(opts.remuxCopy)}
-          onChange={(remuxCopy) => set({ remuxCopy, ...(remuxCopy ? { resolution: 'original', fps: 0 } : {}) })}
+          onChange={(remuxCopy) => set(remuxOptions(remuxCopy))}
         />
       )}
-      {!opts.remuxCopy && (
+      {(!canCopy || !opts.remuxCopy) && (
         <>
           {['mp4', 'webm', 'mkv', 'mov', 'flv', 'm4v', 'mpegts', '3gp'].includes(target) && (
             // CRF counts the other way round; what people set is quality

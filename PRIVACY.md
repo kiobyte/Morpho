@@ -27,8 +27,8 @@ Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电�
 下面这些内容只保存在你的电脑上，我看不到：
 
 - **设置：** 语言、外观、保存位置、快捷键、预设、流水线和监控规则。
-- **转换记录：** 最近最多 200 条，包括文件名、保存位置、格式、大小等文件信息。文本类文件还可能保存一小段内容，用来显示预览。
-- **监控记录：** 监控过的文件的名称、位置、大小和修改时间，用来避免重复转换。
+- **转换记录**最多保留最近 1000 条，包括文件名、保存位置、格式和大小。仅最近 100 条记录可能在本机保存原文件和转换结果的文本预览，每段最多 3000 个字符。
+- **监控记录**包括源文件和转换结果的名称、位置、大小、文件标识和时间信息，用于识别改名或替换的文件，避免重复转换或覆盖你修改过的结果。
 - **启动日志：** 启动时间、软件版本、安装位置和出错信息。安装位置里可能带有你的 Windows 用户名。
 - **临时文件：** 粘贴的内容和转换过程中的文件。正常退出时会清理；意外退出留下的，会在超过 24 小时后由 Mutabo 在运行时清理。
 - **转换结果：** 保存在原文件旁边、“文档”里的 Mutabo Output 文件夹，或你指定的位置。
@@ -100,8 +100,8 @@ Text recognition runs on your computer, using the feature built into Windows or 
 The following stays on your computer. I cannot see it.
 
 - **Settings:** language, appearance, save location, shortcut, presets, pipelines and watch rules.
-- **Conversion history:** up to 200 recent entries, with file names, save locations, formats, sizes and similar file details. For text files, a short excerpt may be kept to show a preview.
-- **Watch records:** the names, locations, sizes and modification times of files in watched folders, so that they are not converted twice.
+- **Conversion history** keeps up to 1000 recent entries, including file names, save locations, formats and sizes. Only the latest 100 entries may store text previews of the original file and the result locally, with up to 3000 characters per preview.
+- **Watch records** include names, locations, sizes, file identifiers and timestamps for source files and results. Mutabo uses these details to recognize renamed or replaced files, avoid duplicate conversions and protect results you have edited.
 - **Startup log:** start times, app version, installation location and error details. The installation location may contain your Windows user name.
 - **Temporary files:** pasted content and files used during conversion. They are removed when you quit normally. Any left behind by an unexpected exit are removed while Mutabo is running, once they are more than 24 hours old.
 - **Converted files:** saved next to the original, in the Mutabo Output folder in Documents, or wherever you choose.

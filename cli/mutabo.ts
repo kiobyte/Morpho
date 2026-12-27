@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 import type { ConversionOptions, ConversionResult, CropAspectPreset, FormatDefinition, OcrLanguage } from '../shared/types.js';
-import { FORMAT_BY_ID, FORMAT_REGISTRY } from '../server/registry/formats.js';
+import { CONVERSION_MAP, FORMAT_BY_ID, FORMAT_REGISTRY } from '../server/registry/formats.js';
 import { sniffFileFormat } from '../server/registry/fileSniffer.js';
 import { ConversionManager } from '../server/engines/router.js';
 
@@ -71,10 +71,13 @@ function wholeNumber(value: string | undefined, option: string, max = Number.MAX
 
 const extensionsOf = (f: FormatDefinition) => [f.id, f.ext, ...(f.aliases ?? [])];
 
-function findOutputFormat(name: string): FormatDefinition | undefined {
+function findOutputFormat(name: string, inferFrom?: string): FormatDefinition | undefined {
   const wanted = name.toLowerCase().replace(/^\./, '');
-  const outputs = FORMAT_REGISTRY.filter((f) => f.canOutput);
-  return outputs.find((f) => f.id === wanted) ?? outputs.find((f) => extensionsOf(f).includes(wanted));
+  const matches = FORMAT_REGISTRY.filter((f) => f.canOutput && extensionsOf(f).includes(wanted));
+  // .ts names both a video container and TypeScript. An explicit -t still selects the format ID.
+  const compatible = inferFrom && matches.length > 1 ? matches.filter((f) => CONVERSION_MAP[inferFrom]?.includes(f.id)) : [];
+  const outputs = compatible.length ? compatible : matches;
+  return outputs.find((f) => f.id === wanted) ?? outputs[0];
 }
 
 /** The extension of an -o path that names a file, "tar.gz" included. */
@@ -137,11 +140,13 @@ async function saveOutput(
     for (const input of inputs) {
       if (await isSameFile(input, dest)) throw new Error(`Refusing to overwrite the input file: ${dest}`);
     }
-    if (existsSync(dest) && !force) {
-      throw new Error(`Output already exists: ${dest} (use --force to overwrite it)`);
+    // --force is permission for the path the user named, never an inferred sibling.
+    const overwrite = force && dest === explicit;
+    if (existsSync(dest) && !overwrite) {
+      throw new Error(`Output already exists: ${dest}${dest === explicit ? ' (use --force to overwrite it)' : ''}`);
     }
     await fs.mkdir(path.dirname(dest), { recursive: true });
-    await fs.copyFile(artifactPath, dest, force ? 0 : fsConstants.COPYFILE_EXCL);
+    await fs.copyFile(artifactPath, dest, overwrite ? 0 : fsConstants.COPYFILE_EXCL);
     return dest;
   }
 
@@ -258,7 +263,8 @@ async function runConvert(args: string[], manager: ConversionManager): Promise<v
 
   const wanted = values.to ?? (values.out && !isDirectoryPath(values.out) ? extensionOf(values.out) : '');
   if (!wanted) throw new Error('Missing target format (-t / --to)');
-  const target = findOutputFormat(wanted);
+  const upload = await register(manager, input);
+  const target = findOutputFormat(wanted, values.to ? undefined : upload.sourceFormat);
   if (!target) throw new Error(`Unknown target format: ${wanted} (see mutabo formats)`);
   assertNameFits(values.out, target);
 
@@ -280,7 +286,6 @@ async function runConvert(args: string[], manager: ConversionManager): Promise<v
     if (options[key] === undefined) delete options[key];
   }
 
-  const upload = await register(manager, input);
   const result = await manager.runConversion(upload.id, target.id, options);
   const outputPath = await saveOutput(manager.outputs.get(result.jobId)!.outputPath, result, values.out, [input], values.force);
   const { outputSize, durationMs, engineUsed, warnings } = result;

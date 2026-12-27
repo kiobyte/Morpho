@@ -84,8 +84,6 @@ const COPYABLE: Record<string, { video: string[]; audio: string[] }> = {
 
 const MULTI_AUDIO = new Set(['mp4', 'mov', 'm4v', 'mkv', 'webm', 'mpegts']);
 
-export const REMUX_TARGETS = new Set(['mkv', ...Object.keys(COPYABLE)]);
-
 export function canCopyVideo(streams: MediaStream[], target: string): boolean {
   const video = streams.find((s) => s.type === 'video' && !s.isCover);
   if (video?.isTurned && (target === 'mpegts' || target === 'flv')) return false; // these have no place for that note

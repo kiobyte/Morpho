@@ -63,20 +63,23 @@ function loadPersistedHistory(): HistoryRecord[] {
   }
 }
 
+export function compactHistory(records: HistoryRecord[]): HistoryRecord[] {
+  return records.slice(0, HISTORY_LIMIT).map((r, i) => {
+    const kept = i < HISTORY_WITH_TEXT ? 3000 : 0;
+    return {
+      ...r,
+      sourceTextSnippet: r.sourceTextSnippet?.slice(0, kept) || undefined,
+      result: {
+        ...r.result,
+        textPreview: r.result.textPreview?.slice(0, kept) || undefined,
+      },
+    };
+  });
+}
+
 function persistHistorySafe(records: HistoryRecord[]): void {
   try {
-    const compact = records.slice(0, HISTORY_LIMIT).map((r, i) => {
-      const kept = i < HISTORY_WITH_TEXT ? 3000 : 0;
-      return {
-        ...r,
-        sourceTextSnippet: r.sourceTextSnippet?.slice(0, kept) || undefined,
-        result: {
-          ...r.result,
-          textPreview: r.result.textPreview?.slice(0, kept) || undefined,
-        },
-      };
-    });
-    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(compact));
+    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(compactHistory(records)));
   } catch {
     // Ignore storage quota errors gracefully
   }
@@ -947,7 +950,11 @@ export function useConverter() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ jobIds: ids }),
         });
-        if (!res.ok) throw new Error();
+        if (!res.ok) {
+          const { error } = await res.json();
+          showToast(error || tr('打包失败', 'Could not make the ZIP'), 'error');
+          return;
+        }
         // Rejects when the connection ends before the archive does, as it does when a file cannot be read half-way
         const blob = await res.blob();
         const url = URL.createObjectURL(blob);

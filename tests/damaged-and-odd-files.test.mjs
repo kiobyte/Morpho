@@ -67,6 +67,53 @@ describe('Tables as people make them', () => {
     assert.deepEqual(JSON.parse((await convert('s.csv', 'id\n1,2\n', 'json')).text), [{ id: 1, column_2: 2 }]);
   });
 
+  it('rejects broken CSV and TSV quotes without rejecting multiline fields or single columns', async () => {
+    for (const [ext, sep] of [['csv', ','], ['tsv', '\t']]) {
+      for (const value of ['"Alice', '"Alice"oops']) {
+        await assert.rejects(convert('a.' + ext, `id${sep}name\n1${sep}${value}\n2${sep}Bob\n`, 'json'), /写法有误.*第 2 行/);
+      }
+      const valid = await convert('a.' + ext, `id${sep}name\n1${sep}"Alice\nSmith"\n2${sep}Bob\n`, 'json');
+      assert.deepEqual(JSON.parse(valid.text), [{ id: 1, name: 'Alice\nSmith' }, { id: 2, name: 'Bob' }]);
+    }
+    assert.deepEqual(JSON.parse((await convert('one.csv', 'name\nAlice\nBob\n', 'json')).text), [{ name: 'Alice' }, { name: 'Bob' }]);
+  });
+
+  it('keeps the first record below a partially blank heading in text and spreadsheet files', async () => {
+    for (const [name, content] of [
+      ['names.csv', 'name,\nalice,5\nbob,4\n'],
+      ['names.tsv', 'name\t\nalice\t5\nbob\t4\n'],
+      ['names.xlsx', workbook([['name', ''], ['alice', 5], ['bob', 4]])],
+    ]) {
+      assert.deepEqual(JSON.parse((await convert(name, content, 'json')).text), [{ name: 'alice', column_2: 5 }, { name: 'bob', column_2: 4 }]);
+    }
+    const text = await convert('labels.csv', 'name,\nalice,blue\nbob,red\n', 'json');
+    assert.deepEqual(JSON.parse(text.text)[0], { name: 'alice', column_2: 'blue' });
+  });
+
+  it('keeps sparse or mixed data below a short heading and recognizes a title above all-text columns', async () => {
+    for (const [name, content] of [
+      ['sparse.csv', 'name,\nAlice,\nBob,red\nCarol,blue\n'],
+      ['mixed.csv', 'name,\nAlice,N/A\nBob,4\nCarol,6\n'],
+      ['short.csv', 'name\nAlice,red\nBob,green\nCarol,blue\n'],
+      ['sparse.xlsx', workbook([['name', ''], ['Alice', ''], ['Bob', 'red'], ['Carol', 'blue']])],
+    ]) {
+      const { text } = await convert(name, content, 'json');
+      assert.deepEqual(JSON.parse(text).map((row) => row.name), ['Alice', 'Bob', 'Carol'], name);
+    }
+    const title = await convert('annual.csv', 'Annual Sales,,\nName,City,Province\nMark,Canberra,ACT\n', 'json');
+    assert.deepEqual(JSON.parse(title.text), [{ Name: 'Mark', City: 'Canberra', Province: 'ACT' }]);
+  });
+
+  it('keeps sibling fields and nested records together in NDJSON', async () => {
+    const data = { shop: 'A', orders: [{ id: '001', shop: 'B' }, { id: '002' }] };
+    const converted = await convert('orders.json', JSON.stringify(data), 'ndjson');
+    assert.deepEqual(lines(converted).map((line) => JSON.parse(line)), [data]);
+    assert.equal(converted.result.metadata.records, 1);
+    assert.match(converted.warnings.join(), /shop/);
+    const rows = await convert('orders.json', JSON.stringify(data.orders), 'ndjson');
+    assert.deepEqual(lines(rows).map((line) => JSON.parse(line)), data.orders);
+  });
+
   it('makes a row of every record of an XML file', async () => {
     const xml = '<orders day="1"><order id="1"><name>A</name></order><order id="2"><name>B</name></order></orders>';
     assert.deepEqual(lines(await convert('o.xml', xml, 'csv')), ['name,id', 'A,1', 'B,2']);

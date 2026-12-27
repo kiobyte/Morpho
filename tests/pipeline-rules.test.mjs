@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { deflateRawSync } from 'node:zlib';
 import sharp from 'sharp';
 
 import { startMutaboServer } from '../dist-server/server/createApp.js';
+import { readZipDirectory } from '../dist-server/server/registry/containerDirectory.js';
 
 describe('Pipelines', () => {
   let work;
@@ -68,6 +70,69 @@ describe('Pipelines', () => {
     assert.deepEqual(folders, ['one', 'two']);
     for (const output of run.outputs) assert.ok(output.sourceSize > 0);
   });
+
+  it('resolves a temporary result for opening after its saved copy is moved', async () => {
+    const { result } = await post('/api/convert', { uploadId: ids[2], targetFormat: 'json' });
+    const { jobId, savedPath } = result;
+    const temporary = server.manager.outputs.get(jobId).outputPath;
+    const resolve = () => fetch(server.url + '/api/output-path/' + jobId);
+    assert.equal((await (await resolve()).json()).filePath, savedPath);
+    await fs.rename(savedPath, path.join(work, 'moved.json'));
+    assert.equal((await (await resolve()).json()).filePath, temporary);
+    assert.equal((await post('/api/results/check', { results: [result] })).states[jobId], 'ready');
+    await fs.unlink(temporary);
+    assert.equal((await resolve()).status, 404);
+  });
+
+  it('uses the selected ZIP level for both small and streamed files', async () => {
+    const samples = [1000, 7000].map((n) => 'user,group\n' + Array.from({ length: n }, (_, i) => `user${i},group${i % 7}\n`).join(''));
+    const paths = samples.map((_, i) => path.join(work, `level${i}.csv`));
+    for (const [i, file] of paths.entries()) await fs.writeFile(file, samples[i]);
+    const { files } = await post('/api/register-paths', { paths });
+    for (const level of [1, 9]) {
+      const { run } = await post('/api/pipelines/run', {
+        uploadIds: files.map((f) => f.id),
+        steps: [{ id: 'pack', type: 'archive-pack', archiveFormat: 'zip', options: { compressionLevel: level } }],
+      });
+      const entries = await readZipDirectory(run.outputs[0].savedPath);
+      assert.deepEqual(entries.map((e) => e.compressedSize), samples.map((s) => deflateRawSync(s, { level }).length));
+    }
+  });
+
+  for (const scenario of ['cancel', 'disk error']) {
+    it(`leaves no files or registrations after a ${scenario} during the last copy`, async () => {
+      const { outputs, outputsDir } = server.manager;
+      const before = [...outputs.keys()];
+      const stored = await fs.readdir(outputsDir);
+      const runId = 'pipeline-last-copy';
+      const { copyFile } = fs;
+      let copies = 0;
+      let cancelled;
+      fs.copyFile = async (from, to, ...rest) => {
+        if (path.dirname(to) === outputsDir && ++copies === 2) {
+          if (scenario === 'disk error') throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+          cancelled = await post('/api/cancel/' + runId, {});
+        }
+        return copyFile(from, to, ...rest);
+      };
+      try {
+        const res = await post('/api/pipelines/run', {
+          runId, uploadIds: ids.slice(0, 2), steps: [{ id: 's1', type: 'image-convert', targetFormat: 'webp' }],
+        });
+        assert.equal(copies, 2);
+        if (scenario === 'cancel') {
+          assert.equal(cancelled.cancelled, true);
+          assert.equal(res.status, 499);
+          assert.equal(res.cancelled, true);
+        } else assert.ok(res.status >= 400);
+        assert.deepEqual([...outputs.keys()], before);
+        assert.deepEqual(await fs.readdir(outputsDir), stored);
+        assert.ok(!server.manager.activeJobs.has(runId));
+      } finally {
+        fs.copyFile = copyFile;
+      }
+    });
+  }
 
   it('refuses more steps than it would carry out', async () => {
     const steps = Array.from({ length: 13 }, (_, i) => ({ id: `s${i}`, type: 'image-convert', targetFormat: 'png' }));

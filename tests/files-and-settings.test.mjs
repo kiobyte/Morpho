@@ -10,7 +10,7 @@ import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { PipelineEngine } from '../dist-server/server/engines/pipelineEngine.js';
 import { PresetStore } from '../dist-server/server/engines/presetStore.js';
 import { WatchFolderManager } from '../dist-server/server/engines/watchFolderEngine.js';
-import { copyWithoutOverwrite, JsonListFile } from '../dist-server/server/engines/safeFiles.js';
+import { copyWithoutOverwrite, JsonListFile, moveWithoutOverwrite } from '../dist-server/server/engines/safeFiles.js';
 import { createConverter } from './helpers/convert.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -266,4 +266,93 @@ describe('Saving files and settings', { concurrency: true }, () => {
     watcher.dispose();
     assert.equal(await exists(path.join(out, 'while-paused.webp')), false);
   });
+});
+
+// These tests simulate Windows sharing violations and delayed writes outside the concurrent suite.
+it('numbers a new result when another file takes its place during a busy rename retry', async (t) => {
+  const converter = await createConverter('busy-output');
+  const { work, manager } = converter;
+  const watcher = new WatchFolderManager(work, manager, new PresetStore(work));
+  t.after(async () => {
+    await watcher.dispose();
+    await converter.dispose();
+  });
+  await watcher.init();
+  const out = path.join(work, 'out');
+  const rule = await watcher.create({ name: 'busy', watchDir: work, outputDir: out, targetFormat: 'json', enabled: false });
+  const source = path.join(work, 'table.csv');
+  const result = path.join(out, 'table.json');
+  const artifact = path.join(work, 'artifact.json');
+  const save = () => watcher.saveArtifact(rule, source, artifact, out, 'table.json', 1, [rule.id]);
+  watcher.markHandled(rule, source, { size: 10, mtimeMs: 1000, identity: 'source' });
+  await fs.writeFile(artifact, 'original');
+  await save();
+  await fs.writeFile(artifact, 'updated');
+  const { rename } = fs;
+  let attempts = 0;
+  t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === result && ++attempts === 1) {
+      await fs.writeFile(result + '.new', 'userdata');
+      await rename(result + '.new', result);
+      throw Object.assign(new Error('file busy'), { code: 'EBUSY' });
+    }
+    return rename(from, to);
+  });
+  const saved = await save();
+  assert.equal(attempts, 1);
+  assert.equal(await fs.readFile(result, 'utf8'), 'userdata');
+  assert.equal(await fs.readFile(saved, 'utf8'), 'updated');
+  assert.deepEqual((await list(out)).sort(), ['table (1).json', 'table.json']);
+});
+
+it('leaves user files in place if either end of a move is replaced during a retry', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-busy-move-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const from = path.join(dir, 'old');
+  const to = path.join(dir, 'new');
+  const { rename } = fs;
+  for (const changed of [from, to]) {
+    await fs.writeFile(from, 'original');
+    const { ino } = await fs.stat(from);
+    const attempt = t.mock.method(fs, 'rename', async (src, dest) => {
+      await fs.writeFile(changed + '.new', 'userdata');
+      await rename(changed + '.new', changed);
+      throw Object.assign(new Error('file busy'), { code: 'EBUSY' });
+    }, { times: 1 });
+    await assert.rejects(moveWithoutOverwrite(from, dir, 'new', async () => (await fs.stat(from)).ino === ino), { code: 'EBUSY' });
+    assert.equal(attempt.mock.callCount(), 1);
+    assert.equal(await fs.readFile(changed, 'utf8'), 'userdata');
+    if (changed === from) assert.equal(await exists(to), false);
+    else assert.equal(await fs.readFile(from, 'utf8'), 'original');
+  }
+});
+
+it('finishes a pending rule edit before closing and refuses to confirm an abandoned write', async (t) => {
+  const converter = await createConverter('closing-rules');
+  const { work, manager } = converter;
+  t.after(() => converter.dispose());
+  const watcher = new WatchFolderManager(work, manager, new PresetStore(work));
+  await watcher.init();
+  const { id } = await watcher.create({ name: 'old', watchDir: work, targetFormat: 'json', enabled: false });
+  const { writeFile } = fs;
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  t.mock.method(fs, 'writeFile', async (file, ...args) => {
+    if (String(file).startsWith(watcher.filePath + '.')) {
+      started.resolve();
+      await resume.promise;
+    }
+    return writeFile(file, ...args);
+  });
+  const editing = watcher.update(id, { name: 'new' });
+  await started.promise;
+  const closing = watcher.dispose();
+  resume.resolve();
+  const [updated] = await Promise.all([editing, closing]);
+  assert.equal(updated.name, 'new');
+  assert.equal(JSON.parse(await fs.readFile(watcher.filePath, 'utf8'))[0].name, 'new');
+  const file = new JsonListFile(path.join(work, 'closed.json'));
+  file.saveSync(['final']);
+  await assert.rejects(file.save(['late']), /未保存/);
+  assert.deepEqual(JSON.parse(await fs.readFile(file.filePath, 'utf8')), ['final']);
 });

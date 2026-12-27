@@ -1075,7 +1075,7 @@ export async function startMutaboServer(options: {
   app.get('/api/output-path/:jobId', (req, res) => {
     const saved = savedDiskPaths.get(req.params.jobId);
     const out = manager.outputs.get(req.params.jobId);
-    const resolved = saved || out?.outputPath;
+    const resolved = saved && existsSync(saved) ? saved : out?.outputPath;
     if (!resolved || !existsSync(resolved)) {
       res.status(404).json({ error: '输出文件不存在' });
       return;
@@ -1211,6 +1211,10 @@ export async function startMutaboServer(options: {
       }
       if (items.length === 0) {
         res.status(404).json({ error: '没有可打包的有效文件' });
+        return;
+      }
+      if (items.length !== jobIds.length) {
+        res.status(404).json({ error: `有 ${jobIds.length - items.length} 个结果已过期或不存在，未生成压缩包` });
         return;
       }
       const gone = new AbortController();

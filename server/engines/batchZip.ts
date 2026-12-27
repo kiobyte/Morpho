@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
 
-const LEVEL = 6;
+const DEFAULT_LEVEL = 6;
 /** How much of a file is in memory at a time. */
 const CHUNK = 256 * 1024;
 /** Whether a file is worth compressing shows in a few pieces spread over it; one no larger than all of them is read whole. */
@@ -126,28 +126,32 @@ async function* contentOf(
 }
 
 /** Tried on pieces from the middle of each part: the start and the end often hold an index that says nothing about the rest. */
-async function isWorthCompressing(handle: FileHandle, size: number): Promise<boolean> {
+async function isWorthCompressing(handle: FileHandle, size: number, level: number): Promise<boolean> {
   let before = 0;
   let after = 0;
   for (let i = 0; i < PIECES; i++) {
     const position = Math.floor((size * (i + 0.5)) / PIECES - PIECE / 2);
     const { bytesRead, buffer } = await handle.read(Buffer.alloc(PIECE), 0, PIECE, position);
     before += bytesRead;
-    after += zlib.deflateRawSync(buffer.subarray(0, bytesRead), { level: LEVEL }).length;
+    after += zlib.deflateRawSync(buffer.subarray(0, bytesRead), { level }).length;
   }
   return after < before * WORTH_IT;
 }
 
 /** One file with its header. Fills in what the directory at the end has to say about it. */
-async function* packFile(handle: FileHandle, entry: Entry, time: number, signal?: AbortSignal): AsyncGenerator<Buffer> {
+async function* packFile(handle: FileHandle, entry: Entry, time: number, level: number, signal?: AbortSignal): AsyncGenerator<Buffer> {
   const stat = await handle.stat();
   // Windows opens folders as well, and says that they are empty
   if (!stat.isFile()) throw new Error(CHANGED);
   const { size } = stat;
+  const checkRead = async (bytes: number) => {
+    const after = await handle.stat();
+    if (bytes !== size || after.size !== size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs) throw new Error(CHANGED);
+  };
   if (size <= PIECE * PIECES) {
     const content = Buffer.alloc(size);
-    if ((await handle.read(content, 0, size, 0)).bytesRead !== size) throw new Error(CHANGED);
-    const packed = zlib.deflateRawSync(content, { level: LEVEL });
+    await checkRead((await handle.read(content, 0, size, 0)).bytesRead);
+    const packed = zlib.deflateRawSync(content, { level });
     const smaller = packed.length < content.length;
     const body = smaller ? packed : content;
     Object.assign(entry, {
@@ -162,15 +166,16 @@ async function* packFile(handle: FileHandle, entry: Entry, time: number, signal?
 
   entry.zip64 = size >= ZIP64_FROM;
   const sent = { size: 0, crc: 0 };
-  if (await isWorthCompressing(handle, size)) {
+  if (await isWorthCompressing(handle, size, level)) {
     entry.method = DEFLATE;
     entry.flags |= SIZES_FOLLOW;
     yield localHeader(entry, time);
     // A file that cannot be read further ends the loop with that error
-    for await (const chunk of pipeline(contentOf(handle, sent, signal), zlib.createDeflateRaw({ level: LEVEL }), () => {})) {
+    for await (const chunk of pipeline(contentOf(handle, sent, signal), zlib.createDeflateRaw({ level }), () => {})) {
       entry.packedSize += chunk.length;
       yield chunk;
     }
+    await checkRead(sent.size);
     Object.assign(entry, sent);
     const bytes = entry.zip64 ? 8 : 4;
     yield record([4, 0x08074b50], [4, entry.crc], [bytes, entry.packedSize], [bytes, entry.size]);
@@ -180,10 +185,12 @@ async function* packFile(handle: FileHandle, entry: Entry, time: number, signal?
   // Read twice: not every program can unpack a stored file whose size and checksum only come after it
   const known = { size: 0, crc: 0 };
   for await (const _ of contentOf(handle, known, signal));
+  await checkRead(known.size);
   Object.assign(entry, known, { packedSize: known.size });
   yield localHeader(entry, time);
   yield* contentOf(handle, sent, signal);
-  if (sent.size !== known.size || sent.crc !== known.crc) throw new Error(CHANGED);
+  await checkRead(sent.size);
+  if (sent.crc !== known.crc) throw new Error(CHANGED);
 }
 
 /**
@@ -193,8 +200,10 @@ async function* packFile(handle: FileHandle, entry: Entry, time: number, signal?
  */
 export async function* batchZip(
   files: Array<{ filePath: string; name: string }>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  compressionLevel = DEFAULT_LEVEL
 ): AsyncGenerator<Buffer> {
+  const level = Number.isFinite(compressionLevel) ? Math.max(1, Math.min(9, Math.round(compressionLevel))) : DEFAULT_LEVEL;
   const time = dosTime(new Date());
   const directory: Buffer[] = [];
   const usedNames = new Set<string>();
@@ -212,7 +221,7 @@ export async function* batchZip(
     const entry: Entry = { name: Buffer.from(name), method: STORE, flags: UTF8_NAME, zip64: false, offset, crc: 0, packedSize: 0, size: 0 };
     const handle = await fs.open(f.filePath);
     try {
-      for await (const part of packFile(handle, entry, time, signal)) {
+      for await (const part of packFile(handle, entry, time, level, signal)) {
         offset += part.length;
         yield part;
       }

@@ -71,6 +71,40 @@ describe('Watch rules', { concurrency: true }, () => {
     await assert.rejects(watcher.create({ name: 'back', watchDir: b, outputDir: a, targetFormat: 'png' }));
   });
 
+  it('keeps rules, watchers and memory unchanged when a create, pause or delete fails to save', async () => {
+    const { watcher } = await openManager('failed-edits');
+    const watchDir = await folder('failed-edits');
+    const input = { name: 'original', watchDir, targetFormat: 'webp' };
+    const { id } = await watcher.create(input);
+    const memory = watcher.memories.get(id);
+    const timer = watcher.pollTimers.get(id);
+    assert.ok(memory && timer);
+    const disk = await fs.readFile(watcher.filePath, 'utf8');
+    const save = watcher.rulesFile.save;
+    watcher.rulesFile.save = async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); };
+    try {
+      for (const action of [
+        () => watcher.create({ ...input, name: 'extra' }),
+        () => watcher.update(id, { name: 'changed', enabled: false }),
+        () => watcher.delete(id),
+      ]) {
+        await assert.rejects(action, { code: 'ENOSPC' });
+        assert.deepEqual((await watcher.list()).rules.map((r) => [r.name, r.enabled, r.state]), [['original', true, 'watching']]);
+        assert.equal(watcher.memories.get(id), memory);
+        assert.equal(memory.current, true);
+        assert.equal(watcher.pollTimers.get(id), timer);
+        assert.equal(await fs.readFile(watcher.filePath, 'utf8'), disk);
+      }
+    } finally {
+      watcher.rulesFile.save = save;
+    }
+    await fs.writeFile(path.join(watchDir, 'still.png'), png);
+    assert.ok(await until(() => exists(path.join(watchDir, 'Mutabo Output', 'still.webp'))));
+    await Promise.all([watcher.update(id, { name: 'recovered' }), watcher.update(id, { enabled: false })]);
+    const rules = JSON.parse(await fs.readFile(watcher.filePath, 'utf8'));
+    assert.deepEqual(rules.map((r) => [r.name, r.enabled, r.processedCount]), [['recovered', false, 1]]);
+  });
+
   it('refuses a rule that could never convert anything', async () => {
     const { watcher } = await openManager('never');
     const watchDir = await folder('never');
@@ -438,6 +472,95 @@ describe('Watch rules', { concurrency: true }, () => {
     await reopened.init();
     await sleep(6000);
     assert.equal(await count(out), 3);
+  });
+
+  it('protects a user replacement with the same size and timestamp, including after restart', async () => {
+    let { watcher } = await openManager('replaced-result');
+    const watchDir = await folder('replaced-result');
+    const outputDir = await folder('replaced-result-out');
+    const input = path.join(watchDir, 'table.csv');
+    const result = path.join(outputDir, 'table.json');
+    await fs.writeFile(input, 'sku,qty\nA01,1\n');
+    const { id } = await watcher.create({ name: 'result', watchDir, outputDir, targetFormat: 'json' });
+    await watcher.scanRuleNow(id);
+    const original = await fs.readFile(result, 'utf8');
+    const replacement = original.replace('A01', 'A02');
+    assert.notEqual(original, replacement);
+    // Model a volume that timestamps both files to the same whole second.
+    const stamp = 1720000000;
+    await fs.utimes(result, stamp, stamp);
+    const { mtimeMs, ctimeMs } = await fs.stat(result);
+    Object.assign(watcher.memories.get(id).files.get(input).output, { mtimeMs, ctimeMs });
+    await watcher.dispose();
+    const other = path.join(outputDir, 'user.json');
+    await fs.writeFile(other, replacement);
+    await fs.utimes(other, stamp, stamp);
+    await fs.rename(other, result);
+    ({ watcher } = await openManager('replaced-result'));
+    await fs.writeFile(input, 'sku,qty\nA03,3\n');
+    assert.ok(await until(() => exists(path.join(outputDir, 'table (1).json'))));
+    assert.equal(await fs.readFile(result, 'utf8'), replacement);
+    assert.match(await fs.readFile(path.join(outputDir, 'table (1).json'), 'utf8'), /A03/);
+  });
+
+  it('detects an atomic replacement with the same source size and mtime through polling alone', async () => {
+    const { watcher } = await openManager('replaced-source');
+    const watchDir = await folder('replaced-source');
+    const outputDir = await folder('replaced-source-out');
+    const input = path.join(watchDir, 'table.csv');
+    const drop = async (sku) => {
+      const tmp = path.join(outputDir, 'temp.csv');
+      await fs.writeFile(tmp, `sku,qty\n${sku},1\n`);
+      await fs.utimes(tmp, 1720000000, 1720000000);
+      await fs.rename(tmp, input);
+    };
+    await drop('A01');
+    const { id } = await watcher.create({ name: 'source', watchDir, outputDir, targetFormat: 'json' });
+    watcher.stopRuleWatcher(id);
+    watcher.unchangedFiles.set(id, new Set());
+    await watcher.scanRuleNow(id);
+    await drop('A02');
+    const found = [];
+    await watcher.findNewFiles(watcher.rules[0], [input], (file) => found.push(file));
+    assert.deepEqual(found, [input]);
+    assert.equal((await watcher.processFileForRule(id, input)).status, 'done');
+    assert.deepEqual(await list(outputDir), ['table.json']);
+    assert.match(await fs.readFile(path.join(outputDir, 'table.json'), 'utf8'), /A02/);
+  });
+
+  it('bounds the identity index when paths disappear or are repeatedly reused', async () => {
+    const { watcher } = await openManager('identity-limit');
+    const watchDir = await folder('identity-limit');
+    const rule = await watcher.create({ name: 'index', watchDir, targetFormat: 'json', enabled: false });
+    for (let i = 0; i < 5100; i++) watcher.markHandled(rule, path.join(watchDir, String(i)), { size: 1, mtimeMs: 1, identity: String(i) });
+    watcher.forgetMissing(rule, []);
+    const memory = watcher.memories.get(rule.id);
+    assert.equal(memory.gone.size, 5000);
+    assert.equal(memory.byIdentity.size, memory.gone.size);
+    for (let i = 0; i < 100; i++) watcher.markHandled(rule, path.join(watchDir, '5099'), { size: 1, mtimeMs: 2, identity: 'new-' + i });
+    assert.equal(memory.byIdentity.size, memory.files.size + memory.gone.size);
+    assert.ok(memory.byIdentity.has('new-99'));
+    assert.ok(!memory.byIdentity.has('5099'));
+  });
+
+  it('remembers two different files alternating at one path without retaining stale index entries', async () => {
+    const { watcher } = await openManager('alternating');
+    const watchDir = await folder('alternating');
+    const out = await folder('alternating-out');
+    const rule = await watcher.create({ name: 'cards', watchDir, outputDir: out, targetFormat: 'json', enabled: false });
+    const input = path.join(watchDir, 'same.csv');
+    const artifact = path.join(converter.work, 'alternating.json');
+    const source = (identity) => ({ identity, size: 10, mtimeMs: 4000 });
+    for (const id of ['first', 'second']) {
+      watcher.markHandled(rule, input, source(id));
+      await fs.writeFile(artifact, id);
+      await watcher.saveArtifact(rule, input, artifact, out, 'same.json', 1, [rule.id]);
+      watcher.forgetMissing(rule, []);
+    }
+    assert.equal(watcher.memories.get(rule.id).byIdentity.size, 1);
+    assert.ok(await watcher.takeOverFromBefore(rule, input, source('first')));
+    const previous = watcher.memories.get(rule.id).files.get(input).output;
+    assert.equal(await fs.readFile(previous.savedPath, 'utf8'), 'first');
   });
 
   it('keeps an earlier result until the new one is complete', async () => {

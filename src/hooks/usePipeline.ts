@@ -15,6 +15,11 @@ const copySteps = (steps: PipelineStep[]) => steps.map((s) => ({ ...s, id: newSt
 
 export const pipelineName = (p: PipelineDefinition): string => (p.nameEn ? tr(p.name, p.nameEn) : p.name);
 
+/** An empty template clears it on update. Omitting the field would keep the previous value. */
+export function pipelineForSave(name: string, steps: PipelineStep[], naming: string) {
+  return { name: name.trim() || tr('没有名字的流水线', 'Untitled pipeline'), steps, namingTemplate: naming.trim() };
+}
+
 /** Lives in the app, so that a run goes on while another page is open. */
 export function usePipeline(conv: Converter) {
   const [saved, setSaved] = useState<PipelineDefinition[]>([]);
@@ -103,7 +108,7 @@ export function usePipeline(conv: Converter) {
       const res = await fetch(own ? `/api/pipelines/${encodeURIComponent(openId)}` : '/api/pipelines', {
         method: own ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: shownName.trim() || tr('没有名字的流水线', 'Untitled pipeline'), steps, namingTemplate: naming.trim() || undefined }),
+        body: JSON.stringify(pipelineForSave(shownName, steps, naming)),
       });
       const data = (await res.json()) as { pipeline?: PipelineDefinition; error?: string };
       if (!res.ok || !data.pipeline) throw new Error(data.error);

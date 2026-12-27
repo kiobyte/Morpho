@@ -395,12 +395,18 @@ function toLosslessNumber(text: string): number | null {
 
 /** Reads a table without interpreting any cell. */
 function parseDelimited(raw: string, sourceFormat: string): DataTable {
-  return tableOf(
-    Papa.parse<string[]>(raw.replace(/^[\r\n]+|[\r\n]+$/g, ''), {
-      skipEmptyLines: true,
-      delimiter: sourceFormat === 'tsv' ? '\t' : undefined,
-    }).data
-  );
+  const text = raw.replace(/^[\r\n]+|[\r\n]+$/g, '');
+  const { data, errors } = Papa.parse<string[]>(text, {
+    skipEmptyLines: true,
+    delimiter: sourceFormat === 'tsv' ? '\t' : undefined,
+  });
+  // A single column may have no detectable delimiter. Broken quotes, however, can swallow entire rows.
+  const quote = errors.find((error) => error.type === 'Quotes');
+  if (quote) {
+    const line = quote.index === undefined ? undefined : raw.slice(0, raw.indexOf(text) + quote.index).split(/\r\n?|\n/).length;
+    throw syntaxFailure(sourceFormat.toUpperCase(), raw, line);
+  }
+  return tableOf(data);
 }
 
 /** Spreadsheet programs run a CSV cell as a formula when it starts like one; signed numbers are harmless. */
@@ -632,7 +638,7 @@ export async function convertData(
   if (titles.length > 0 && !TABLE_TARGETS.includes(targetFormat)) {
     warnings.push(`表头上面的 ${titles.length} 行说明文字没有放进结果：${titles.slice(0, 3).join('、')}`);
   }
-  const recordCount = tables.reduce((sum, t) => sum + t.rows.length, 0);
+  let recordCount = tables.reduce((sum, t) => sum + t.rows.length, 0);
   if (leftOut.length > 0 && (targetFormat === 'sql' || TABLE_TARGETS.includes(targetFormat))) {
     warnings.push(`表格只包含列表里的记录，这些内容未导出：${leftOut.join('、')}`);
   }
@@ -754,6 +760,13 @@ export async function convertData(
       break;
     }
     case 'ndjson': {
+      if (leftOut.length && !Array.isArray(data)) {
+        // Flattening would discard sibling fields, or collide with fields of the same name in a row.
+        outputText = toJson(data) + '\n';
+        recordCount = 1;
+        warnings.push(`为保留列表外的字段，整个对象已写为一条记录：${leftOut.join('、')}`);
+        break;
+      }
       const records = Array.isArray(data)
         ? data
         : tables.length > 1
