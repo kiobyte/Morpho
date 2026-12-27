@@ -1,6 +1,8 @@
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import * as codepages from 'xlsx/dist/cpexcel.full.mjs';
+import { DAMAGED_FILE } from './plainFailure.js';
+import { assertSoundZip } from './zipCheck.js';
 
 XLSX.set_cptable(codepages); // Excel 95 files store text in the code page of their language, such as GBK
 
@@ -16,6 +18,9 @@ export interface DataTable {
   /** The lines above the heading: "Sales 2024", "in thousands". */
   titles?: string[][];
 }
+
+/** What fits into a sheet and into one of its cells. */
+export const EXCEL_LIMITS = { rows: 1_048_576, columns: 16_384, characters: 32_767 };
 
 const TITLE_LINES = 10;
 const isBlank = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
@@ -110,8 +115,37 @@ function writeDatesAsText(sheet: XLSX.WorkSheet, date1904: boolean): void {
   }
 }
 
+/**
+ * The size that a sheet says it has decides how long everything takes that goes through it. Where it is far more than its
+ * cells, it is taken from them; and a cell outside of what Excel has room for can only come from a damaged file.
+ */
+function measureSheet(sheet: XLSX.WorkSheet): void {
+  if (!sheet['!ref']) return;
+  const { s, e } = XLSX.utils.decode_range(sheet['!ref']);
+  const addresses = Object.keys(sheet).filter((key) => !key.startsWith('!'));
+  if ((e.r - s.r + 1) * (e.c - s.c + 1) <= 10_000 + addresses.length * 20) return;
+  const used = { s: { r: Infinity, c: Infinity }, e: { r: 0, c: 0 } };
+  for (const address of addresses) {
+    const { r, c } = XLSX.utils.decode_cell(address);
+    used.s = { r: Math.min(used.s.r, r), c: Math.min(used.s.c, c) };
+    used.e = { r: Math.max(used.e.r, r), c: Math.max(used.e.c, c) };
+  }
+  if (used.e.r >= EXCEL_LIMITS.rows || used.e.c >= EXCEL_LIMITS.columns) throw new Error(DAMAGED_FILE);
+  if (addresses.length === 0) delete sheet['!ref'];
+  else sheet['!ref'] = XLSX.utils.encode_range(used);
+}
+
 export function openWorkbook(data: Buffer): XLSX.WorkBook {
-  return XLSX.read(data, { type: 'buffer', cellNF: true });
+  assertSoundZip(data);
+  let workbook: XLSX.WorkBook;
+  try {
+    workbook = XLSX.read(data, { type: 'buffer', cellNF: true });
+  } catch (err) {
+    // It stumbles over what it did not find
+    throw err instanceof TypeError ? new Error(DAMAGED_FILE, { cause: err }) : err;
+  }
+  for (const sheet of Object.values(workbook.Sheets)) measureSheet(sheet);
+  return workbook;
 }
 
 /** Programs other than Excel can leave out what a formula comes to. SheetJS drops such cells without a word. */

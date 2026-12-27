@@ -110,6 +110,13 @@ export interface ArchiveConvertResult {
   commandSummary?: string;
 }
 
+/** What 7-Zip prints when it gives up, and what that means. */
+const SEVEN_ZIP_MEANINGS: Array<[RegExp, string]> = [
+  [/not enough space|no space left/i, '磁盘空间不足'],
+  [/unsupported method/i, '这个压缩包用了少见的压缩方法，解不开'],
+  [/data error|crc failed|headers error|unexpected end|unconfirmed start|(can ?not|can't) open (the )?(file )?as|is not archive|there are data after/i, '压缩包已损坏或不完整，无法完整解压'],
+];
+
 function runSevenZip(
   cmd: string,
   args: string[],
@@ -164,7 +171,9 @@ function runSevenZip(
         if (/wrong password|encrypted|can not open encrypted/i.test(combined)) {
           reject(new Error('该压缩包已设置密码加密，暂不支持无密码直接解包'));
         } else {
-          reject(new Error(stderr.trim() || stdout.trim() || `7-Zip 执行失败 (exit ${code})`));
+          const details = stderr.trim() || stdout.trim();
+          const meaning = SEVEN_ZIP_MEANINGS.find(([sign]) => sign.test(combined))?.[1];
+          reject(new Error(meaning ?? `7-Zip 执行失败 (exit ${code})`, { cause: details }));
         }
       }
     });

@@ -36,6 +36,7 @@ import { rtfToPlainText } from './rtfText.js';
 import { formatSubtitles, parseSubtitles, stripSubtitleMarkup } from './subtitles.js';
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
+import { assertSoundZip } from './zipCheck.js';
 
 export interface DocConvertResult {
   outputPath: string;
@@ -916,6 +917,7 @@ export async function convertDocument(
         warnings.push('只保留了文字、标题、列表、表格和图片。安装 LibreOffice 以后，页眉页脚、颜色和分页也会和 Word 里一样');
       }
     }
+    assertSoundZip(await fs.readFile(inputPath));
     const res = await mammoth.convertToHtml({ path: inputPath });
     htmlBody = await wordPictureSizes(res.value, inputPath);
     mdText = htmlToMarkdown(htmlBody);

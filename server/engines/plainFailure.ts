@@ -1,15 +1,20 @@
+import { FORMAT_BY_ID } from '../registry/formats.js';
 import { ConversionCancelledError } from './mediaEngine.js';
+
+const DISK_FULL = '磁盘空间不足';
+const DAMAGED_ARCHIVE = '压缩包已损坏或不完整，无法完整解压';
+export const DAMAGED_FILE = '文件已损坏或不完整，读不出内容。可能是没有下载完';
 
 /** What the libraries say when a file cannot be read, and what that means to somebody who is no programmer. */
 const MEANINGS: Array<[RegExp, string]> = [
-  [/no space left on device|ENOSPC/i, '磁盘空间不足'],
+  [/no space left on device|ENOSPC/i, DISK_FULL],
   [
     /Invalid string length|string longer than|Array buffer allocation failed|Too many properties|maximum size exceeded|Invalid (typed )?array length|allocation failed/i,
     '文件太大，内存不够，没法一次转换。可以把它分成几份再转',
   ],
   [/encrypted zip/i, '该压缩包已设置密码加密，暂不支持无密码直接解包'],
-  [/corrupted zip|end of central directory|unexpected end of (file|data)|incorrect (header|data) check|invalid (block|stored|distance|code|bit)|TAR_BAD_ARCHIVE/i, '压缩包已损坏或不完整，无法完整解压'],
-  [/moov atom not found|Invalid data found when processing input|EBML header parsing failed|End of file$/i, '文件已损坏或不完整，读不出内容。可能是没有下载完'],
+  [/corrupted zip|end of central directory|unexpected end of (file|data)|incorrect (header|data) check|invalid (block|stored|distance|code|bit)|TAR_BAD_ARCHIVE/i, DAMAGED_ARCHIVE],
+  [/moov atom not found|Invalid data found when processing input|EBML header parsing failed|End of file$/i, DAMAGED_FILE],
   [/Unknown encoder|Encoder not found/i, '这台电脑上的 FFmpeg 做不出这种格式。到“设置”里的“转换用的组件”重新装一次就能用'],
   [/^FFmpeg 退出码/, '这个文件转换不了：它的内容不符合这种格式，或者用了少见的编码'],
   [/premature end|libpng|VipsJpeg|vipspng|webp2vips|vips2|heif: |pngload|jpegload|webpload|gifload|tiffload|TIFFRead|Input (buffer|file) (contains|has|is missing)/i, '图片已损坏或不完整，打不开'],
@@ -19,14 +24,17 @@ const MEANINGS: Array<[RegExp, string]> = [
  * The same failure in words that help. What the library said is kept as the cause. Failures that speak for themselves, and
  * those of the system (a code such as EACCES), stay as they are.
  */
-export function plainFailure(err: unknown): unknown {
+export function plainFailure(err: unknown, sourceFormat?: string): unknown {
   if (!(err instanceof Error) || err instanceof ConversionCancelledError || (err.constructor !== Error && !(err instanceof RangeError))) return err;
   const code = (err as NodeJS.ErrnoException).code;
   if (code && /^E[A-Z]+$/.test(code)) return err;
-  const meaning = MEANINGS.find(([sign]) => sign.test(err.message.trim()));
-  if (!meaning || meaning[1] === err.message) return err;
-  const plain = new Error(meaning[1], { cause: err });
-  return meaning[0].test('ENOSPC') ? Object.assign(plain, { code: 'ENOSPC' }) : plain;
+  const found = MEANINGS.find(([sign]) => sign.test(err.message.trim()))?.[1] ?? err.message;
+  // Word and Excel files are ZIP archives inside, which only their makers know
+  const isDocument = sourceFormat !== undefined && FORMAT_BY_ID[sourceFormat]?.category !== 'archive';
+  const meaning = found === DAMAGED_ARCHIVE && isDocument ? DAMAGED_FILE : found;
+  if (meaning === err.message) return err;
+  const plain = new Error(meaning, { cause: err });
+  return meaning === DISK_FULL ? Object.assign(plain, { code: 'ENOSPC' }) : plain;
 }
 
 /** A mistake in a text file: the line it is in where that is known, or that the rest is missing. */
@@ -39,8 +47,8 @@ export function syntaxFailure(format: string, text: string, where?: number | 'cu
 const UNREACHABLE = '没有权限读写，或者文件正被别的程序打开';
 const GONE = '文件或文件夹不在了，可能被移走、改名或删除了';
 const SYSTEM: Partial<Record<string, string>> = {
-  ENOSPC: '磁盘空间不足',
-  EDQUOT: '磁盘空间不足',
+  ENOSPC: DISK_FULL,
+  EDQUOT: DISK_FULL,
   EACCES: UNREACHABLE,
   EPERM: UNREACHABLE,
   EROFS: UNREACHABLE,

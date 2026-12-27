@@ -544,7 +544,7 @@ export class ConversionManager {
 
       return result;
     } catch (thrown) {
-      const err = plainFailure(thrown);
+      const err = plainFailure(thrown, upload.sourceFormat);
       await fs.rm(outputPath, { recursive: true, force: true }).catch(() => {});
       const msg = err instanceof Error ? err.message : String(err);
       this.events.emit(jobId, {

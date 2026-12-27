@@ -164,6 +164,43 @@ describe('Tables as people make them', () => {
   });
 });
 
+describe('Office files that are damaged', { timeout: 60_000 }, () => {
+  let converter;
+  before(async () => (converter = await createConverter('damaged-office')));
+  after(() => converter.dispose());
+
+  const table = Array.from({ length: 1500 }, (_, i) => [i, `name ${i}`, `some text ${i * 7}`]);
+  const workbook = (bookType) => {
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['a', 'b', 'c'], ...table]), 'S');
+    return Buffer.from(XLSX.write(book, { type: 'buffer', bookType, compression: true }));
+  };
+  const withHoles = (bytes) => bytes.map((byte, i) => (i >= 200 && (i - 200) % 997 === 0 ? byte ^ 0xff : byte));
+  const DAMAGED = /文件已损坏或不完整/;
+
+  it('are named as such, and never hold up the app', async () => {
+    const xlsx = workbook('xlsx');
+    const docx = (await converter.convert('a.md', `# Title\n\n${'Some text. '.repeat(3000)}`, 'docx')).bytes;
+    for (const [name, bytes, target] of [['t.xlsx', xlsx, 'csv'], ['a.docx', docx, 'md']]) {
+      const versions = { half: bytes.subarray(0, bytes.length / 2), cut: bytes.subarray(0, -40), start: bytes.subarray(0, 12), holes: withHoles(bytes) };
+      for (const [kind, damaged] of Object.entries(versions)) await assert.rejects(converter.convert(name, damaged, target), DAMAGED, `${kind} of ${name}`);
+      assert.ok((await converter.convert(name, bytes, target)).bytes.length > 0);
+    }
+  });
+
+  it('are not taken at their word when they claim to be endless', async () => {
+    // The old format has no checksums. What matters is that there is an end to it
+    const xls = workbook('biff8');
+    await converter.convert('t.xls', withHoles(xls), 'csv').catch(() => {});
+
+    const zip = await JSZip.loadAsync(workbook('xlsx'));
+    const sheet = 'xl/worksheets/sheet1.xml';
+    zip.file(sheet, (await zip.file(sheet).async('string')).replace(/<dimension ref="[^"]+"/, '<dimension ref="A1:XFD1048576"'));
+    const rows = lines(await converter.convert('wide.xlsx', await zip.generateAsync({ type: 'nodebuffer' }), 'csv'));
+    assert.deepEqual([rows.length, rows[1]], [1501, '0,name 0,some text 0']);
+  });
+});
+
 describe('Pictures, archives and PDFs', () => {
   let converter;
   let convert;

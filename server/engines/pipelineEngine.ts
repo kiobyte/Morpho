@@ -384,7 +384,7 @@ export class PipelineEngine {
                 });
               } catch (thrown) {
                 stopIfCancelled();
-                const err = plainFailure(thrown);
+                const err = plainFailure(thrown, art.format);
                 // Without the program, or without room on the disk, none of the others would get anywhere either
                 blocked = err instanceof MissingToolError || (err as NodeJS.ErrnoException).code === 'ENOSPC';
                 if (blocked) throw err;

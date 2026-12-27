@@ -177,13 +177,13 @@ export async function convertOfficeViaLibreOffice(
         settled = true;
         signal?.removeEventListener('abort', onAbort);
         if (code === 0) resolve();
-        else reject(new Error(stderr.trim() || `LibreOffice 转换失败 (exit ${code})`));
+        else reject(new Error(`LibreOffice 转换失败 (exit ${code})`, { cause: stderr.trim() }));
       });
     });
 
     const generated = (await fs.readdir(outDir)).find((f) => f.toLowerCase().endsWith(`.${targetExt}`));
     if (!generated) {
-      throw new Error(`LibreOffice 未产出预期的 .${targetExt} 文件`);
+      throw new Error('LibreOffice 打不开这个文件。它可能已经损坏，或者设置了密码');
     }
     await fs.copyFile(path.join(outDir, generated), outputPath);
     return det.version || 'LibreOffice Headless';
