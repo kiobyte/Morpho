@@ -288,6 +288,7 @@ while ($true) {
     if ($null -eq $line) { break }
     $trimmed = $line.Trim()
     if (-not $trimmed) { continue }
+    $reqId = $null
 
     try {
         $req = $trimmed | ConvertFrom-Json
@@ -324,7 +325,7 @@ while ($true) {
             [Console]::Out.Flush()
         }
     } catch {
-        [Console]::Out.WriteLine((ConvertTo-JsonLine @{ ok = $false; error = $_.Exception.Message }))
+        [Console]::Out.WriteLine((ConvertTo-JsonLine @{ id = $reqId; ok = $false; error = $_.Exception.Message }))
         [Console]::Out.Flush()
     }
 }

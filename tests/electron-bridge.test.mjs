@@ -22,3 +22,51 @@ describe('Electron Windows Explorer Bridge IPC', { skip: process.platform !== 'w
     }
   });
 });
+
+/** Node takes the place of PowerShell. */
+const helper = (code) => ({ program: process.execPath, args: ['-e', code] });
+const ANSWERS = `
+  const say = (message) => console.log(JSON.stringify(message));
+  require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+    const { id, cmd } = JSON.parse(line);
+    if (cmd === 'exit') process.exit(0);
+    say(cmd === 'inspect' ? { id, ok: true, source: 'desktop', files: ['a.png'], rects: [] } : { id, ok: true, down: [18] });
+  });
+`;
+
+describe('A helper that does not start as it should', () => {
+  it('says that this computer does not let it run, and goes on', async () => {
+    const absent = new WindowsExplorerBridge({ program: '/no/such/program', args: [] });
+    await assert.rejects(absent.start(), /cannot run/);
+    const missing = await absent.inspectSelection();
+    assert.deepEqual([missing.ok, missing.trouble], [false, 'blocked']);
+
+    const refused = new WindowsExplorerBridge(helper('process.exit(1)'));
+    assert.equal((await refused.inspectSelection()).trouble, 'blocked');
+  });
+
+  it('asks for patience while the helper is still starting, and works once it is ready', async () => {
+    const bridge = new WindowsExplorerBridge(helper(`${ANSWERS} setTimeout(() => say({ ready: true }), 1500);`));
+    try {
+      const early = await bridge.getKeysState([18]);
+      assert.equal(early.ok, false);
+      await bridge.start();
+      const later = await bridge.inspectSelection();
+      assert.deepEqual([later.ok, later.source, later.files], [true, 'desktop', ['a.png']]);
+      assert.deepEqual((await bridge.getKeysState([18])).down, [18]);
+    } finally {
+      bridge.dispose();
+    }
+  });
+
+  it('starts another one when the helper has ended', async () => {
+    const bridge = new WindowsExplorerBridge(helper(`${ANSWERS} say({ ready: true }); setTimeout(() => process.exit(1), 400);`));
+    try {
+      assert.equal((await bridge.inspectSelection()).ok, true);
+      await new Promise((done) => setTimeout(done, 700));
+      assert.equal((await bridge.inspectSelection()).ok, true);
+    } finally {
+      bridge.dispose();
+    }
+  });
+});
