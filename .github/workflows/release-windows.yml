@@ -115,6 +115,9 @@ jobs:
         run: |
           pnpm install --frozen-lockfile
 
+      - name: Check production dependency advisories before packaging
+        run: pnpm audit --prod
+
       - name: Run full test suite before packaging
         run: pnpm test
 

@@ -6,20 +6,42 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import electron from 'electron';
+import sharp from 'sharp';
+import { generateSampleFile } from '../dist-server/server/engines/sampleFactory.js';
 
 const noScreen = process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY;
+const launch = (helper, dir) => promisify(execFile)(electron, [
+  ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), `tests/helpers/${helper}.cjs`, dir,
+], { timeout: 120_000, killSignal: 'SIGKILL' });
+
+it('diagnoses a failed profile write when the instance lock cannot be taken', { skip: noScreen }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-startup-'));
+  try {
+    await assert.rejects(launch('unwritable', dir), { code: 1 });
+    const message = await fs.readFile(path.join(dir, 'dialog'), 'utf8');
+    assert.match(message, /cannot write|写不进去/);
+    assert.ok(message.includes(path.join(dir, 'Mutabo')), message);
+    assert.match(message, /EISDIR|EPERM|EACCES/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
 
 it('starts the desktop with a migrated profile and a busy port, runs the pipeline UI and quits cleanly', {
   skip: noScreen && 'Electron needs a screen',
-  timeout: 100_000,
+  timeout: 130_000,
 }, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-desktop-'));
   try {
     const old = path.join(dir, 'Morpho');
     await fs.mkdir(old);
     await fs.writeFile(path.join(old, 'morpho-quick-settings.json'), JSON.stringify({ enabled: false, shortcut: 'Alt+U' }));
-    const args = [...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), 'tests/helpers/desktop.cjs', dir];
-    await promisify(execFile)(electron, args, { timeout: 90_000, killSignal: 'SIGKILL' });
+    await fs.writeFile(path.join(old, 'morpho-background-settings.json'), JSON.stringify({ explained: true }));
+    await sharp({ create: { width: 500, height: 400, channels: 3, background: 'white' } })
+      .png().toFile(path.join(dir, 'a-long-file-name-on-a-narrow-screen.png'));
+    const audio = await generateSampleFile('sample-synth-wav', dir);
+    await fs.rename(audio.filePath, path.join(dir, 'song.wav'));
+    await launch('desktop', dir);
     assert.equal(await fs.readFile(path.join(dir, 'desktop-result'), 'utf8'), 'passed');
   } finally {
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

@@ -44,6 +44,8 @@ jobs:
       - run: pnpm run lint
       - run: pnpm exec tsc -p tsconfig.server.json
       - run: pnpm run test:integrations
+      - name: Recheck audio with libvorbis unavailable
+        run: bash scripts/test-without-vorbis.sh
       - name: Check production dependency advisories
         run: pnpm audit --prod
 
@@ -53,6 +55,7 @@ jobs:
     timeout-minutes: 40
     env:
       CI: true
+      REQUIRE_AUDIO_ENCODERS: '1'
       FORCE_COLOR: '1'
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
@@ -145,19 +148,54 @@ jobs:
           }
           Write-Host "Headless PDF browser: $found"
 
+      - name: Provide LibreOffice and a CJK fallback for document tests
+        shell: pwsh
+        run: |
+          $fonts = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
+          New-Item -ItemType Directory -Force -Path $fonts | Out-Null
+          $font = Join-Path $fonts 'NotoSansCJK-Regular.ttc'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTC/NotoSansCJK-Regular.ttc' -OutFile $font
+          if ((Get-FileHash $font).Hash -ne 'b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a') { throw 'Unexpected font checksum' }
+          $office = Join-Path $env:ProgramFiles 'LibreOffice\program\soffice.com'
+          if (-not (Test-Path $office)) {
+            choco install libreoffice-fresh -y --no-progress
+          }
+          & $office --version
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Run lint, typecheck, build, and full test suite (including Windows Explorer Bridge)
         run: pnpm test
 
-      - name: Build Windows installers (optional manual dispatch)
-        if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
+  windows-package:
+    name: Windows installed app and upgrade
+    if: github.event_name != 'workflow_dispatch' || inputs.build_dist
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
+      npm_config_node_linker: hoisted
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build Windows installers
         run: pnpm run dist:installer
 
-      - name: Start the program and convert with it (optional manual dispatch)
-        if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
+      - name: Start the program and convert with it
         run: node scripts/test-program.mjs release\win-unpacked\Mutabo.exe
+
+      - name: Upgrade the last Morpho installer and check login after the rename
+        shell: pwsh
+        run: node scripts/test-upgrade.mjs (Get-Item 'release\Mutabo-Setup-*.exe').FullName --from-morpho
 
       - name: Upgrade test — latest release, then this installer over it (optional manual dispatch)
         if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true

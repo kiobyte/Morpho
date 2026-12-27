@@ -11,6 +11,7 @@ import yaml from 'js-yaml';
 import * as TOML from 'smol-toml';
 import mammoth from 'mammoth';
 import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
+import { hasAudioEncoder, hasVorbis } from './helpers/ffmpeg.mjs';
 
 import { ConversionManager } from '../dist-server/server/engines/router.js';
 import { generateSampleFile } from '../dist-server/server/engines/sampleFactory.js';
@@ -122,9 +123,12 @@ describe('Conversion Engines Functional Matrix & Fidelity Regression', () => {
     assert.equal(mVp9.videoCodec, 'VP9');
   });
 
-  it('Media Engine: all 12 audio codecs + OPUS 44.1kHz regression', async () => {
+  it('Media Engine: available audio codecs + OPUS 44.1kHz regression', async () => {
     const wav = samples['sample-synth-wav'];
-    for (const tgt of ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'aiff', 'ac3', 'wma', 'mp2', 'amr']) {
+    const targets = ['mp3', 'wav', 'flac', 'aac', 'm4a', 'opus', 'aiff', 'ac3', 'wma', 'mp2'];
+    if (await hasAudioEncoder('libopencore_amrnb')) targets.push('amr');
+    if (await hasVorbis()) targets.push('ogg');
+    for (const tgt of targets) {
       const res = await manager.runConversion(wav.id, tgt, {});
       const meta = await probeMediaMetadata(manager.outputs.get(res.jobId).outputPath);
       assert.ok(meta?.audioCodec, `Missing audio stream for ${tgt}`);

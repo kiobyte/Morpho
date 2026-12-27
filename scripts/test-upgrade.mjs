@@ -7,13 +7,14 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { powershell, reachMain, sleep, until } from './drive-window.mjs';
 
-const [newSetup] = process.argv.slice(2);
+const [newSetup, from] = process.argv.slice(2);
 assert.ok(newSetup && existsSync(newSetup), 'Usage: node scripts/test-upgrade.mjs <new setup.exe>');
 assert.equal(process.platform, 'win32', 'The installer only runs on Windows');
 assert.ok(process.env.CI, 'This would delete your own settings');
@@ -23,7 +24,18 @@ const DEBUG_PORT = 9339;
 const SHORTCUT = 'Alt+Shift+F9';
 const NET_LOG = path.join(os.tmpdir(), 'upgrade-test-net.json');
 
-async function fetchLatestSetup() {
+async function fetchPreviousSetup() {
+  if (from === '--from-morpho') {
+    // Later releases already have the new executable name. Keep one real rename in CI.
+    const name = 'Morpho-Setup-2.2.0-win-x64.exe';
+    const download = await fetch(`https://github.com/kiobyte/Morpho/releases/download/v2.2.0/${name}`);
+    assert.ok(download.ok, `Download failed: HTTP ${download.status}`);
+    const data = Buffer.from(await download.arrayBuffer());
+    assert.equal(createHash('sha256').update(data).digest('hex'), '94689c09c60ebf946ad2af9c80eb7f5c2cf8ae6ed560e6d06f185ae974414120');
+    const file = path.join(os.tmpdir(), name);
+    await fs.writeFile(file, data);
+    return file;
+  }
   const headers = process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {};
   const release = await fetch(`https://api.github.com/repos/${process.env.GITHUB_REPOSITORY}/releases/latest`, { headers });
   assert.ok(release.ok, `No latest release: HTTP ${release.status}`);
@@ -83,14 +95,18 @@ const loginEntries = () =>
 const menuCommand = () => powershell(`(Get-ItemProperty -LiteralPath 'HKCU:\\Software\\Classes\\*\\shell\\Mutabo\\command' -ErrorAction SilentlyContinue).'(default)'`);
 
 for (const name of ['Morpho', 'Mutabo']) await fs.rm(path.join(process.env.APPDATA, name), { recursive: true, force: true });
-install(await fetchLatestSetup());
+install(await fetchPreviousSetup());
 const before = installed();
 console.log('Before:', before);
 let app = await open(before.exe);
 await app.run(`app.updateQuickSettings({ shortcut: '${SHORTCUT}' })`);
 await app.run(`app.updateBackgroundSettings({ openAtLogin: true, keepWatching: false })`);
 await app.close();
-console.log('Opens at login:', loginEntries());
+const oldLogin = loginEntries();
+assert.equal(oldLogin.length, 1);
+assert.ok(oldLogin[0].toLowerCase().includes(before.exe.toLowerCase()), oldLogin[0]);
+if (from === '--from-morpho') assert.match(before.exe, /[\\/]Morpho\.exe$/i);
+console.log('Opens at login:', oldLogin);
 
 install(newSetup);
 const after = installed();

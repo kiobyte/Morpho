@@ -115,7 +115,7 @@
   --ink: #fff;
   --on-ink: #0b0c0f;
   --soft: #b9bfd0;
-  --sheet: rgb(14 16 28 / 0.62);
+  --sheet: rgb(14 16 28 / 0.68);
   --well: rgb(255 255 255 / 0.12);
   --lid: rgb(255 255 255 / 0.22);
   --line: rgb(255 255 255 / 0.13);
@@ -233,7 +233,8 @@
     backdrop-filter: blur(22px) saturate(1.4);
   }
   .near .btn-raised {
-    background: rgb(255 255 255 / 0.16);
+    /* Remain readable even where a white picture reaches beyond the stage gradient. */
+    background: var(--sheet);
     backdrop-filter: blur(14px);
   }
   .btn-white {
@@ -373,7 +374,7 @@
       background: color-mix(in srgb, var(--ink) 3%, var(--sheet));
     }
     .near .btn-raised:hover:not(:disabled) {
-      background: rgb(255 255 255 / 0.25);
+      background: rgb(38 40 53 / 0.72);
     }
     .btn-white:hover:not(:disabled) {
       background: #e6e9f2;

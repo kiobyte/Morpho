@@ -11,6 +11,7 @@ import { PDFDocument } from 'pdf-lib';
 import { detectFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
 import { PipelineEngine } from '../dist-server/server/engines/pipelineEngine.js';
 import { PIPELINE_STEP_META_BY_TYPE } from '../dist-server/shared/pipeline.js';
+import { hasVorbis } from './helpers/ffmpeg.mjs';
 import { resolveFfmpegCommand, resolveFfprobeCommand } from '../dist-server/server/engines/ffmpegLocator.js';
 import { createConverter } from './helpers/convert.mjs';
 
@@ -272,9 +273,8 @@ describe('Audio and video', () => {
   it('adjusts sample and bit rates that an audio format does not have', async (t) => {
     if (!available) return t.skip('FFmpeg is not available');
     const wav = path.join(converter.work, 'n.wav');
-    const { stdout: encoders } = await run(resolveFfmpegCommand(), ['-hide_banner', '-encoders']);
-    // Some builds, such as Homebrew's default one, come without Vorbis
-    const formats = ['mp3', 'opus', 'ac3', 'wma', 'mp2', 'm4a', 'aac', ...(encoders.includes('libvorbis') ? ['ogg'] : [])];
+    const formats = ['mp3', 'opus', 'ac3', 'wma', 'mp2', 'm4a', 'aac'];
+    if (await hasVorbis()) formats.push('ogg');
     const jobs = formats.flatMap((format) => [
       [format, { sampleRate: 22050, channels: 'mono', audioBitrate: '320k' }],
       [format, { sampleRate: 48000, channels: 'stereo', audioBitrate: '64k' }],

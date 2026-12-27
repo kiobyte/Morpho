@@ -1,6 +1,7 @@
 // Files are recognized for what they are, keep their names, and lose nothing on the way through.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { hasVorbis } from './helpers/ffmpeg.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -210,6 +211,7 @@ describe('Sound and video', () => {
       assert.deepEqual([streams.filter((s) => s.isCover).length, warnings], [1, []], target);
       assert.ok((await fs.readFile(outputPath)).includes('Tone'), `${target} keeps the title`);
     }
+    if (!(await hasVorbis())) return;
     const ogg = await c.convert('song.mp3', song, 'ogg');
     assert.match(ogg.warnings.join(), /封面/);
     const back = await c.convert('song.ogg', ogg.bytes, 'mp3');

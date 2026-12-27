@@ -1,6 +1,7 @@
 // Half a download, a table with a title above it, a voice recording from a phone: what people really have on their disks.
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { hasVorbis } from './helpers/ffmpeg.mjs';
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -376,7 +377,8 @@ describe('Sound and films', async () => {
   });
   after(() => converter.dispose());
 
-  it('takes recordings of any quality to OGG', { skip }, async () => {
+  it('takes recordings of any quality to OGG', { skip }, async (t) => {
+    if (!(await hasVorbis())) return t.skip('FFmpeg has no libvorbis encoder');
     for (const rate of [8000, 11025, 16000]) {
       const { streams } = await probe((await convert('v.wav', await make(`${rate}.wav`, ...tone(rate)), 'ogg')).bytes, 'v.ogg');
       assert.equal(Number(streams[0].sample_rate), rate);

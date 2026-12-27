@@ -1,10 +1,11 @@
 // Exercise the built main, preload and renderer together. Set every writable location before loading main.
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu } = require('electron');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const path = require('node:path');
 const { setTimeout: sleep } = require('node:timers/promises');
+const { checkInterface } = require('./interface.cjs');
 
 const work = process.argv.at(-1);
 for (const key of ['appData', 'userData', 'sessionData', 'documents']) app.setPath(key, work);
@@ -22,6 +23,10 @@ async function check() {
   await new Promise((resolve, reject) => other.once('error', reject).listen(38471, '127.0.0.1', resolve));
   let overlay;
   ipcMain.once('mutabo:quick-overlay-ready', (event) => { overlay = event.sender; });
+  // Exercise the production menu with real Electron menu items, without touching the user's login settings.
+  process.argv.splice(1); // the test script and temporary profile are not files to convert
+  Object.defineProperty(app, 'isPackaged', { value: true });
+  app.getLoginItemSettings = () => ({ openAtLogin: false });
   require('../../dist-electron/main.js');
 
   const until = async (label, read) => {
@@ -40,6 +45,13 @@ async function check() {
   assert.equal(new URL(main.webContents.getURL()).origin, 'http://127.0.0.1:38471');
   assert.equal((await run('window.mutaboDesktop.getQuickSettings()')).shortcut, 'Alt+U');
   assert.equal((await run('window.mutaboDesktop.getInfo()')).defaultOutputDir, path.join(work, 'Mutabo Output'));
+  if (process.platform !== 'darwin') {
+    const keys = (menu) => menu.items.flatMap(item => item.submenu ? keys(item.submenu) : [item.role, item.accelerator]);
+    const shortcuts = keys(Menu.getApplicationMenu()).filter(Boolean);
+    assert.ok(shortcuts.includes('Ctrl+0'), 'the production menu should still allow zoom');
+    for (const key of shortcuts) assert.doesNotMatch(key, /^(?:reload|forceReload|close|(?:Ctrl|Control|CmdOrCtrl|CommandOrControl)\+(?:r|w))$/i);
+  }
+  await run('window.mutaboDesktop.updateQuickSettings({ enabled: true })');
   await until('both windows', () => windows().length === 2);
   for (const win of windows()) {
     const web = win.webContents;
@@ -51,6 +63,7 @@ async function check() {
     assert.deepEqual(web.session.getSpellCheckerLanguages(), []);
   }
   await until('navigation', () => run('!!document.querySelector("nav button")'));
+  await checkInterface(main, work, until);
   await run(`[...document.querySelectorAll('nav button')].find(b => /^(Pipelines|流水线)$/.test(b.textContent)).click()`);
   await until('pipeline inputs', () => run('!!document.querySelector("section input[aria-label]")'));
   await run(`[...document.querySelectorAll('button[aria-pressed]')].find(b => /Change picture format|换图片格式/.test(b.textContent)).click()`);
@@ -104,10 +117,28 @@ async function check() {
   assert.equal(await savedCount(), 1);
   await run(`[...document.querySelectorAll('[role=dialog] button')].find(b => /^(Delete|删除)$/.test(b.textContent)).click()`);
   await until('confirmed deletion', async () => (await savedCount()) === 0);
+  main.setContentSize(1100, 720);
+  await until('a wider window', () => run('innerWidth > 980'));
   main.webContents.setZoomLevel(5);
   main.setContentSize(980, 640);
   await until('window controls to fit at high zoom', () => run('innerWidth >= 800'));
   await checkWheel(await until('quick wheel', () => overlay), until);
+  await run('window.mutaboDesktop.updateQuickSettings({ enabled: false })');
+  await run('window.mutaboDesktop.updateBackgroundSettings({ keepWatching: true })');
+  const watchDir = path.join(work, 'inbox');
+  const outputDir = path.join(work, 'results');
+  await fs.mkdir(watchDir);
+  await fs.mkdir(outputDir);
+  const rule = { name: 'tray', watchDir, outputDir, targetFormat: 'json' };
+  const created = await run(`fetch('/api/watch/rules', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(${JSON.stringify(rule)})
+  }).then(r => r.json())`);
+  assert.ok(created.rule?.enabled, JSON.stringify(created));
+  main.close();
+  await until('tray mode with the wheel disabled', () => !main.isDestroyed() && !main.isVisible());
+  await fs.writeFile(path.join(watchDir, 'late.csv'), 'name,age\nAri,5');
+  const result = await until('a file converted while hidden', () => fs.readFile(path.join(outputDir, 'late.json'), 'utf8').catch(() => null));
+  assert.match(result, /Ari/);
   assert.equal(requests, 0, 'the unrelated listener received app traffic');
   other.close();
   await fs.writeFile(path.join(work, 'desktop-result'), 'passed');
@@ -172,11 +203,20 @@ async function checkWheel(web, until) {
   await run('window.movePointer(0)');
   await until('returning to the centre', async () => /Close|关闭/.test(await label()));
 
+  // Put a PNG first so even a single worker would expose a redundant conversion.
+  files.unshift({ uploadId: 'ready', originalName: 'ready.png', sourceFormat: 'png', sourceLabel: 'PNG', category: 'image' });
+  group.uploadIds.unshift('ready');
+  web.send('mutabo:quick-overlay-data', null);
+  await until('the closed menu', async () => !(await menuVisible()));
+  open(3);
+  await until('the mixed menu', menuVisible);
   // The old wheel reports a final pointer leave while it fades out. Its idle timer must not close a busy one.
   await run(`{
     window.calls = [];
-    window.fetch = (url) => {
+    window.uploads = [];
+    window.fetch = (url, opts) => {
       window.calls.push(url);
+      if (url.startsWith('/api/convert')) window.uploads.push(JSON.parse(opts.body).uploadId);
       return new Promise(() => {});
     };
     const target = document.querySelector('[role=menuitem]');
@@ -187,6 +227,7 @@ async function checkWheel(web, until) {
   await run('window.advanceIdle()');
   // A round trip to the main process lets an earlier dismissal, if any, arrive first.
   await run('window.mutaboDesktop.getQuickSettings()');
+  assert.deepEqual(await run('window.uploads.sort()'), ['a', 'b']);
   assert.equal(dismissed, 1);
   await run("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
   await until('explicit dismissal', () => dismissed === 2);

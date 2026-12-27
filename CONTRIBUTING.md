@@ -13,16 +13,20 @@ pnpm install
 | 命令 | 作用 |
 | --- | --- |
 | `pnpm run dev` | 开发模式：Vite、本地引擎和桌面窗口，改动即时生效 |
-| `pnpm run lint` | 检查模块名冲突、临时路径、pnpm 构建许可、README 链接和生产依赖许可证 |
+| `pnpm run lint` | 运行 Oxlint，检查模块名冲突、临时路径、pnpm 构建许可、README 链接和生产依赖许可证 |
+| `pnpm audit --prod` | 联网检查生产依赖的安全公告，CI 与发布前都会执行 |
 | `pnpm run typecheck` | 检查界面、引擎和桌面外壳的类型 |
 | `pnpm run build` | 生产构建 |
 | `pnpm run desktop` | 构建后启动桌面应用 |
 | `pnpm test` | lint、类型检查、构建和全部测试 |
 | `pnpm run test:integrations` | Linux 专项测试，先运行 `pnpm exec tsc -p tsconfig.server.json`，有跳过或待办就失败 |
+| `bash scripts/test-without-vorbis.sh` | 构建后在 Linux 模拟没有 libvorbis 的 FFmpeg，复测音频转换 |
 | `pnpm run test:quick` | 只跑格式识别和接口测试，需要先构建 |
 | `pnpm run dist:installer` | 打包 Windows 安装版和便携版，结果在 `release/` |
 | `pnpm run dist:store` | 打包微软商店版，只能在 Windows 上运行 |
 | `pnpm run notices` | 更新依赖后重新生成第三方许可证清单；遇到不兼容的许可证会报错 |
+
+每项历史故障对应的检查见[回归清单](docs/REGRESSIONS.md)。桌面测试需要图形会话，Linux 可以用 `xvfb-run -a pnpm test`。CI 的 Windows 安装升级测试会清空测试账户的应用数据并更改登录项，只能在专用的临时环境中运行。
 
 ## 结构
 

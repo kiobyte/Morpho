@@ -1,12 +1,12 @@
 # 历史故障与 CI 防护
 
-从初版到 `3aa2701` 的 97 次提交中，按下列口径整理出 **231 项**历史故障。已有检查对应 157 项，这次补齐或加强 55 项，剩余 19 项。代码审查估计，合并两类检查可以拦住 **212 / 231（91.8%）** 的同类回归。
+从初版到 `3aa2701` 的 97 次提交中，按下列口径整理出 **231 项**历史故障。原有检查对应 157 项，第一轮加强 55 项，合计 212 项（91.8%）。第二轮在 2.6.0 的代码上为余下的 **19 项**增加检查。表中全部 231 项现在都有对应的防护证据，统计范围沿用第一轮。
 
 ## 怎样读这份清单
 
 - 查阅所有可见提交的说明、相关改动和测试，包括功能、性能、打包和文档提交。初版缺陷编号来自 `git show 5a971b3^:docs/QA_TEST_REPORT.md`。可用 `git log --reverse --format="%h %s%n%b" 3aa2701` 复查。没有可供核对的独立工单清单。
 - 按可观察的故障计数。同一症状的多种输入、多个修复提交和多条断言合并为一行。一个提交若修复多个能独立复现的问题，则分行记录。例如 BUG-016 合并了六种不同问题。纯新增能力、单纯的设计调整、临时验证工作流和版本更新不计入。已移除界面的已知故障仍然计入。
-- **已有**表示原 CI 有针对该故障的断言。**加强**表示本次补了检查、补了必要的执行环境或加强了关键断言。这一列含原有部分覆盖，不能把 55 项全算作净新增。**待补**表示 PR 检查还没有相应证据，含仅在发布时验证的情形。
+- **已有**表示原 CI 有针对该故障的断言。**加强**与**第二轮**分别标出两次补充的测试、必要环境或更严格的断言。有些问题已有部分覆盖。界面替换后以当前对应操作的结果为准。
 - 覆盖判断要求能说出恢复旧行为后会失败的检查。常规的编译成功、跑过某个函数或存在同名测试均不单独计分。表中证据链接指向测试文件或 CI 入口，按该行描述的行为核对断言。静态配置、模拟进程和真实环境的检查能力有区别，例如版本化下载地址和本地镜像回退测试不能保证上游一直在线。
 - 比例是对这批历史问题的回顾估计。只对下方列出的样本做了旧代码回放。没有逐条在原始环境运行 231 次，也不能据此预测将来的故障率。代码演进后如删除某项检查，应核实替代断言并更新本表。
 
@@ -33,7 +33,7 @@
 下列各节的每一行算一项。可以在仓库根目录用这条命令重算各类数量。
 
 ```sh
-awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in count) print k, count[k]}' docs/REGRESSIONS.md
+awk -F ' *[|] *' '$4 ~ /^(已有|加强|第二轮)$/ {count[$4]++} END {for (k in count) print k, count[k]}' docs/REGRESSIONS.md
 ```
 
 ## 初版 QA 和构建
@@ -47,18 +47,18 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in c
 | `d5cc100` | 005 预览未隔离，HTML 打印时执行脚本 | 已有 | [api-concurrency-security](../tests/api-concurrency-security.test.mjs)、[document-printer](../tests/document-printer.test.mjs) |
 | `d5cc100` | 006 同毫秒转换共用临时路径（含后续链式回投和下载暂存的同类风险） | 加强 | [lint](../scripts/lint.mjs)、[api-concurrency-security](../tests/api-concurrency-security.test.mjs) |
 | `d5cc100` | 007 P1 开头的普通文本被当作位图 | 已有 | [registry-sniffer](../tests/registry-sniffer.test.mjs) |
-| `d5cc100` | 008 窄窗口文件名被挤掉，切换目标后按钮未复位 | 待补 | 旧界面已替换 |
+| `d5cc100` | 008 窄窗口文件名被挤掉，切换目标后按钮未复位 | 第二轮 | [窄窗口](../tests/helpers/interface.cjs)检查完成态和历史文件名宽度，JPG 转完再改选 WEBP 并转换 |
 | `d5cc100` | 009 选 A4 实际输出 Letter | 已有 | [engines-matrix](../tests/engines-matrix.test.mjs) |
 | `d5cc100` | 010 旋转后百分比缩放仍按原宽高计算 | 已有 | [engines-matrix](../tests/engines-matrix.test.mjs) |
 | `d5cc100` | 011 CSS 压缩破坏运算符空格和字符串 | 已有 | [detection-and-fidelity](../tests/detection-and-fidelity.test.mjs) |
 | `d5cc100` | 012 Markdown 表格和代码在 Word 中丢失结构 | 已有 | [documents](../tests/documents.test.mjs)、[engines-matrix](../tests/engines-matrix.test.mjs) |
-| `d5cc100` | 013 历史预览中的音频调谐按钮无响应 | 待补 | 旧控件已移除 |
+| `d5cc100` | 013 历史预览中的音频调谐按钮无响应 | 第二轮 | [历史音频](../tests/helpers/interface.cjs)先在队列里验证调谐开关，再清空队列，确认只读预览隐藏开关且可切换音轨、频谱 |
 | `d5cc100` | 014 空 ZIP 无法转成 TAR | 已有 | [engines-matrix](../tests/engines-matrix.test.mjs) |
 | `d5cc100` | 015 声明可输出的校验和格式没有可达路径 | 已有 | [registry-sniffer](../tests/registry-sniffer.test.mjs) |
-| `d5cc100` | 016 音频组件卸载未释放 AudioContext | 待补 | 旧组件已替换 |
+| `d5cc100` | 016 音频组件卸载未释放 AudioContext | 第二轮 | [历史音频](../tests/helpers/interface.cjs)在两次关闭预览后检查所有解码上下文的真实状态 |
 | `d5cc100` | 016 临时文件永久残留（另见 c1281bc 的保存后清理） | 已有 | [files-and-settings](../tests/files-and-settings.test.mjs) |
 | `d5cc100` | 016 单个文件的参数意外同步给同类文件 | 加强 | [queue](../tests/queue.test.mjs) |
-| `d5cc100` | 016 Web 模式设置页误报 | 待补 | 未跑浏览器独立模式 |
+| `d5cc100` | 016 Web 模式设置页误报 | 第二轮 | [Web 设置](../tests/helpers/interface.cjs)在无预加载脚本的 Chromium 窗口验证停用的开关和缺席的快捷键警告 |
 | `d5cc100` | 016 无效转换请求被当作内部错误 | 已有 | [api-concurrency-security](../tests/api-concurrency-security.test.mjs) |
 | `d5cc100` | 016 生产 JS 分块超过 Vite 默认 500 kB 警告线 | 加强 | [store-package](../tests/store-package.test.mjs) |
 | `d5cc100` | 017 英文短句被误识别成 Base64 | 已有 | [registry-sniffer](../tests/registry-sniffer.test.mjs) |
@@ -80,7 +80,7 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in c
 | `9a6cf8f` | CLI 同名文件、输入文件和 PDF 合并输出被静默覆盖 | 已有 | [data-fidelity](../tests/data-fidelity.test.mjs) |
 | `da3d054` | 无版本 7zr 镜像随上游更新导致摘要失效 | 加强 | [security](../tests/security.test.mjs) |
 | `6c24cd7` | 拼错参数、非法范围和额外输入被忽略 | 已有 | [data-fidelity](../tests/data-fidelity.test.mjs) |
-| `ac914a8` | 有安全公告的图像、归档和 HTML 依赖进入发行版 | 待补 | 缺少持续公告检查 |
+| `ac914a8` | 有安全公告的图像、归档和 HTML 依赖进入发行版 | 第二轮 | [主 CI](../.github/workflows/ci-windows.yml) 和 [发布](../.github/workflows/release-windows.yml) 运行 `pnpm audit --prod`，依赖公告数据库已收录的漏洞可阻止通过 |
 | `292b95d` | 打印文档能联网、访问其他文件或执行代码 | 已有 | [security](../tests/security.test.mjs)、[document-printer](../tests/document-printer.test.mjs) |
 | `292b95d` | 页面清理误删普通文本 | 已有 | [security](../tests/security.test.mjs) |
 | `292b95d` | 从 Markdown 导出的网页允许执行脚本 | 已有 | [security](../tests/security.test.mjs) |
@@ -102,7 +102,7 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in c
 | `71d66be` | 损坏的 FFmpeg 没有可操作的错误 | 已有 | [missing-tool](../tests/missing-tool.test.mjs) |
 | `71d66be` | 外部媒体探测挂起时添加文件一直等待 | 加强 | [startup-programs](../tests/startup-programs.test.mjs) |
 | `71d66be` | 保存失败的流水线或预设看起来已经保存 | 加强 | [queue](../tests/queue.test.mjs)、[files-and-settings](../tests/files-and-settings.test.mjs) |
-| `71d66be` | 配置目录无法写入时启动静默失败 | 待补 | 未触发真实写入拒绝 |
+| `71d66be` | 配置目录无法写入时启动静默失败 | 第二轮 | [启动诊断](../tests/desktop.test.mjs)模拟拿不到实例锁，让真实写入失败，核对错误对话框、路径和退出码 |
 | `71d66be` | 中断 CLI 后临时文件或 FFmpeg 子进程残留 | 加强 | [watch-pipeline-cli](../tests/watch-pipeline-cli.test.mjs) |
 
 ## 数据、文本和格式识别
@@ -143,7 +143,7 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in c
 
 | 提交 | 故障 | 防护 | 证据或缺口 |
 | --- | --- | --- | --- |
-| `9074af0` | 未嵌入字体的中日韩 PDF 显示缺字 | 待补 | 缺少稳定的缺字样本 |
+| `9074af0` | 未嵌入字体的中日韩 PDF 显示缺字 | 第二轮 | [PDF](../tests/documents.test.mjs)生成三种不嵌入字体的文本，检查渲染像素和不同字形的差异 |
 | `9074af0` | 有权限限制的 PDF 编辑后变成空白页 | 已有 | [data-fidelity](../tests/data-fidelity.test.mjs) |
 | `9074af0` | 有密码的 PDF 输出空结果或错误不明 | 已有 | [data-fidelity](../tests/data-fidelity.test.mjs) |
 | `9074af0` | PDF 转图片到第八页就终止 | 已有 | [data-fidelity](../tests/data-fidelity.test.mjs) |
@@ -186,7 +186,7 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in c
 | `3cda93e` | 重新编码后缺失附加音轨或文本字幕 | 加强 | [images-media](../tests/images-media.test.mjs) |
 | `3cda93e` | HEVC 缺少 Apple 播放器需要的 hvc1 标识 | 已有 | [images-media](../tests/images-media.test.mjs) |
 | `3cda93e` | 5.1 声道转 Opus、WMA 或 MP2 失败 | 加强 | [images-media](../tests/images-media.test.mjs) |
-| `e58a139` | 缺少 Vorbis 的 FFmpeg 环境误报测试失败 | 待补 | 未用精简版重复跑 |
+| `e58a139` | 缺少 Vorbis 的 FFmpeg 环境误报测试失败 | 第二轮 | [精简编码器测试](../scripts/test-without-vorbis.sh)过滤能力列表并拒绝 libvorbis，仍要求实际转换 MP3 和 Opus。Windows 要求完整编码器集 |
 | `651d78f` | 无损音频位深、封面或曲目信息丢失 | 已有 | [detection-and-fidelity](../tests/detection-and-fidelity.test.mjs) |
 | `651d78f` | 截帧不遵守大小设置，裁剪可以超过终点 | 已有 | [detection-and-fidelity](../tests/detection-and-fidelity.test.mjs) |
 | `fa69d68` | 低采样率和 7.1 声道无法转 OGG | 已有 | [damaged-and-odd-files](../tests/damaged-and-odd-files.test.mjs) |
@@ -199,7 +199,7 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in c
 | 提交 | 故障 | 防护 | 证据或缺口 |
 | --- | --- | --- | --- |
 | `d8f8254` | 符号链接导致整包失败，特殊首字符文件夹无法打包 | 已有 | [tables-archives-ocr](../tests/tables-archives-ocr.test.mjs) |
-| `d8f8254` | 打包时文件列表超过命令行长度限制 | 待补 | 未生成超长列表 |
+| `d8f8254` | 打包时文件列表超过命令行长度限制 | 第二轮 | [归档](../tests/tables-archives-ocr.test.mjs)把 420 个长文件名重新打包成 7z，逐一比对成员 |
 | `d8f8254` | 解压量失控耗尽磁盘或内存 | 已有 | [tables-archives-ocr](../tests/tables-archives-ocr.test.mjs) |
 | `d8f8254` | 空目录消失或 7Z 目录被标记为文件（含 6da6673） | 加强 | [tables-archives-ocr](../tests/tables-archives-ocr.test.mjs) |
 | `ac914a8` | TAR 条目经链接越出目标，硬链接未计入解压量 | 已有 | [tables-archives-ocr](../tests/tables-archives-ocr.test.mjs) |
@@ -227,14 +227,14 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in c
 | `6c24cd7` | 流水线不报告进度，取消后仍有临时产物 | 已有 | [pipeline-rules](../tests/pipeline-rules.test.mjs) |
 | `6c24cd7` | 永远无法转换的监控规则被接受 | 已有 | [watch-rules](../tests/watch-rules.test.mjs) |
 | `9a6cf8f` | 未写完的文件或下载临时文件被提前处理 | 已有 | [data-fidelity](../tests/data-fidelity.test.mjs) |
-| `9a6cf8f` | 文件大小暂时稳定但仍被写入进程锁住时提前处理 | 待补 | 未持有 Windows 写锁 |
+| `9a6cf8f` | 文件大小暂时稳定但仍被写入进程锁住时提前处理 | 第二轮 | [写锁](../tests/watch-limits.test.mjs)让 PowerShell 独占文件超过稳定期，解锁后只转换一次 |
 | `9a6cf8f` | 继续写入后没有替换旧结果或提前破坏旧文件 | 已有 | [data-fidelity](../tests/data-fidelity.test.mjs)、[watch-rules](../tests/watch-rules.test.mjs) |
 | `ef919bd` | 互相触发的规则造成循环 | 已有 | [watch-rules](../tests/watch-rules.test.mjs) |
 | `ef919bd` | 输出到原目录或父目录后监控自身产物 | 已有 | [watch-rules](../tests/watch-rules.test.mjs) |
 | `ef919bd` | 缺失的监控目录恢复后没有继续工作 | 已有 | [watch-rules](../tests/watch-rules.test.mjs) |
 | `ef919bd` | 规则未跟随后续预设修改，改变格式仍绑定原预设 | 已有 | [watch-rules](../tests/watch-rules.test.mjs) |
-| `ef919bd` | 监控转换并发度超过机器处理能力 | 待补 | 未测不同核数 |
-| `ef919bd` | 关窗导致仍启用的规则停止 | 待补 | 未跑托盘驻留 |
+| `ef919bd` | 监控转换并发度超过机器处理能力 | 第二轮 | [并发](../tests/watch-limits.test.mjs)用两条规则实测 1、3、32 核下同时进入转换的数量 |
+| `ef919bd` | 关窗导致仍启用的规则停止 | 第二轮 | [托盘](../tests/helpers/desktop.cjs)关闭快转盘，启用规则，关窗后再写入 CSV，等待 JSON 输出 |
 | `c1281bc` | 关闭期间新文件未补转，深层目录结构丢失或临时结果未清理 | 已有 | [files-and-settings](../tests/files-and-settings.test.mjs) |
 | `870533c` | 其他结果超过 5000 个后重新消费旧产物 | 已有 | [watch-rules](../tests/watch-rules.test.mjs) |
 | `78750d0` | 无响应目录拖住启动或占满线程 | 已有 | [watch-rules](../tests/watch-rules.test.mjs) |
@@ -260,18 +260,18 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in c
 | `93c4dbe` | 图片或 PDF 预览缺失，无法分辨已移动的结果 | 已有 | [pictures](../tests/pictures.test.mjs) |
 | `93c4dbe` | 消息遗漏英文翻译（含 d5c804a） | 已有 | [messages](../tests/messages.test.mjs) |
 | `9ec0a77` | 缺少 FFmpeg 被误判为没有声音，安装后未恢复失败项 | 加强 | [missing-tool](../tests/missing-tool.test.mjs)、[queue](../tests/queue.test.mjs) |
-| `9ec0a77` | 通知遮住操作按钮，文件名下空间不足（含 02ef8f3） | 待补 | 未测真实布局 |
+| `9ec0a77` | 通知遮住操作按钮，文件名下空间不足（含 02ef8f3） | 第二轮 | [通知](../tests/helpers/interface.cjs)实测文件名行高、通知和操作区的矩形位置 |
 | `3cd4f8a` | 转盘在列表、多选、多屏或边角挡住所选文件或超出屏幕 | 已有 | [wheel-placement](../tests/wheel-placement.test.mjs) |
 | `3cd4f8a` | 只取前 24 个文件或没有为混合选择提供共同目标 | 已有 | [presets-overlay](../tests/presets-overlay.test.mjs) |
-| `3cd4f8a` | 快转盘重复编码已经是目标格式的文件 | 待补 | 未跑混合选择的执行阶段 |
+| `3cd4f8a` | 快转盘重复编码已经是目标格式的文件 | 第二轮 | [混合选择](../tests/helpers/desktop.cjs)把 PNG 放在两个 JPG 前面，核对发往转换接口的文件 ID |
 | `3cd4f8a` | 转盘无法在闲置时退出，按 Esc 未停止任务 | 加强 | [desktop](../tests/desktop.test.mjs) |
 | `d7f4c89` | 转盘在指针下打开时直接显示关闭 | 加强 | [desktop](../tests/desktop.test.mjs) |
 | `192f8a4` | 转换仍在进行，退场菜单的计时器提前关闭进度 | 加强 | [desktop](../tests/desktop.test.mjs) |
 | `3682aa8` | 启动时联网下载拼写词典（含 fd81f4c 对语言列表的修复） | 加强 | [desktop](../tests/desktop.test.mjs) |
-| `3682aa8` | 调整大小时深色窗口边缘闪白 | 待补 | 未测窗口边缘颜色 |
+| `3682aa8` | 调整大小时深色窗口边缘闪白 | 第二轮 | [窗口颜色](../tests/helpers/interface.cjs)切换浅色与深色，调整尺寸后核对原生窗口背景与页面主题色 |
 | `fd81f4c` | 更名后旧设置和监控输出目录丢失 | 加强 | [desktop](../tests/desktop.test.mjs)、[watch-rules](../tests/watch-rules.test.mjs) |
 | `fd81f4c` | 改名后安装程序无法识别旧版本的应用标识 | 加强 | [store-package](../tests/store-package.test.mjs) |
-| `fd81f4c` | 更名后开机启动仍指向旧可执行文件 | 待补 | 仅发布前做升级测试 |
+| `fd81f4c` | 更名后开机启动仍指向旧可执行文件 | 第二轮 | [安装升级](../scripts/test-upgrade.mjs)在独立 Windows 环境从 Morpho 2.2.0 升级，检查登录项指向和唯一性 |
 | `fd81f4c` | 端口变化导致页面存储丢失，端口占用时无法稳定打开（含 71d66be） | 加强 | [desktop](../tests/desktop.test.mjs)、[files-and-settings](../tests/files-and-settings.test.mjs) |
 | `a8ec61a` | 长列表每步重绘全部行，重复设置语言触发全页样式计算 | 已有 | [file-list](../tests/file-list.test.mjs) |
 | `9e161dd` | 快速进入再返回时面板空白 | 已有 | [panel-swap](../tests/panel-swap.test.mjs) |
@@ -287,17 +287,17 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|待补)$/ {count[$4]++} END {for (k in c
 | `7bc0e5f` | 使用旧 SDK 无法打包，认证命令不可用 | 已有 | [商店 CI](../.github/workflows/store-windows.yml) |
 | `7bc0e5f` | 商店应用无法读取包内开机启动任务 | 已有 | [store-package](../tests/store-package.test.mjs)、[商店 CI](../.github/workflows/store-windows.yml) |
 | `b17f9be` | 转换中重载或关闭窗口没有警告 | 加强 | [desktop](../tests/desktop.test.mjs) |
-| `b17f9be` | 打包后误按 Ctrl+R 或 Ctrl+W 中断任务 | 待补 | 未测安装包内快捷键 |
+| `b17f9be` | 打包后误按 Ctrl+R 或 Ctrl+W 中断任务 | 第二轮 | [桌面菜单](../tests/helpers/desktop.cjs)启用打包模式分支，递归核对 Electron 菜单角色、加速键和缩放键 |
 | `b17f9be` | 目标不一致时未识别可批量统一格式的文件 | 已有 | [list-settings](../tests/list-settings.test.mjs) |
 | `b17f9be` | 切换目标丢失尺寸、水印或之前的格式参数 | 已有 | [list-settings](../tests/list-settings.test.mjs) |
 | `b17f9be` | 排队中的项目沿用过时设置，运行时修改的参数被标为已应用 | 加强 | [queue](../tests/queue.test.mjs) |
 | `b17f9be` | 拖入文件夹时没有取出其中的文件 | 已有 | [add-files](../tests/add-files.test.mjs) |
-| `b17f9be` | 弹出菜单被窗口截断 | 待补 | 未测可视边界 |
+| `b17f9be` | 弹出菜单被窗口截断 | 第二轮 | [弹出菜单](../tests/helpers/interface.cjs)在 980 × 640 窗口检查四条边和横向溢出，再选择目标 |
 | `b17f9be` | 移走的结果打开失败没有反馈 | 加强 | [queue](../tests/queue.test.mjs) |
 | `b17f9be` | 继续转换时丢失原来的保存位置 | 加强 | [queue](../tests/queue.test.mjs) |
 | `b17f9be` | 切换流水线丢失未保存修改 | 加强 | [queue](../tests/queue.test.mjs) |
 | `b17f9be` | 删除流水线没有确认 | 加强 | [desktop](../tests/desktop.test.mjs) |
 | `b17f9be` | 默认拆分 PDF 只产生一个副本 | 加强 | [list-settings](../tests/list-settings.test.mjs) |
-| `b17f9be` | 亮图上操作按钮和右上角图标难以辨识（含 095f3d6） | 待补 | 未量化配色 |
+| `b17f9be` | 亮图上操作按钮和右上角图标难以辨识（含 095f3d6） | 第二轮 | [亮图](../tests/helpers/interface.cjs)把实际 CSS 颜色在白底合成，检查图标至少 3∶1、文字按钮至少 4.5∶1 |
 | `b17f9be` | 历史记录过早截断，未保留最近 1000 项 | 加强 | [queue](../tests/queue.test.mjs) |
 | `b17f9be` | 放大后窗口按钮被推到屏幕之外 | 加强 | [desktop](../tests/desktop.test.mjs) |
