@@ -76,57 +76,17 @@ jobs:
           node-version: 22
           cache: 'pnpm'
 
-      - name: Cache Windows FFmpeg binaries
-        id: cache-ffmpeg
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache the pinned FFmpeg archive
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: C:\mutabo-ci-ffmpeg
-          key: win-ffmpeg-essentials-9.1
+          path: ${{ runner.temp }}/ffmpeg-archives
+          key: win-ffmpeg-zip-${{ hashFiles('server/engines/ffmpegLocator.ts') }}
 
-      - name: Install FFmpeg (Gyan essentials) if not cached
-        shell: pwsh
-        run: |
-          $binDir = 'C:\mutabo-ci-ffmpeg'
-          $ffmpegExe = Join-Path $binDir 'ffmpeg.exe'
-          $ffprobeExe = Join-Path $binDir 'ffprobe.exe'
-          if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffprobeExe)) {
-            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-            $zipPath = Join-Path $env:RUNNER_TEMP 'ffmpeg-essentials.zip'
-            $urls = @(
-              'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip',
-              'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip'
-            )
-            $downloaded = $false
-            foreach ($url in $urls) {
-              try {
-                Write-Host "Downloading FFmpeg from $url ..."
-                Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -MaximumRedirection 10
-                if ((Get-FileHash $zipPath -Algorithm SHA256).Hash -eq 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd') {
-                  $downloaded = $true
-                  break
-                }
-              } catch {
-                Write-Warning "Failed to download from ${url}: $($_.Exception.Message)"
-              }
-            }
-            if (-not $downloaded) {
-              throw 'Unable to download Windows FFmpeg archive from any mirror'
-            }
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-            try {
-              foreach ($entry in $zip.Entries) {
-                if ($entry.Name -ieq 'ffmpeg.exe' -or $entry.Name -ieq 'ffprobe.exe') {
-                  $dest = Join-Path $binDir $entry.Name
-                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
-                }
-              }
-            } finally {
-              $zip.Dispose()
-              Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
-            }
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value $binDir
+      - name: Exercise Mutabo's ZIP fallback and provide FFmpeg for tests
+        run: node --import tsx scripts/prepare-windows-ffmpeg.mjs
 
       - name: Verify Windows toolchain (Node, pnpm, FFmpeg, Chromium/Edge)
         shell: pwsh
@@ -161,9 +121,6 @@ jobs:
             choco install libreoffice-fresh -y --no-progress
           }
           & $office --version
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
 
       - name: Run lint, typecheck, build, and full test suite (including Windows Explorer Bridge)
         run: pnpm test

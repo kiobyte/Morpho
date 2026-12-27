@@ -6,7 +6,6 @@
  *   node scripts/test-store-package.mjs release/Mutabo-Store-….appx
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { extractFile, listPackage } from '@electron/asar';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -56,10 +55,6 @@ for (const entry of listPackage(asar)) {
 for (const helper of ['dist-electron/startup-task.exe', 'dist-electron/explorer-helper.exe', 'dist-server/server/engines/win-ocr.exe']) {
   assert.ok(existsSync(path.join(unpacked, helper)), helper);
 }
-const replies = execFileSync(path.join(unpacked, 'dist-electron', 'explorer-helper.exe'), [], {
-  input: '{"cmd":"ping","id":1}\n{"cmd":"exit"}\n', encoding: 'utf8', timeout: 15_000, windowsHide: true,
-});
-assert.deepEqual(replies.trim().split(/\r?\n/).map((line) => JSON.parse(line)), [{ ready: true }, { id: 1, ok: true, pong: true }]);
 
 const pid = Number(
   powershell(`
@@ -85,6 +80,15 @@ public static class Starter {
 console.log('Process:', pid);
 
 const run = await reachMain(DEBUG_PORT);
+
+// Only a process inside the installed package may start its helpers. Exercise the app's own switch.
+const hasExplorerHelper = () => powershell(
+  `Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid} AND Name='explorer-helper.exe'" | Select-Object -ExpandProperty ProcessId`
+);
+await run('app.updateQuickSettings({ enabled: false })');
+await until('the Explorer helper to stop', () => !hasExplorerHelper(), 15_000);
+await run('app.updateQuickSettings({ enabled: true })');
+await until('the packaged Explorer helper to start', hasExplorerHelper, 15_000);
 
 // Opening at login: off to begin with, and the switch reaches Windows
 const login = ({ canOpenAtLogin, openAtLogin, loginLocked }) => ({ canOpenAtLogin, openAtLogin, loginLocked });
@@ -211,6 +215,8 @@ assert.match(words.result?.textPreview ?? '', /Words in a picture/, `The words w
 await run(`app.testQuickOverlay([${JSON.stringify(chosen[0])}])`);
 const inWheel = await reach(DEBUG_PORT, 'the wheel', (url) => url.includes('mode='));
 await until('its formats', () => inWheel(`document.querySelectorAll('[role=menuitem]').length > 2`));
+
+assert.ok(hasExplorerHelper(), 'Explorer helper exited while the wheel was enabled');
 
 // With the quick wheel on, closing the window would leave the program in the tray
 await run('app.updateBackgroundSettings({ keepWatching: false })');
