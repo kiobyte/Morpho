@@ -14,7 +14,7 @@ import { Digits, Island, SETTLE } from '../ui/motion';
 import { useAccent } from '../ui/accent';
 import { describeChange, formatBytes, seconds } from '../utils/formatUtils';
 import { pickFiles, type Picked } from '../utils/readFiles';
-import { pictureOf } from './FileList';
+import { pictureOf, sourcePicture } from './FileList';
 import { StepOptions } from './StepOptions';
 import { NamingField, SavingRows, parentFolder } from './Saving';
 
@@ -281,7 +281,7 @@ function Inputs({ pipeline, conv, reaching }: { pipeline: PipelineStore; conv: C
         <ul className="mt-3 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
           {inputs.map((f) => (
             <li key={f.id} className="flex max-w-60 items-center gap-2 rounded-xl bg-sheet py-1 pl-1.5 pr-1">
-              <FormIcon format={f.sourceFormat} category={f.category} size={26} picture={pictureOf(f.sourceFormat, f.category, f.previewUrl)} />
+              <FormIcon format={f.sourceFormat} category={f.category} size={26} picture={sourcePicture(f)} />
               <span className="min-w-0 truncate text-[13px]" title={f.originalName}>
                 {f.originalName}
               </span>

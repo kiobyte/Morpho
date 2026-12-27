@@ -11,7 +11,7 @@ import type {
   FileMetadata,
   WatermarkPosition,
 } from '../../shared/types.js';
-import { ConversionCancelledError, runFfmpeg } from './mediaEngine.js';
+import { ConversionCancelledError, probeMediaMetadata, runFfmpeg } from './mediaEngine.js';
 import { addOriginalJpegPage, pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
 import { readTextFile, startOf } from './textDecoding.js';
 
@@ -458,19 +458,26 @@ function buildIcoBuffer(pngEntries: Array<{ size: number; data: Buffer }>): Buff
   return Buffer.concat([header, ...dirEntries, ...pngEntries.map((e) => e.data)]);
 }
 
-/**
- * Extract largest PNG/bitmap from an ICO or fall back to FFmpeg decoding.
- */
+const FFMPEG_IMAGES = ['bmp', 'ico', 'tga', 'ppm', 'heif', 'qoi', 'jp2'];
+
+/** Limit the decoder itself, before it allocates a frame or writes a temporary PNG. */
 export async function normalizeInputForSharp(
   inputPath: string,
   sourceFormat: string,
   tempDir: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  limitInputPixels?: number
 ): Promise<{ path: string; cleanup?: string }> {
-  if (['bmp', 'ico', 'tga', 'ppm', 'heif', 'qoi', 'jp2'].includes(sourceFormat)) {
+  if (FFMPEG_IMAGES.includes(sourceFormat)) {
     const decodedPath = path.join(tempDir, `decoded-${Date.now()}-${nanoid(6)}.png`);
-    await runFfmpeg(['-y', '-i', inputPath, '-frames:v', '1', decodedPath], undefined, undefined, signal);
-    return { path: decodedPath, cleanup: decodedPath };
+    const limit = limitInputPixels ? ['-max_pixels', String(limitInputPixels)] : [];
+    try {
+      await runFfmpeg(['-y', ...limit, '-i', inputPath, '-frames:v', '1', decodedPath], undefined, undefined, signal);
+      return { path: decodedPath, cleanup: decodedPath };
+    } catch (err) {
+      await fs.rm(decodedPath, { force: true }).catch(() => {});
+      throw err;
+    }
   }
   return { path: inputPath };
 }
@@ -480,8 +487,23 @@ export async function probeImageMetadata(
   sourceFormat: string
 ): Promise<FileMetadata | undefined> {
   try {
-    if (['bmp', 'ico', 'tga', 'ppm', 'qoi', 'jp2'].includes(sourceFormat)) {
-      return { format: sourceFormat.toUpperCase() };
+    if (sourceFormat === 'bmp') {
+      // The core header uses 16-bit dimensions. Newer headers have a signed height for top-down bitmaps.
+      const file = await fs.open(filePath, 'r');
+      try {
+        const { buffer, bytesRead } = await file.read(Buffer.alloc(26), 0, 26, 0);
+        if (bytesRead === 26 && buffer.toString('ascii', 0, 2) === 'BM') {
+          const dib = buffer.readUInt32LE(14);
+          if (dib === 12) return { format: 'BMP', width: buffer.readUInt16LE(18), height: buffer.readUInt16LE(20) };
+          if (dib >= 40) return { format: 'BMP', width: buffer.readUInt32LE(18), height: Math.abs(buffer.readInt32LE(22)) };
+        }
+      } finally {
+        await file.close();
+      }
+    }
+    if (FFMPEG_IMAGES.includes(sourceFormat) && sourceFormat !== 'heif') {
+      const meta = await probeMediaMetadata(filePath);
+      return { format: sourceFormat.toUpperCase(), width: meta?.width, height: meta?.height };
     }
     const meta = await sharp(filePath, { animated: sourceFormat === 'gif' || sourceFormat === 'webp' }).metadata();
     return {

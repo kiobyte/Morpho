@@ -72,6 +72,28 @@ describe('Preview before conversion', () => {
     assert.equal(layerOpen(), false);
   });
 
+  it('shows the whole SVG as literal text and returns focus without letting the backdrop take it', () => {
+    const textSnippet = '<svg><path/></svg>';
+    const box = open({ sourceFormat: 'svg', category: 'image', textSnippet, metadata: { snippetTruncated: false } });
+    assert.match(box.textContent, /Original text/);
+    assert.ok(box.textContent.includes(textSnippet));
+    const down = new window.Event('pointerdown', { bubbles: true, cancelable: true });
+    flushSync(() => box.parentElement.dispatchEvent(down));
+    assert.equal(down.defaultPrevented, true);
+    assert.equal(layerOpen(), false);
+  });
+
+  it('does not display an old text snippet while the desktop file is checked or after it changed', async (t) => {
+    const request = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 409 }));
+    const box = open({ sourceFormat: 'txt', nativePath: 'old.txt', textSnippet: 'Old text' });
+    assert.ok(!box.textContent.includes('Old text'));
+    assert.equal(request.mock.calls[0].arguments[1].method, 'HEAD');
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.match(box.textContent, /has changed/);
+    assert.ok(!box.textContent.includes('Old text'));
+  });
+
   for (const [file, notice] of [
     [{ sourceFormat: 'zip', category: 'archive' }, /暂不支持预览 ZIP/],
     [{ sourceFormat: 'pdf', size: 100_000_000 }, /太大/],

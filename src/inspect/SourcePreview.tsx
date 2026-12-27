@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CaretLeft, CaretRight, Eye } from '@phosphor-icons/react';
 import { hasTextSnippet, MAX_PREVIEW_BYTES, MAX_PREVIEW_PIXELS, pictureTooLarge } from '../../shared/preview';
 import type { UploadedFileItem } from '../../shared/types';
@@ -28,9 +28,9 @@ export function SourcePreview({ item, details }: { item: UploadedFileItem; detai
       <Dialog open={open} title={title} width={900} onClose={() => setOpen(false)}>
         <div className="mb-3 flex items-baseline gap-3">
           <p className="copyable min-w-0 flex-1 truncate font-semibold" title={item.originalName}>{item.originalName}</p>
-          <p className="shrink-0 text-[13px] text-soft">{details}</p>
+          <p className="max-w-[65%] shrink-0 truncate text-[13px] text-soft" title={details}>{details}</p>
         </div>
-        <Content key={item.id} item={item} />
+        {item.nativePath ? <NativeContent key={item.id} item={item} /> : <Content key={item.id} item={item} />}
       </Dialog>
     </>
   );
@@ -45,6 +45,24 @@ function Notice({ item, message }: { item: UploadedFileItem; message: string }) 
   );
 }
 
+// Revalidate even when both the snippet and the first picture are already in memory.
+function NativeContent({ item }: { item: UploadedFileItem }) {
+  const [status, setStatus] = useState<number>();
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    void fetch(`/api/preview/upload/${encodeURIComponent(item.id)}`, { method: 'HEAD', signal })
+      .then((response) => setStatus(response.status))
+      .catch(() => { if (!signal.aborted) setStatus(0); });
+    return () => controller.abort();
+  }, [item.id]);
+
+  if (status === undefined) return <Notice item={item} message={tr('正在加载预览…', 'Loading preview…')} />;
+  if (status === 409) return <Notice item={item} message={tr('原文件已更改，请重新添加', 'The original file has changed. Add it again')} />;
+  if (status !== 200) return <Notice item={item} message={tr('无法打开预览，请检查原文件并重新添加', 'Could not open the preview. Check the original file and add it again.')} />;
+  return <Content item={item} />;
+}
+
 function Content({ item }: { item: UploadedFileItem }) {
   const { sourceFormat, size, metadata, textSnippet } = item;
   const format = labelOf(sourceFormat);
@@ -53,7 +71,7 @@ function Content({ item }: { item: UploadedFileItem }) {
   // Keep markup inert, including SVG. No second read, even for very large tables.
   if (hasTextSnippet(sourceFormat)) {
     if (!textSnippet) return <Notice item={item} message={tr('读不到这份文件的文字，仍可尝试转换。', 'Could not read the text. You can still try converting the file.')} />;
-    const partial = metadata?.chars === undefined || metadata.chars > textSnippet.length;
+    const partial = metadata?.snippetTruncated ?? (metadata?.chars === undefined || metadata.chars > textSnippet.length);
     const title = partial ? tr('仅显示文件开头，转换时会读取完整文件', 'Only the beginning is shown. Conversion uses the entire file.') : tr('原文', 'Original text');
     return (
       <div className="h-[min(66vh,720px)]">
@@ -107,7 +125,7 @@ function Picture({ item }: { item: UploadedFileItem }) {
     <div className="flex h-[min(66vh,720px)] flex-col gap-2">
       <div className="relative min-h-0 flex-1">
         {state === 'failed' ? (
-          <Notice item={item} message={tr('无法打开预览，请检查原文件。仍可尝试转换。', 'Could not open the preview. Check the original file or try converting it.')} />
+          <Notice item={item} message={tr('无法打开预览，请检查原文件。如有更改，请重新添加。', 'Could not open the preview. If the original file changed, add it again.')} />
         ) : (
           <Zoom key={url} pdf={pdf} loading={state === 'loading'}>
             <img

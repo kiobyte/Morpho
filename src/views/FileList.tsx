@@ -33,7 +33,9 @@ export const pictureOf = (format: string, category: string, previewUrl: string |
   previewUrl && (category === 'image' || category === 'video' || format === 'pdf') ? previewUrl.replace('/api/preview/', '/api/picture/') : null;
 
 /** Skip the same oversized originals in the list and on the wing as in the preview. */
-export function sourcePicture({ sourceFormat, category, previewUrl, size, metadata }: UploadedFileItem) {
+export function sourcePicture({ sourceFormat, category, previewUrl, size, metadata }: Pick<
+  UploadedFileItem, 'sourceFormat' | 'category' | 'previewUrl' | 'size' | 'metadata'
+>) {
   if (category !== 'video' && pictureTooLarge(size, metadata)) return null;
   return pictureOf(sourceFormat, category, previewUrl);
 }

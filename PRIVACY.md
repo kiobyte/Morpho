@@ -2,7 +2,7 @@
 
 [English version](#mutabo-privacy-policy)
 
-生效日期：2026 年 12 月 27 日
+生效日期：2026 年 12 月 28 日
 
 发布者：kiobyte
 
@@ -30,7 +30,7 @@ Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电�
 - **转换记录**最多保留最近 1000 条，包括文件名、保存位置、格式和大小。仅最近 100 条记录可能在本机保存原文件和转换结果的文本预览，每段最多 3000 个字符。
 - **监控记录**包括源文件和转换结果的名称、位置、大小、文件标识和时间信息，用于识别改名或替换的文件，避免重复转换或覆盖你修改过的结果。
 - **启动日志：** 启动时间、软件版本、安装位置和出错信息。安装位置里可能带有你的 Windows 用户名。
-- **临时文件：** 粘贴的内容和转换过程中的文件。正常退出时会清理；意外退出留下的，会在超过 24 小时后由 Mutabo 在运行时清理。
+- **临时文件：** 包括粘贴的内容、预览生成的图片和转换过程中的文件。正常退出时会清理本次生成的临时文件。意外退出留下的临时文件超过 24 小时后，Mutabo 会在运行时清理。
 - **转换结果：** 保存在原文件旁边、“文档”里的 Mutabo Output 文件夹，或你指定的位置。
 
 这些内容没有另外加密，由你的 Windows 账户权限保护。
@@ -76,7 +76,7 @@ Mutabo 不会向我发送任何人的个人信息，包括儿童的个人信息�
 
 [中文版](#mutabo-隐私政策)
 
-Effective date: December 27, 2026
+Effective date: December 28, 2026
 
 Publisher: kiobyte
 
@@ -104,7 +104,7 @@ The following stays on your computer. I cannot see it.
 - **Conversion history** keeps up to 1000 recent entries, including file names, save locations, formats and sizes. Only the latest 100 entries may store text previews of the original file and the result locally, with up to 3000 characters per preview.
 - **Watch records** include names, locations, sizes, file identifiers and timestamps for source files and results. Mutabo uses these details to recognize renamed or replaced files, avoid duplicate conversions and protect results you have edited.
 - **Startup log:** start times, app version, installation location and error details. The installation location may contain your Windows user name.
-- **Temporary files:** pasted content and files used during conversion. They are removed when you quit normally. Any left behind by an unexpected exit are removed while Mutabo is running, once they are more than 24 hours old.
+- **Temporary files:** pasted content, images generated for previews and files used during conversion. Files from this session are removed when you quit normally. Any left behind by an unexpected exit are removed while Mutabo is running, once they are more than 24 hours old.
 - **Converted files:** saved next to the original, in the Mutabo Output folder in Documents, or wherever you choose.
 
 This information is not separately encrypted. It is protected by the permissions of your Windows account.

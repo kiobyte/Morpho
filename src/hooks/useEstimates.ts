@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { pictureTooLarge } from '../../shared/preview';
 import type { FormatDefinition, UploadedFileItem } from '../../shared/types';
 import { makeDefaultOptions } from './useConverter';
 
@@ -12,7 +13,7 @@ export function useEstimates(item: UploadedFileItem, formats: FormatDefinition[]
   const known = useRef(new Map<string, number>());
   const [, renew] = useState(0);
   const at = formats.findIndex((f) => f.id === item.targetFormat);
-  const near = item.category === 'image' ? [at, at + 1, at - 1].map((i) => formats[i]?.id).filter((id) => POSSIBLE.includes(id)) : [];
+  const near = item.category === 'image' && !pictureTooLarge(item.size, item.metadata) ? [at, at + 1, at - 1].map((i) => formats[i]?.id).filter((id) => POSSIBLE.includes(id)) : [];
   const wanted = near.map((format) => {
     const options = format === item.targetFormat ? item.options : makeDefaultOptions(format, item.sourceFormat);
     return { format, options, key: `${item.id} ${format} ${JSON.stringify(options)}` };

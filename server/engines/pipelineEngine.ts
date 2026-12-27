@@ -25,7 +25,7 @@ import { FORMAT_BY_ID, getCategoryForFormat } from '../registry/formats.js';
 import { plainFailure, reasonOf } from './plainFailure.js';
 import { mapAtOnce } from './mapAtOnce.js';
 import { MissingToolError } from './missingTool.js';
-import type { ConversionManager, StoredOutput } from './router.js';
+import { checkSources, type ConversionManager, type StoredOutput, type StoredUpload } from './router.js';
 import { runImageJob } from './imageJob.js';
 import { compressPdf, imagesToPdf, mergePdfs, splitPdf } from './pdfToolboxEngine.js';
 import { ocrImageToDocument } from './ocrEngine.js';
@@ -284,9 +284,11 @@ export class PipelineEngine {
     const workDir = path.join(this.conversionManager.tempRoot, `pipe-${Date.now()}-${nanoid(6)}`);
     let artifacts: PipelineArtifact[] = [];
 
+    const sources: StoredUpload[] = [];
     for (const id of params.uploadIds) {
       const rec = this.conversionManager.uploads.get(id);
       if (!rec) throw new PipelineValidationError(`找不到上传文件 (${id})`, 404);
+      sources.push(rec);
       artifacts.push({
         filePath: rec.filePath,
         originalName: rec.originalName,
@@ -312,6 +314,7 @@ export class PipelineEngine {
     const failedFiles: PipelineRunResult['failedFiles'] = [];
 
     try {
+      await checkSources(sources);
       for (let stepIdx = 0; stepIdx < steps.length; stepIdx++) {
         const step = steps[stepIdx];
         const meta = PIPELINE_STEP_META_BY_TYPE[step.type];
@@ -754,6 +757,8 @@ export class PipelineEngine {
         stopIfCancelled();
       }
 
+      await checkSources(sources);
+      stopIfCancelled();
       // Make the entire run available at once, only after its last copy has succeeded.
       for (const output of pending) this.conversionManager.outputs.set(output.jobId, output);
       return {
