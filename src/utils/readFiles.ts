@@ -1,6 +1,7 @@
 import { describeSkipped, type SkippedFile } from '../../shared/skippedFiles';
 import type { FormatDefinition, UploadedFileItem } from '../../shared/types';
 import { tr } from '../i18n/lang';
+import { reasonOf } from './reason';
 
 /** A file the server has taken in, before anything is set for it. */
 export type ReadFile = Omit<UploadedFileItem, 'options' | 'status' | 'progress'>;
@@ -105,7 +106,7 @@ async function readInBatches<T>(
     } catch (err) {
       // One batch that fails must not take the others with it
       failure ??= err;
-      total.skipped.push(...batch.map((f) => ({ name: nameOf(f), reason: err instanceof Error ? err.message : String(err) })));
+      total.skipped.push(...batch.map((f) => ({ name: nameOf(f), reason: reasonOf(err, String(err)) })));
     }
     if (handedOver > 0 && emptied.current !== emptiedBefore) return { files: [], skipped: [] };
     read += batch.length;

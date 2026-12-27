@@ -100,7 +100,7 @@ export function Empty({ conv, dragged, onAdd, onPaste }: EmptyProps) {
               </li>
             ))}
           </ul>
-          <p className="rise hidden shrink-0 text-soft opacity-80 min-[1060px]:block" style={{ '--d': 15 } as React.CSSProperties}>
+          <p className="rise hidden shrink-0 text-soft min-[1060px]:block" style={{ '--d': 15 } as React.CSSProperties}>
             {tr('也可以直接拖到翅膀上', 'Or drop them right on the wing')}
           </p>
         </div>

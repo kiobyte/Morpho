@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const [tag = 'v2.4.0', releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
+const [tag = 'v2.5.0', releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
 
 const resolvedReleaseDir = path.resolve(releaseDir);
 const entries = await fs.readdir(resolvedReleaseDir);
@@ -54,7 +54,15 @@ ${fileRows.join('\n')}
 - 流水线里有一个文件坏了，其余的照常转完
 - 正在转换时退出，会先问一声
 
+**更好用的界面**
+- 不小心清空了文件列表，几秒内可以撤销，按 Ctrl+Z 也行
+- 一批文件里有没转成的，会排到最前面、标红并写明原因；全部转完时显示总共省了多少空间
+- Windows 的高对比度模式下，按钮、开关和选中的项目都看得清；用键盘和读屏软件操作更顺手
+- 命名规则用中文写，例如 {原名}_{日期}
+- “关于”页可以反馈问题、看隐私政策和新版本
+
 **更快、更省心**
+- 安装后占用的空间小了约 80 MB，停着不动时更省电
 - 照片转 AVIF 快了好几倍，流水线会同时处理几个文件，图片合成 PDF 时照片不再重新压缩
 - 压缩到指定大小时，会先缩小尺寸再压缩，画面清楚得多
 - 安装 FFmpeg 只要下载约 35 MB，可以取消，断了会接着下，也会使用系统里设置的代理；有新版本时可以更新

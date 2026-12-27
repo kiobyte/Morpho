@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { motion } from 'motion/react';
-import { CheckCircle, DownloadSimple, FolderOpen, Lightning, Trash, UploadSimple, Warning } from '@phosphor-icons/react';
+import { ArrowSquareOut, CheckCircle, DownloadSimple, FolderOpen, Lightning, Trash, UploadSimple, Warning } from '@phosphor-icons/react';
 import type { InstallableTool, QuickConvertSettings, QuickHoldMode, SoughtTool, UserPreset } from '../../shared/types';
 import { summarizePresetOptions } from '../../shared/presets';
 import type { Converter } from '../hooks/useConverter';
@@ -15,6 +15,7 @@ import { Choice, IconButton, Setting, SwitchLine, Toggle } from '../ui/controls'
 import { InstallTool } from '../ui/InstallTool';
 import { Confirm, useEscape } from '../ui/layers';
 import { SETTLE } from '../ui/motion';
+import { reasonOf } from '../utils/reason';
 import { soundEngine } from '../utils/soundEngine';
 import { isTakenByOthers } from '../../shared/shortcuts';
 import { BackgroundSwitches } from './BackgroundSwitches';
@@ -257,7 +258,7 @@ function Presets({ presets, quick }: SettingsProps) {
       const count = await presets.importPresets(found);
       setMessage({ text: tr(`导入了 ${count} 个预设`, `${plural(count, 'preset')} imported`) });
     } catch (err) {
-      setMessage({ text: err instanceof SyntaxError ? tr('这个文件不是有效的 JSON', 'This file is not valid JSON') : err instanceof Error ? said(err.message) : String(err), bad: true });
+      setMessage({ text: err instanceof SyntaxError ? tr('这个文件不是有效的 JSON', 'This file is not valid JSON') : said(reasonOf(err, String(err))), bad: true });
     }
   };
   const write = () => {
@@ -288,7 +289,7 @@ function Presets({ presets, quick }: SettingsProps) {
               label={p.pinToQuickOverlay ? tr('从快转盘上拿掉', 'Take off the quick wheel') : tr('放到快转盘上', 'Put on the quick wheel')}
               aria-pressed={p.pinToQuickOverlay}
               className={p.pinToQuickOverlay ? 'text-hue-ink!' : ''}
-              onClick={() => void presets.updatePreset(p.id, { pinToQuickOverlay: !p.pinToQuickOverlay }).catch((err: Error) => setMessage({ text: said(err.message), bad: true }))}
+              onClick={() => void presets.updatePreset(p.id, { pinToQuickOverlay: !p.pinToQuickOverlay }).catch((err) => setMessage({ text: said(reasonOf(err, String(err))), bad: true }))}
             >
               <Lightning size={18} weight={p.pinToQuickOverlay ? 'fill' : 'regular'} />
             </IconButton>
@@ -494,10 +495,15 @@ export function Tools({ conv }: { conv: Pick<Converter, 'capabilities' | 'refres
 }
 
 function About({ conv }: { conv: Converter }) {
-  const [version, setVersion] = useState('');
+  const desktop = window.mutaboDesktop;
+  const [app, setApp] = useState<{ appVersion: string; fromStore: boolean }>();
   useEffect(() => {
-    void window.mutaboDesktop?.getInfo().then((info) => setVersion(info.appVersion));
-  }, []);
+    void desktop?.getInfo().then(setApp);
+  }, [desktop]);
+  const open = (page: string) => void (desktop ? desktop.openProjectPage(page) : window.open(`https://github.com/kiobyte/Morpho/${page}`, '_blank', 'noopener'));
+  const links: Array<[page: string, label: string]> = [['issues', tr('反馈问题和建议', 'Send feedback')]];
+  if (!app?.fromStore) links.push(['releases', tr('看看有没有新版本', 'Look for a new version')]);
+  links.push(['blob/main/PRIVACY.md', tr('隐私政策', 'Privacy policy')]);
   const caps = conv.capabilities!;
   return (
     <div className="flex h-full flex-col items-center pb-6 text-center">
@@ -505,7 +511,12 @@ function About({ conv }: { conv: Converter }) {
       <p className="name relative -z-10 -mt-[3vh] text-[clamp(56px,8.6vw,132px)] leading-none" style={{ fontStretch: '125%', fontWeight: 900 }}>
         Mutabo
       </p>
-      {version && <p className="copyable relative z-10 mt-3 text-soft">{tr(`版本 ${version}`, `Version ${version}`)}</p>}
+      {app && (
+        <p className="copyable relative z-10 mt-3 text-soft">
+          {tr(`版本 ${app.appVersion}`, `Version ${app.appVersion}`)}
+          {app.fromStore && tr('，由微软商店自动更新', ', kept up to date by the Microsoft Store')}
+        </p>
+      )}
       <div className="rise relative z-10 mt-5 max-w-[60ch] space-y-3" style={{ '--d': 2 } as React.CSSProperties}>
         <p>
           {tr(
@@ -514,11 +525,19 @@ function About({ conv }: { conv: Converter }) {
           )}
         </p>
         <p className="text-soft">{tr('文件只在这台电脑上处理，不会上传。以 MIT 许可证开源。', 'Files are worked on here and never uploaded. Open source under the MIT licence.')}</p>
-        {window.mutaboDesktop && (
-          <button type="button" className="btn btn-plain" onClick={() => void window.mutaboDesktop!.openLicences()}>
-            {tr('第三方软件的许可证', 'Licences of third-party software')}
-          </button>
-        )}
+        <div className="flex flex-wrap justify-center gap-2 pt-2">
+          {links.map(([page, label]) => (
+            <button key={page} type="button" className="btn btn-raised rounded-full" title={tr('在浏览器里打开 GitHub', 'Opens GitHub in your browser')} onClick={() => open(page)}>
+              {label}
+              <ArrowSquareOut size={15} className="text-soft" />
+            </button>
+          ))}
+          {desktop && (
+            <button type="button" className="btn btn-raised rounded-full" onClick={() => void desktop.openLicences()}>
+              {tr('第三方软件的许可证', 'Third-party licences')}
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

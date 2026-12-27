@@ -1,9 +1,9 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type ReactNode } from 'react';
 import { CaretUpDown, Check, FolderOpen } from '@phosphor-icons/react';
 import type { UploadedFileItem } from '../../shared/types';
-import { DEFAULT_NAMING_TEMPLATE, NAMING_TEMPLATE_PRESETS, formatOutputFilename } from '../../shared/namingTemplate';
+import { DEFAULT_NAMING_TEMPLATE, NAMING_TEMPLATE_PRESETS, formatOutputFilename, partsOfTemplate, templateFromWords, templateInWords } from '../../shared/namingTemplate';
 import type { Converter, OutputMode } from '../hooks/useConverter';
-import { tr } from '../i18n/lang';
+import { getLang, tr } from '../i18n/lang';
 import { Popover } from '../ui/layers';
 
 export const folderName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
@@ -56,6 +56,33 @@ export function SaveChoice({ conv, onDone }: { conv: Converter; onDone?: () => v
   );
 }
 
+/** A rule for names as it can be read: what is filled in lies in small boxes. */
+function NameRule({ template }: { template: string }) {
+  return (
+    <span className="inline-flex max-w-full items-center overflow-hidden align-middle" title={templateInWords(template, getLang())}>
+      {partsOfTemplate(template, getLang()).map((part, i) => (
+        <span key={i} className={part.filled ? 'mx-px shrink-0 rounded-md bg-[color-mix(in_srgb,var(--ink)_10%,transparent)] px-1.5 text-[12px] leading-5' : 'whitespace-pre'}>
+          {part.text}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** Where a rule is typed, in the words of the interface. */
+export function NamingField({ value, disabled, onChange }: { value: string; disabled?: boolean; onChange: (template: string) => void }) {
+  const lang = getLang();
+  return (
+    <input
+      className="field font-mono text-[13px]"
+      disabled={disabled}
+      value={templateInWords(value, lang)}
+      placeholder={templateInWords(DEFAULT_NAMING_TEMPLATE, lang)}
+      onChange={(e) => onChange(templateFromWords(e.target.value))}
+    />
+  );
+}
+
 export function NamingChoice({ conv, sample }: { conv: Converter; sample?: UploadedFileItem | null }) {
   const template = conv.namingTemplate.trim() || DEFAULT_NAMING_TEMPLATE;
   const example = (t: string) =>
@@ -94,11 +121,11 @@ export function NamingChoice({ conv, sample }: { conv: Converter; sample?: Uploa
       <div className="mt-2 space-y-2 border-t border-line px-2.5 pb-2 pt-3">
         <label className="block space-y-1.5">
           <span className="font-medium">{tr('自己拼', 'Make your own')}</span>
-          <input className="field font-mono text-[13px]" value={conv.namingTemplate} placeholder="{name}" onChange={(e) => conv.setNamingTemplate(e.target.value)} />
+          <NamingField value={conv.namingTemplate} onChange={conv.setNamingTemplate} />
         </label>
         <div className="flex flex-wrap gap-1.5">
           {parts.map(([token, label]) => (
-            <button key={token} type="button" className="chip" title={token} onClick={() => conv.setNamingTemplate(`${conv.namingTemplate.trim()}${conv.namingTemplate.trim() ? '_' : ''}${token}`)}>
+            <button key={token} type="button" className="chip" title={templateInWords(token, getLang())} onClick={() => conv.setNamingTemplate(`${conv.namingTemplate.trim()}${conv.namingTemplate.trim() ? '_' : ''}${token}`)}>
               {label}
             </button>
           ))}
@@ -109,7 +136,7 @@ export function NamingChoice({ conv, sample }: { conv: Converter; sample?: Uploa
   );
 }
 
-function Row({ label, value, width, plain, children }: { label: string; value: string; width: number; plain?: boolean; children: (close: () => void) => React.ReactNode }) {
+function Row({ label, value, width, plain, children }: { label: string; value: ReactNode; width: number; plain?: boolean; children: (close: () => void) => ReactNode }) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
@@ -152,7 +179,7 @@ export function SavingRows({ conv, sample, naming = true, plain }: { conv: Conve
         </Row>
       )}
       {naming && (
-        <Row plain={plain} label={tr('命名', 'Name')} value={preset ? tr(preset.labelZh, preset.labelEn) : template} width={340}>
+        <Row plain={plain} label={tr('命名', 'Name')} value={preset ? tr(preset.labelZh, preset.labelEn) : <NameRule template={template} />} width={340}>
           {() => <NamingChoice conv={conv} sample={sample} />}
         </Row>
       )}

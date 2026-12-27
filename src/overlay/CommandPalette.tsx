@@ -4,9 +4,9 @@ import { ClipboardText, FolderOpen, MagnifyingGlass, Moon, Package, Play, Sun, T
 import { FormIcon } from '../form/FormIcon';
 import { labelOf } from '../form/formats';
 import type { Converter } from '../hooks/useConverter';
-import { tr } from '../i18n/lang';
+import { plural, tr } from '../i18n/lang';
 import { isComposing } from '../ui/controls';
-import { useEscape } from '../ui/layers';
+import { giveFocusBack, useEscape } from '../ui/layers';
 import type { Page } from '../ui/TitleBar';
 import { isPending } from '../views/FileList';
 import { soundEngine } from '../utils/soundEngine';
@@ -35,6 +35,16 @@ interface CommandPaletteProps {
 
 /** Everything the program does, by name. */
 export function CommandPalette({ open, conv, dark, pages, onClose, onGo, onAdd, onPaste, onToggleTheme }: CommandPaletteProps) {
+  // Noted while drawing, because the field in it takes the focus as soon as it is there
+  const before = useRef<Element | null>(null);
+  if (open) before.current ??= document.activeElement;
+  useEffect(() => {
+    if (!open) return;
+    return () => {
+      giveFocusBack(before.current);
+      before.current = null;
+    };
+  }, [open]);
   return (
     <AnimatePresence>
       {open && (
@@ -66,10 +76,10 @@ function Palette({ conv, dark, pages, onClose, onGo, onAdd, onPaste, onToggleThe
     const done = conv.items.filter((i) => i.status === 'done').length;
     const actions = tr('操作', 'Actions');
     const all: Entry[] = [];
-    if (pending > 0) all.push({ id: 'convert', group: actions, title: tr(`转换 ${pending} 个文件`, `Convert ${pending} files`), hint: 'Ctrl Enter', icon: <Play size={18} />, run: () => void conv.convertAllPending() });
+    if (pending > 0) all.push({ id: 'convert', group: actions, title: tr(`转换 ${pending} 个文件`, `Convert ${plural(pending, 'file')}`), hint: 'Ctrl Enter', icon: <Play size={18} />, run: () => void conv.convertAllPending() });
     all.push({ id: 'add', group: actions, title: tr('添加文件', 'Add files'), icon: <FolderOpen size={18} />, run: onAdd });
     all.push({ id: 'paste', group: actions, title: tr('粘贴文字或代码', 'Paste text or code'), icon: <ClipboardText size={18} />, run: onPaste });
-    if (done > 1) all.push({ id: 'zip', group: actions, title: tr(`把 ${done} 个结果打包成 ZIP`, `Pack ${done} results into a ZIP`), icon: <Package size={18} />, run: () => void conv.downloadBatchZip() });
+    if (done > 1) all.push({ id: 'zip', group: actions, title: tr(`把 ${done} 个结果打包成 ZIP`, `Pack ${plural(done, 'result')} into a ZIP`), icon: <Package size={18} />, run: () => void conv.downloadBatchZip() });
     if (item) all.push({ id: 'clear', group: actions, title: tr('清空文件列表', 'Clear the list of files'), icon: <Trash size={18} />, run: conv.clearQueue });
     all.push({ id: 'theme', group: actions, title: dark ? tr('换成浅色', 'Switch to light') : tr('换成深色', 'Switch to dark'), icon: dark ? <Sun size={18} /> : <Moon size={18} />, run: () => onToggleTheme() });
 

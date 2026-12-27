@@ -199,6 +199,30 @@ describe('Office files that are damaged', { timeout: 60_000 }, () => {
     const rows = lines(await converter.convert('wide.xlsx', await zip.generateAsync({ type: 'nodebuffer' }), 'csv'));
     assert.deepEqual([rows.length, rows[1]], [1501, '0,name 0,some text 0']);
   });
+
+  it('are read at once when a few cells lie at the far end', async () => {
+    const rows = Array.from({ length: 40 }, (_, i) => [`item ${i}`, i]);
+    const sheet = XLSX.utils.aoa_to_sheet([['name', 'count'], ...rows]);
+    Object.assign(sheet, { A50: { t: 's', v: 'below a gap' }, XFD1048576: { t: 's', v: 'lost' }, C2: { t: 'n', v: 0, f: 'B2+XFD1048576' }, '!ref': 'A1:XFD1048576' });
+    const book = XLSX.utils.book_new(sheet, 'far');
+    // As the writer of SheetJS would go through all of them too, it is told less and the far cell is added by hand
+    sheet['!ref'] = 'A1:C50';
+    delete sheet.XFD1048576;
+    const zip = await JSZip.loadAsync(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }));
+    const part = 'xl/worksheets/sheet1.xml';
+    const far = '<row r="1048576"><c r="XFD1048576" t="str"><v>lost</v></c></row></sheetData>';
+    zip.file(part, (await zip.file(part).async('string')).replace(/<dimension ref="[^"]+"/, '<dimension ref="A1:XFD1048576"').replace('</sheetData>', far));
+    const bytes = await zip.generateAsync({ type: 'nodebuffer' });
+
+    const started = Date.now();
+    const text = (await converter.convert('far.xlsx', bytes, 'csv')).text;
+    assert.ok(Date.now() - started < 10_000, `took ${Date.now() - started} ms`);
+    const found = text.split(/\r?\n/).filter((line) => /[^,]/.test(line));
+    assert.match(found[0], /^name,count/);
+    assert.match(found[40], /^item 39,39/);
+    assert.match(found[41], /^below a gap/);
+    assert.match(found[42], /lost$/);
+  });
 });
 
 describe('Pictures, archives and PDFs', () => {

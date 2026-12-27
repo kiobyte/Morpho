@@ -11,6 +11,7 @@ import { SETTLE } from '../ui/motion';
 import { useSize } from '../ui/useSize';
 import { shortTag } from '../utils/formatUtils';
 import { runJob } from '../utils/live';
+import { reasonOf } from '../utils/reason';
 import { soundEngine } from '../utils/soundEngine';
 import { folderName, parentFolder } from '../views/Saving';
 import { ScaleRing } from './ScaleRing';
@@ -173,7 +174,7 @@ export function QuickOverlay() {
         outcome[i] = data.result;
       } catch (err) {
         // The other files can still be fine
-        if (!stopped) state.failed.push({ file, reason: err instanceof Error && err.message ? said(err.message) : tr('没有转成', 'Could not be converted') });
+        if (!stopped) state.failed.push({ file, reason: said(reasonOf(err, tr('没有转成', 'Could not be converted'))) });
       }
       running.delete(jobId);
       state.done++;
@@ -433,7 +434,7 @@ function Status({ run, onStop, onRetry }: { run: Run; onStop: () => void; onRetr
 function Kind({ name, files, action, asked, onClick }: { name: string; files: QuickInspectFile[]; action: Action | null | undefined; asked: boolean; onClick: () => void }) {
   const [first] = files;
   return (
-    <button type="button" aria-pressed={asked} title={countOf(files)} className={`btn min-h-9 rounded-full px-2.5 ${action ? 'shrink-0' : 'min-w-12'} ${asked ? 'bg-tint text-hue-ink' : 'btn-quiet'} ${action === null ? 'opacity-50' : ''}`} onClick={onClick}>
+    <button type="button" aria-pressed={asked} title={countOf(files)} className={`btn min-h-9 rounded-full px-2.5 ${action ? 'shrink-0' : 'min-w-12'} ${asked ? 'bg-tint text-hue-ink' : 'btn-quiet'} ${action === null ? 'opacity-70' : ''}`} onClick={onClick}>
       <FormIcon format={first.sourceFormat} category={first.category} size={20} />
       {action ? (
         <>
@@ -443,7 +444,7 @@ function Kind({ name, files, action, asked, onClick }: { name: string; files: Qu
       ) : (
         <>
           <span className={`truncate ${action === null ? 'line-through' : ''}`}>{name}</span>
-          <span className="shrink-0 text-[13px] opacity-60">{files.length}</span>
+          <span className="shrink-0 text-[13px] font-medium">{files.length}</span>
         </>
       )}
     </button>

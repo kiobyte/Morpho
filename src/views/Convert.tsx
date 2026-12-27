@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { ArrowClockwise, ArrowUUpLeft, DownloadSimple, FolderOpen, Package, Plus, Repeat, SquaresFour, Stack, Stop, Warning } from '@phosphor-icons/react';
 import type { FormatDefinition, UploadedFileItem } from '../../shared/types';
 import { differs, similarTo, type Converter, type HistoryRecord } from '../hooks/useConverter';
@@ -11,7 +11,7 @@ import { categoryOf, labelOf } from '../form/formats';
 import { soundOf, wordsOf } from '../form/looks';
 import { calm, stage } from '../form/stage';
 import { groupTargets, type TargetGroup } from '../form/targets';
-import { said, tr } from '../i18n/lang';
+import { plural, said, tr } from '../i18n/lang';
 import { useAccent } from '../ui/accent';
 import { IconButton } from '../ui/controls';
 import { InstallTool, TOOL_NAMES } from '../ui/InstallTool';
@@ -19,6 +19,7 @@ import { Popover } from '../ui/layers';
 import { Digits, Swap } from '../ui/motion';
 import { useWindowSize } from '../ui/useWindowSize';
 import { describeChange, describeFile, formatBytes, seconds } from '../utils/formatUtils';
+import { reasonOf } from '../utils/reason';
 import { FileList, isBusy, isPending, pictureOf } from './FileList';
 import { FormatWheel } from './FormatWheel';
 import { OptionsPanel } from './OptionsPanel';
@@ -87,6 +88,19 @@ function useFollow(conv: Converter, item: UploadedFileItem, phase: Phase) {
 
 const wide = (picture: string | null) => picture && `${picture}?wide=1`;
 
+/** Without a place of its own, the focus would be lost with the button that was pressed. */
+function useKeepFocus(page: RefObject<HTMLElement | null>, land: string) {
+  const last = useRef(land);
+  useEffect(() => {
+    if (last.current === land) return;
+    last.current = land;
+    const { activeElement } = document;
+    const leaving = activeElement?.closest<HTMLElement>('[data-land]');
+    if (activeElement !== document.body && !(leaving && leaving.dataset.land !== land)) return;
+    page.current?.querySelector<HTMLElement>(`[data-land="${CSS.escape(land)}"]`)?.focus({ preventScroll: true });
+  }, [page, land]);
+}
+
 /** What lies on the wing for a file: its picture, its sound, or how it begins. */
 const lookOf = (item: UploadedFileItem): string =>
   wide(pictureOf(item.sourceFormat, item.category, item.previewUrl)) ??
@@ -121,6 +135,10 @@ export function Convert(props: ConvertProps) {
     if (phase === 'working') setAgain(null);
   }, [phase]);
 
+  const page = useRef<HTMLElement>(null);
+  const land = phase === 'choose' ? `choose ${item.id}` : phase;
+  useKeepFocus(page, land);
+
   const [width, height] = useWindowSize();
   const several = items.length > 1;
   const edge = Math.min(64, Math.max(24, width * 0.044));
@@ -137,7 +155,7 @@ export function Convert(props: ConvertProps) {
   const progress = phase === 'choose' ? 0 : result ? 1 : item.status === 'converting' ? Math.min(0.97, item.progress / 100) : 0;
 
   return (
-    <section className="near dark relative h-full" style={{ '--edge-x': `${edge}px` } as CSSProperties} aria-label={item.originalName}>
+    <section ref={page} className="near dark relative h-full" style={{ '--edge-x': `${edge}px` } as CSSProperties} aria-label={item.originalName}>
       <StageSlot
         id={item.id}
         near={near}
@@ -155,7 +173,10 @@ export function Convert(props: ConvertProps) {
           <FileList conv={conv} selected={item} height={height} reaching={reaching} onAdd={onAdd} onMade={onMade} />
         </div>
       )}
-      <Swap id={phase === 'choose' ? `choose ${item.id}` : phase} block className="pointer-events-none !absolute inset-0" inner="absolute inset-0 [&>*]:pointer-events-auto">
+      <p role="status" className="sr-only">
+        {phase === 'working' ? tr('正在转换', 'Converting') : phase === 'done' ? outcomeOf(items) : ''}
+      </p>
+      <Swap id={land} block className="pointer-events-none !absolute inset-0" inner="absolute inset-0 [&>*]:pointer-events-auto">
         {phase === 'choose' ? (
           <Choose {...props} item={item} targets={targets} groups={groups} done={Boolean(result)} onBack={() => setAgain(null)} />
         ) : phase === 'working' ? (
@@ -194,7 +215,7 @@ function Choose({
   const notes = useMemo(() => Object.fromEntries(Object.entries(estimates).map(([format, size]) => [format, tr(`约 ${roughly(size)}`, `about ${roughly(size)}`)])), [estimates]);
 
   return (
-    <aside ref={column} className="absolute bottom-[clamp(18px,5vh,46px)] right-[var(--edge-x)] top-3 flex w-[324px] flex-col" aria-label={tr('设置', 'Settings')}>
+    <aside ref={column} data-land={`choose ${item.id}`} tabIndex={-1} className="absolute bottom-[clamp(18px,5vh,46px)] right-[var(--edge-x)] top-3 flex w-[324px] flex-col outline-none" aria-label={tr('设置', 'Settings')}>
       <header className="flex shrink-0 items-start gap-1.5">
         <div className="min-w-0 flex-1">
           <h1 className="copyable truncate text-[17px] font-bold" title={item.nativePath ?? item.originalName}>
@@ -238,7 +259,7 @@ function Choose({
               if (made) conv.showToast(tr(`预设「${made.name}」已保存`, `Preset "${made.name}" saved`), 'success');
               return Boolean(made);
             } catch (err) {
-              conv.showToast(err instanceof Error ? err.message : tr('预设没有保存', 'Could not save the preset'), 'error');
+              conv.showToast(reasonOf(err, tr('预设没有保存', 'Could not save the preset')), 'error');
               return false;
             }
           }}
@@ -338,8 +359,8 @@ function Go({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
   if (busy.length > 0) {
     return (
       <div className={`glass mt-4 flex shrink-0 items-center gap-3 bg-sheet pl-6 pr-2 ${big}`}>
-        <span className="min-w-0 flex-1 truncate">{tr(`正在转另外 ${busy.length} 个`, `Converting ${busy.length} others`)}</span>
-        <button type="button" className="btn btn-raised h-10 rounded-full px-4" onClick={() => busy.forEach((i) => void conv.cancelItem(i.id))}>
+        <span className="min-w-0 flex-1 truncate">{tr(`正在转另外 ${busy.length} 个`, `Converting ${plural(busy.length, 'other')}`)}</span>
+        <button type="button" className="btn btn-raised h-10 rounded-full px-4" onClick={() => conv.cancelItems(busy.map((i) => i.id))}>
           <Stop size={14} weight="fill" />
           {busy.length > 1 ? tr('全部停止', 'Stop all') : tr('停止', 'Stop')}
         </button>
@@ -361,7 +382,7 @@ function Go({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
         </button>
       )}
       <button type="button" className={`btn btn-main min-w-0 flex-1 text-[16px] ${big}`} title="Ctrl+Enter" onClick={() => void (all ? conv.convertAllPending() : conv.convertSingleItem(item))}>
-        {all ? tr(`转换 ${pending.length} 个文件`, `Convert ${pending.length} files`) : one}
+        {all ? tr(`转换 ${pending.length} 个文件`, `Convert ${plural(pending.length, 'file')}`) : one}
       </button>
     </div>
   );
@@ -375,12 +396,12 @@ function Working({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
   const to = labelOf(item.targetFormat);
   const pill = 'name glass absolute top-5 rounded-full bg-sheet px-[18px] py-2 text-[14px] font-extrabold leading-tight [font-stretch:125%]';
   return (
-    <div>
+    <div data-land="working" tabIndex={-1} className="outline-none">
       <span className={pill} style={{ left: several ? LIST + 40 : 40 }}>
         {to}
       </span>
       <span className={`${pill} right-10`}>{from}</span>
-      <div className="absolute inset-x-[var(--edge-x)] bottom-9 flex items-end justify-between gap-8" aria-live="polite">
+      <div className="absolute inset-x-[var(--edge-x)] bottom-9 flex items-end justify-between gap-8">
         <div className="min-w-0">
           <div
             role="progressbar"
@@ -405,11 +426,11 @@ function Working({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
         </div>
         <div className="mb-1 flex shrink-0 gap-2.5">
           {busy.length > 1 && isBusy(item) && (
-            <button type="button" className="btn btn-raised h-12 rounded-full px-6" onClick={() => void conv.cancelItem(item.id)}>
+            <button type="button" className="btn btn-raised h-12 rounded-full px-6" onClick={() => conv.cancelItems([item.id])}>
               {tr('只停这个', 'Stop this one')}
             </button>
           )}
-          <button type="button" className="btn btn-raised h-12 rounded-full px-7" disabled={busy.length === 0} onClick={() => busy.forEach((i) => void conv.cancelItem(i.id))}>
+          <button type="button" className="btn btn-raised h-12 rounded-full px-7" disabled={busy.length === 0} onClick={() => conv.cancelItems(busy.map((i) => i.id))}>
             <Stop size={14} weight="fill" />
             {busy.length > 1 ? tr('全部停止', 'Stop all') : tr('停止', 'Stop')}
           </button>
@@ -432,33 +453,47 @@ function Done({
   onInspect: (item: UploadedFileItem) => void;
   onAgain: () => void;
 }) {
-  const change = describeChange(result.sourceSize, result.outputSize);
   const warnings = (result.warnings ?? []).map(said);
-  const finished = conv.items.filter(finishedOf);
+  const finished = conv.items.flatMap((i) => finishedOf(i) ?? []);
   const pending = conv.items.filter(isPending);
   const saved = window.mutaboDesktop && result.savedPath;
+  // Once nothing but failures is left, it is about all of them together
+  const together = finished.length > 1 && conv.items.every((i) => finishedOf(i) || i.status === 'error');
+  const [before, after] = together ? [sum(finished.map((r) => r.sourceSize)), sum(finished.map((r) => r.outputSize))] : [result.sourceSize, result.outputSize];
+  const change = describeChange(before, after);
   const name = result.savedPath?.split(/[\\/]/).pop() ?? result.outputName;
   const original = item.category === 'image' ? tr('原图', 'the original') : tr('原文件', 'the original');
-  const beside = saved && item.nativePath && folderOf(item.nativePath) === folderOf(result.savedPath!);
-  const allDone = finished.length > 1 && finished.length === conv.items.length;
+  const beside = (i: UploadedFileItem) => Boolean(window.mutaboDesktop && i.nativePath && i.result?.savedPath && folderOf(i.nativePath) === folderOf(i.result.savedPath));
+  const folders = new Set(finished.map((r) => (window.mutaboDesktop && r.savedPath ? folderOf(r.savedPath) : '')));
+  const where = !together
+    ? beside(item)
+      ? tr(`${name} 就在${original}旁边`, `${name} is next to ${original}`)
+      : saved
+        ? tr(`${name} 在 ${parentFolder(result.savedPath!)} 里`, `${name} is in ${parentFolder(result.savedPath!)}`)
+        : name
+    : folders.has('')
+      ? ''
+      : conv.items.every((i) => !finishedOf(i) || beside(i))
+        ? tr('都在各自的原文件旁边', 'Each is next to its original')
+        : folders.size === 1
+          ? tr(`都在 ${parentFolder(result.savedPath!)} 里`, `All in ${parentFolder(result.savedPath!)}`)
+          : tr(`放在 ${folders.size} 个文件夹里`, `In ${folders.size} folders`);
   return (
-    <div className="absolute inset-x-[var(--edge-x)] bottom-6">
+    <div data-land="done" tabIndex={-1} className="absolute inset-x-[var(--edge-x)] bottom-6 outline-none">
       <div className="flex items-start justify-between gap-8">
         <div className="min-w-0 max-w-[36%] flex-1">
-          <h1 className="text-[clamp(28px,2.7vw,38px)] font-bold leading-[1.25] tracking-[-0.01em]">{allDone ? tr(`${finished.length} 个都转好了`, `All ${finished.length} are done`) : tr('转好了', 'Done')}</h1>
-          <p className="mt-1.5 truncate text-soft" title={result.savedPath ?? name}>
-            {beside
-              ? tr(`${name} 就在${original}旁边`, `${name} is next to ${original}`)
-              : saved
-                ? tr(`${name} 在 ${parentFolder(result.savedPath!)} 里`, `${name} is in ${parentFolder(result.savedPath!)}`)
-                : name}
+          <h1 className="text-[clamp(28px,2.7vw,38px)] font-bold leading-[1.25] tracking-[-0.01em]">{outcomeOf(conv.items)}</h1>
+          <p className="mt-1.5 truncate text-soft" title={together ? undefined : (result.savedPath ?? name)}>
+            {where}
           </p>
         </div>
         <div className="min-w-0 flex-1">
-          <p className="name truncate text-[clamp(34px,3.6vw,52px)] font-extrabold leading-[1.1] [font-stretch:140%]">{formatBytes(result.outputSize)}</p>
+          <p className="name truncate text-[clamp(34px,3.6vw,52px)] font-extrabold leading-[1.1] [font-stretch:140%]">{together ? tr(`共 ${formatBytes(after)}`, formatBytes(after)) : formatBytes(after)}</p>
           <p className={`mt-1 truncate font-semibold ${change.smaller ? 'text-good' : 'text-soft'}`}>
-            {[tr(`原来 ${formatBytes(result.sourceSize)}`, `Was ${formatBytes(result.sourceSize)}`), change.text].filter(Boolean).join(tr('，', ', '))}
-            <span className="font-normal text-soft">{tr(`，用时 ${seconds(result.durationMs)}`, `, in ${seconds(result.durationMs)}`)}</span>
+            {together
+              ? [tr(`原来共 ${formatBytes(before)}`, `Was ${formatBytes(before)} in all`), change.smaller ? tr(`省了 ${formatBytes(before - after)}`, `${formatBytes(before - after)} saved`) : change.text].join(tr('，', ', '))
+              : [tr(`原来 ${formatBytes(before)}`, `Was ${formatBytes(before)}`), change.text].filter(Boolean).join(tr('，', ', '))}
+            {!together && <span className="font-normal text-soft">{tr(`，用时 ${seconds(result.durationMs)}`, `, in ${seconds(result.durationMs)}`)}</span>}
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-3 pt-1.5">
@@ -467,11 +502,13 @@ function Done({
           </button>
           {pending.length > 0 ? (
             <button type="button" className="btn btn-white h-12 rounded-full px-9 text-[15px]" onClick={() => void conv.convertAllPending()}>
-              {tr(`转换剩下 ${pending.length} 个`, `Convert the other ${pending.length}`)}
+              {pending.every((i) => i.status === 'error')
+                ? tr(`没成功的 ${pending.length} 个再试一次`, `Try the failed ${pending.length === 1 ? 'one' : pending.length} again`)
+                : tr(`转换剩下 ${pending.length} 个`, `Convert the other ${pending.length}`)}
             </button>
           ) : (
-            <button type="button" className="btn btn-white h-12 rounded-full px-9 text-[15px]" onClick={conv.clearQueue}>
-              {allDone ? tr('再转一批', 'Convert more') : tr('再转一个', 'Convert another')}
+            <button type="button" className="btn btn-white h-12 rounded-full px-9 text-[15px]" onClick={conv.startOver}>
+              {together ? tr('再转一批', 'Convert more') : tr('再转一个', 'Convert another')}
             </button>
           )}
         </div>
@@ -508,6 +545,16 @@ function Done({
       </div>
     </div>
   );
+}
+
+const sum = (numbers: number[]) => numbers.reduce((all, n) => all + n, 0);
+
+/** How it went, in a few words. */
+function outcomeOf(items: UploadedFileItem[]): string {
+  const done = items.filter(finishedOf).length;
+  const failed = items.filter((i) => i.status === 'error').length;
+  if (done < 2 || done + failed < items.length) return tr('转好了', 'Done');
+  return failed > 0 ? tr(`${done} 个转好了，${failed} 个没成功`, `${done} done, ${failed} failed`) : tr(`${done} 个都转好了`, `All ${done} are done`);
 }
 
 const folderOf = (path: string) => path.replace(/[\\/][^\\/]*$/, '');

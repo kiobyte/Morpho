@@ -77,7 +77,9 @@ export function FormatWheel({ formats, value, disabled, notes, onChange, onTurn,
       if (!el) return;
       const d = i - position;
       const far = Math.abs(d);
-      const y = middle + (Math.min(1, far) * (d < 0 ? -ABOVE : BELOW) + Math.max(0, far - 1) * (d < 0 ? -PITCH : PITCH)) * k;
+      // The two lines below the chosen name do not get smaller with the wheel
+      const words = d > 0 ? Math.min(1, far) * (1 - k) * 30 : 0;
+      const y = middle + (Math.min(1, far) * (d < 0 ? -ABOVE : BELOW) + Math.max(0, far - 1) * (d < 0 ? -PITCH : PITCH)) * k + words;
       if (y < -20 || y > height + 20) {
         el.style.visibility = 'hidden';
         return;
@@ -93,7 +95,7 @@ export function FormatWheel({ formats, value, disabled, notes, onChange, onTurn,
       note.style.opacity = String(Math.max(0, 1 - Math.abs(far - 1) * 2.4));
       el.style.visibility = 'visible';
       el.style.transform = `translateY(${y}px) translateY(-50%)`;
-      el.style.opacity = String(Math.max(0, far < 1 ? 1 - far * 0.38 : 0.62 - (far - 1) * 0.27));
+      el.style.opacity = String(Math.max(0, far < 1 ? 1 - far * 0.38 : 0.7 - (far - 1) * 0.24));
     });
     if (below.current) {
       const away = held ? 1 : Math.min(1, Math.abs(position - goal) * 4);

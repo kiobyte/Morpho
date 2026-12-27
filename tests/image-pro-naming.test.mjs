@@ -10,7 +10,10 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 import {
   formatOutputFilename,
+  partsOfTemplate,
   stripOriginalExtension,
+  templateFromWords,
+  templateInWords,
 } from '../dist-server/shared/namingTemplate.js';
 
 /**
@@ -137,6 +140,16 @@ describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates', ()
   after(async () => {
     if (handle) await handle.close();
     if (workBase) await fs.rm(workBase, { recursive: true, force: true }).catch(() => {});
+  });
+
+  it('shows naming rules in the language of the interface and stores them as they were', () => {
+    const rule = '{name}_{width}x{height}_{seq:03}_{other}';
+    assert.equal(templateInWords(rule, 'zh'), '{原名}_{宽}x{高}_{序号:03}_{other}');
+    assert.equal(templateInWords(rule, 'en'), rule);
+    assert.equal(templateFromWords(templateInWords(rule, 'zh')), rule);
+    assert.equal(templateFromWords('{原名'), '{原名'); // still being typed
+    const parts = partsOfTemplate('{name}_{width}x{height}-{seq:03}{other}', 'zh');
+    assert.equal(parts.map((p) => (p.filled ? `[${p.text}]` : p.text)).join(''), '[原名]_[宽x高]-[序号]{other}');
   });
 
   it('formats output filenames with tokens, collapses missing dimensions, and blocks traversal chars', () => {

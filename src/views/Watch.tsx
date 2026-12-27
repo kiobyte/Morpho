@@ -11,9 +11,11 @@ import { Choice, IconButton, Switch, SwitchLine, Tick, isComposing } from '../ui
 import { useAccent } from '../ui/accent';
 import { Confirm, Popover } from '../ui/layers';
 import { Digits, SETTLE } from '../ui/motion';
+import { templateFromWords, templateInWords } from '../../shared/namingTemplate';
 import { withActivity } from '../../shared/watchActivity';
 import { formatRelativeTime } from '../utils/formatUtils';
 import { listen, runJob } from '../utils/live';
+import { reasonOf } from '../utils/reason';
 import { soundEngine } from '../utils/soundEngine';
 import { BackgroundSwitches } from './BackgroundSwitches';
 import { folderName } from './Saving';
@@ -98,7 +100,7 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
       await load();
       return data;
     } catch (err) {
-      showToast(err instanceof Error && err.message ? err.message : tr('没有改成', 'That did not work'), 'error');
+      showToast(reasonOf(err, tr('没有改成', 'That did not work')), 'error');
       return null;
     }
   };
@@ -555,7 +557,7 @@ function Sentence({ rule, caps, presets, big, onChange }: { rule: Draft; caps: E
           </div>
           <label className="block space-y-1.5">
             <span className="font-medium">{tr('结果怎么命名', 'How results are named')}</span>
-            <Typed className="font-mono text-[13px]" value={rule.namingTemplate ?? ''} placeholder={tr('{name}，可以加 {date} {seq}', '{name}, with {date} or {seq} if you like')} onCommit={(t) => onChange({ namingTemplate: t || undefined })} />
+            <Typed className="font-mono text-[13px]" value={templateInWords(rule.namingTemplate ?? '', getLang())} placeholder={tr('{原名}，可以加 {日期} {序号}', '{name}, with {date} or {seq} if you like')} onCommit={(t) => onChange({ namingTemplate: templateFromWords(t) || undefined })} />
           </label>
         </div>
       )}

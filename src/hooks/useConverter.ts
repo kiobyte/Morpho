@@ -15,8 +15,16 @@ import type { SkippedFile } from '../../shared/skippedFiles';
 import { plural, said, tr } from '../i18n/lang';
 import { askCapabilities } from '../utils/capabilities';
 import { readFiles, type Picked } from '../utils/readFiles';
+import { reasonOf } from '../utils/reason';
 import { runJob } from '../utils/live';
 import { soundEngine } from '../utils/soundEngine';
+
+export interface ToastMessage {
+  message: string;
+  tone: 'info' | 'success' | 'error';
+  /** What can still be done about it. */
+  action?: { label: string; run: () => void };
+}
 
 const HISTORY_LIMIT = 1000;
 /** Text of older results is not kept for the comparison: there is only room for about 5 MB. */
@@ -57,10 +65,25 @@ function loadPersistedHistory(): HistoryRecord[] {
     const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as HistoryRecord[]).slice(0, HISTORY_LIMIT) : [];
+    return Array.isArray(parsed) ? parsed.filter(isRecord).slice(0, HISTORY_LIMIT) : [];
   } catch {
     return [];
   }
+}
+
+/** Whether a stored entry has everything that the page of the history shows. One that has not would keep the page from opening. */
+export function isRecord(entry: unknown): entry is HistoryRecord {
+  const has = (value: unknown, texts: string[], numbers: string[]): value is Record<string, unknown> =>
+    typeof value === 'object' &&
+    value !== null &&
+    texts.every((key) => typeof (value as Record<string, unknown>)[key] === 'string') &&
+    numbers.every((key) => Number.isFinite((value as Record<string, unknown>)[key]));
+  return (
+    has(entry, ['id', 'uploadId', 'originalName', 'sourceFormat', 'sourceCategory'], ['completedAt']) &&
+    has(entry.result, ['jobId', 'outputName', 'outputFormat', 'outputCategory', 'previewUrl'], ['sourceSize', 'outputSize', 'durationMs']) &&
+    ['string', 'undefined'].includes(typeof entry.result.savedPath) &&
+    (entry.result.warnings === undefined || Array.isArray(entry.result.warnings))
+  );
 }
 
 export function compactHistory(records: HistoryRecord[]): HistoryRecord[] {
@@ -175,6 +198,20 @@ export function withTarget(item: UploadedFileItem, targetFormat: string, categor
   };
 }
 
+/** What did not work stands at the top, where it cannot be missed. */
+export function failedFirst(items: UploadedFileItem[]): UploadedFileItem[] {
+  const failed = items.filter((it) => it.status === 'error');
+  return failed.length === 0 ? items : [...failed, ...items.filter((it) => it.status !== 'error')];
+}
+
+/** The list as it was before it was emptied, ahead of what has come since. What was running then waits to be started again. */
+export const refilled = (before: UploadedFileItem[], since: UploadedFileItem[]): UploadedFileItem[] => [
+  ...before.map((it): UploadedFileItem =>
+    it.status === 'converting' || it.status === 'queued' ? { ...it, status: 'idle', progress: 0, activeJobId: undefined, stageMessage: undefined } : it
+  ),
+  ...since,
+];
+
 /** Files of the same kind that can become what this one becomes, itself among them. */
 export function similarTo(item: UploadedFileItem, items: UploadedFileItem[], capabilities: EngineCapabilities | null): UploadedFileItem[] {
   return items.filter((i) => i.id === item.id || (i.category === item.category && capabilities?.conversionMap[i.sourceFormat]?.includes(item.targetFormat)));
@@ -206,7 +243,7 @@ export function useConverter() {
   const [customOutputDir, setCustomOutputDir] = useState<string>(initialPrefs.customOutputDir);
   const [namingTemplate, setNamingTemplate] = useState<string>(initialPrefs.namingTemplate);
   const [defaultOutputDir, setDefaultOutputDir] = useState<string>('');
-  const [toast, setToast] = useState<{ message: string; tone: 'info' | 'success' | 'error' } | null>(null);
+  const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
   const activeJobIdsRef = useRef<Map<string, string>>(new Map());
@@ -214,8 +251,8 @@ export function useConverter() {
   const cancelledItemIdsRef = useRef<Set<string>>(new Set());
   const emptiedRef = useRef(0);
 
-  const showToast = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => {
-    setToast({ message: tone === 'error' ? said(message) : message, tone });
+  const showToast = useCallback((message: string, tone: ToastMessage['tone'] = 'info', action?: ToastMessage['action']) => {
+    setToast({ message: tone === 'error' ? said(message) : message, tone, action });
   }, []);
 
   const dismissToast = useCallback(() => setToast(null), []);
@@ -235,7 +272,7 @@ export function useConverter() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = window.setTimeout(() => setToast(null), toast.tone === 'error' ? 7000 : 4000);
+    const t = window.setTimeout(() => setToast(null), toast.action ? 9000 : toast.tone === 'error' ? 7000 : 4000);
     return () => window.clearTimeout(t);
   }, [toast]);
 
@@ -336,7 +373,7 @@ export function useConverter() {
         );
         reportSkipped(files.length, skipped);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : tr('没能读取文件', 'Could not read the files'), 'error');
+        showToast(reasonOf(err, tr('没能读取文件', 'Could not read the files')), 'error');
       } finally {
         setUploading(false);
       }
@@ -376,7 +413,7 @@ export function useConverter() {
         addItems([item]);
         return item;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : tr('文本装载失败', 'Could not add the text'), 'error');
+        showToast(reasonOf(err, tr('文本装载失败', 'Could not add the text')), 'error');
         return null;
       } finally {
         setUploading(false);
@@ -395,7 +432,7 @@ export function useConverter() {
         const item = hydrateUploaded(data.file, explicitTarget);
         addItems([item]);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : tr('示例没有载入', 'Could not load the sample'), 'error');
+        showToast(reasonOf(err, tr('示例没有载入', 'Could not load the sample')), 'error');
       } finally {
         setUploading(false);
       }
@@ -431,7 +468,7 @@ export function useConverter() {
         });
         addItems([item]);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : tr('没能继续转换', 'Could not pick up the result'), 'error');
+        showToast(reasonOf(err, tr('没能继续转换', 'Could not pick up the result')), 'error');
       } finally {
         setUploading(false);
       }
@@ -561,7 +598,8 @@ export function useConverter() {
     });
   }, []);
 
-  const clearQueue = useCallback(() => {
+  /** Makes room for the next files. */
+  const startOver = useCallback(() => {
     emptiedRef.current++;
     setConvertOnceRead(false);
     soundEngine.playClick(380);
@@ -570,6 +608,21 @@ export function useConverter() {
     setItems([]);
     setSelectedId(null);
   }, [items, stopJob]);
+
+  /** Empties the list, which can be taken back for a few seconds. */
+  const clearQueue = useCallback(() => {
+    const numbers = new Map(batchSeqRef.current);
+    startOver();
+    if (items.length === 0) return;
+    const undo = () => {
+      batchSeqRef.current = new Map([...numbers, ...batchSeqRef.current]);
+      setItems((prev) => refilled(items, prev));
+      setSelectedId(selectedId);
+      setToast(null);
+      soundEngine.playSnap();
+    };
+    showToast(tr(`清空了 ${items.length} 个文件`, `Took ${plural(items.length, 'file')} off the list`), 'info', { label: tr('撤销', 'Undo'), run: undo });
+  }, [items, selectedId, showToast, startOver]);
 
   const clearHistory = useCallback(() => {
     soundEngine.playClick(380);
@@ -606,13 +659,15 @@ export function useConverter() {
     [addHistory]
   );
 
-  const cancelItem = useCallback(
-    async (itemId: string) => {
-      stopJob(itemId);
-      soundEngine.playClick(380);
+  /** Stops these files, with one sound for all of them. */
+  const cancelItems = useCallback(
+    (itemIds: string[]) => {
+      itemIds.forEach(stopJob);
+      soundEngine.playClick(560);
+      const stopped = new Set(itemIds);
       setItems((prev) =>
         prev.map((it) =>
-          it.id === itemId && (it.status === 'converting' || it.status === 'queued')
+          stopped.has(it.id) && (it.status === 'converting' || it.status === 'queued')
             ? {
                 ...it,
                 status: 'idle',
@@ -794,7 +849,7 @@ export function useConverter() {
           );
           return 'cancelled';
         }
-        const msg = err instanceof Error ? err.message : tr('转换发生未知错误', 'Something went wrong');
+        const msg = reasonOf(err, tr('转换发生未知错误', 'Something went wrong'));
         setItems((prev) =>
           prev.map((it) =>
             it.id === item.id
@@ -818,15 +873,24 @@ export function useConverter() {
       targets.forEach((item) => numberOf(item.id));
       const queue = [...targets];
       const count = { done: 0, failed: 0, cancelled: 0 };
+      const failures = new Set<string>();
       const worker = async () => {
         for (let item = queue.shift(); item; item = queue.shift()) {
           const { id } = item;
           const stopped = cancelledItemIdsRef.current.delete(item.id);
           // As it is set now, which may not be how it was set when the run began
-          count[stopped ? 'cancelled' : await convertSingleItem(itemsRef.current.find((i) => i.id === id) ?? item)]++;
+          const outcome = stopped ? 'cancelled' : await convertSingleItem(itemsRef.current.find((i) => i.id === id) ?? item);
+          count[outcome]++;
+          if (outcome === 'failed') failures.add(id);
         }
       };
       await Promise.all(Array.from({ length: 3 }, worker));
+      if (failures.size > 0 && targets.length > 1) {
+        setItems(failedFirst);
+        const first = itemsRef.current.find((it) => failures.has(it.id));
+        // Whoever is at another file by now is left there
+        if (first) setSelectedId((now) => (targets.some((it) => it.id === now) ? first.id : now));
+      }
       return count;
     },
     [convertSingleItem]
@@ -851,7 +915,7 @@ export function useConverter() {
       )
     );
 
-    const { done, failed } = await convertQueue(targets);
+    const { done, failed, cancelled } = await convertQueue(targets);
     if (failed > 0) {
       soundEngine.playClick(340);
       showToast(
@@ -860,7 +924,7 @@ export function useConverter() {
           : tr(`${failed} 个文件没有转换成功`, `${plural(failed, 'file')} could not be converted`),
         'error'
       );
-    } else if (done > 0) {
+    } else if (done > 0 && cancelled === 0) {
       soundEngine.playComplete();
     }
   }, [items, convertQueue, showToast, uploading]);
@@ -882,14 +946,6 @@ export function useConverter() {
     setItems((prev) => prev.map((it) => (ready.some((r) => r.id === it.id) ? { ...it, status: 'queued', progress: 0, stageMessage: tr('排队中', 'Waiting') } : it)));
     void convertQueue(ready);
   }, [capabilities, convertQueue]);
-
-  const reconvertAll = useCallback(async () => {
-    if (items.length === 0) return;
-    soundEngine.playClick(540);
-    const { done, failed } = await convertQueue(items);
-    if (failed > 0) showToast(tr(`${done} 个已更新，${failed} 个失败`, `${done} updated, ${failed} failed`), 'error');
-    else if (done > 0) soundEngine.playComplete();
-  }, [items, convertQueue, showToast]);
 
   /** Tries other settings on a finished file. The new result takes the place of the one before. */
   const reconvertWithChanges = useCallback(
@@ -1034,7 +1090,7 @@ export function useConverter() {
         soundEngine.playComplete();
         return record;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : tr('PDF 合并失败', 'Could not merge the PDFs'), 'error');
+        showToast(reasonOf(err, tr('PDF 合并失败', 'Could not merge the PDFs')), 'error');
         return null;
       } finally {
         setPdfToolboxBusy(null);
@@ -1097,7 +1153,7 @@ export function useConverter() {
         soundEngine.playComplete();
         return record;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : tr('图片没能合成 PDF', 'Could not make a PDF of the pictures'), 'error');
+        showToast(reasonOf(err, tr('图片没能合成 PDF', 'Could not make a PDF of the pictures')), 'error');
         return null;
       } finally {
         setPdfToolboxBusy(null);
@@ -1146,15 +1202,15 @@ export function useConverter() {
     removeItem,
     reorderItems,
     clearQueue,
+    startOver,
     clearHistory,
     removeHistory,
     loadCapabilities,
     refreshCapabilities,
     recordResults,
-    cancelItem,
+    cancelItems,
     convertSingleItem,
     convertAllPending,
-    reconvertAll,
     reconvertWithChanges,
     saveOrDownloadResult,
     revealOutput,

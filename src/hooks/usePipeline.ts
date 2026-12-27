@@ -4,6 +4,7 @@ import { BUILTIN_PIPELINE_TEMPLATES, MAX_PIPELINE_STEPS, PIPELINE_STEP_META_BY_T
 import { tr } from '../i18n/lang';
 import { runJob } from '../utils/live';
 import { readFiles, type Picked, type ReadFile } from '../utils/readFiles';
+import { reasonOf } from '../utils/reason';
 import { soundEngine } from '../utils/soundEngine';
 import type { Converter } from './useConverter';
 
@@ -100,7 +101,7 @@ export function usePipeline(conv: Converter) {
   const remove = (id: string) => setSteps((prev) => prev.filter((s) => s.id !== id));
   const reorder = (ids: string[]) => setSteps((prev) => ids.map((id) => prev.find((s) => s.id === id)!).filter(Boolean));
 
-  const fail = (err: unknown, otherwise: string) => convRef.current.showToast(err instanceof Error && err.message ? err.message : otherwise, 'error');
+  const fail = (err: unknown, otherwise: string) => convRef.current.showToast(reasonOf(err, otherwise), 'error');
 
   const save = async () => {
     const own = saved.some((p) => p.id === openId);
@@ -195,7 +196,7 @@ export function usePipeline(conv: Converter) {
       recordResults(outputs.length === inputs.length ? inputs : [{ ...inputs[0], originalName: shownName }], outputs);
       soundEngine.playComplete();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(reasonOf(err, String(err)));
     } finally {
       setRunId(null);
     }

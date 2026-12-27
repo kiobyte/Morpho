@@ -749,6 +749,88 @@
   z-index: 2;
 }
 
+/*
+ * Windows takes the colours away when somebody asks for high contrast, and with them every state that is only a surface.
+ * There, everything that can be used has an edge, and what is chosen has the colour of the system for that.
+ */
+@media (forced-colors: active) {
+  :is(.panel, .float, .glass, .btn, .chip, .field, .choice, .switch, .menu-item, .setting-row, .choice > button) {
+    outline: 1px solid ButtonText;
+    outline-offset: -1px;
+  }
+  /* Nothing shines through from below */
+  :is(.panel, .float, .glass, .btn, .chip, .field, .switch),
+  [data-land]:is(aside, [data-land='done']) {
+    background: Canvas;
+  }
+  [data-land]:is(aside, [data-land='done']) {
+    outline: 12px solid Canvas;
+  }
+  :is([aria-current='true'], [aria-selected='true']) > span.absolute {
+    background: transparent;
+  }
+  :is([aria-checked='true'], [aria-pressed='true'], [aria-selected='true'], [aria-current='page'], [aria-current='true'], [data-active='true'], .btn-main):not(.switch, .tick, :has(.tick)) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  :is(.btn-main, .btn-white, .chip, .choice > button, .menu-item, nav > button):is([aria-checked='true'], [aria-pressed='true'], [aria-current='page'], [data-active='true'], .btn-main, .btn-white) {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+  :is(.btn-main, .chip, .menu-item) :is(span, p, svg) {
+    color: inherit;
+  }
+  .choice > .lid,
+  .pages-over {
+    display: none;
+  }
+  .tick {
+    border-color: ButtonText;
+  }
+  :is([aria-checked='true'] > .tick, .tick[aria-checked='true']),
+  .switch,
+  .switch::after,
+  .ruler * {
+    forced-color-adjust: none;
+  }
+  :is([aria-checked='true'] > .tick, .tick[aria-checked='true']) {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .switch {
+    background: ButtonFace;
+  }
+  .switch::after {
+    background: ButtonText;
+    box-shadow: none;
+  }
+  .switch[aria-checked='true'] {
+    background: Highlight;
+  }
+  .switch[aria-checked='true']::after {
+    background: HighlightText;
+  }
+  .ruler i {
+    background: CanvasText !important;
+  }
+  .ruler > span {
+    background: Highlight;
+    outline: 2px solid Canvas;
+  }
+  :is(.btn, .chip, .icon-btn, .switch, .choice > button):disabled {
+    opacity: 1;
+    background: Canvas;
+    color: GrayText;
+    outline-color: GrayText;
+  }
+  :is(a, button, input, textarea, select, [tabindex]):focus-visible {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
