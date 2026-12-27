@@ -101,6 +101,9 @@ describe('Videos on the way to another format', () => {
     assert.equal((await probe(frame.outputPath)).size, '180x180');
   });
 
+  /** What a FLAC file says about itself, in samples. */
+  const longestBlock = async (target) => (await fs.readFile(target)).readUInt16BE(10);
+
   const webpSize = async (target) => {
     const { default: sharp } = await import('sharp');
     const { width, height, pageHeight } = await sharp(target, { animated: true }).metadata();
@@ -216,7 +219,10 @@ describe('Videos on the way to another format', () => {
         assert.equal(result.outputCategory, 'audio');
         const { seconds } = await probe(outputPath);
         assert.ok(Math.abs(seconds - 3) < 0.25, `${target}: ${seconds}`);
+        if (target === 'flac') assert.equal(await longestBlock(outputPath), 4608);
       }
+      // The sound of an MP3 starts with a few samples only, which once decided how long all blocks were
+      assert.equal(await longestBlock((await convert('a.mp3', file('a.mp3'), 'flac')).outputPath), 4608);
     });
 
     test('names the file that cannot be used, and leaves nothing behind', async () => {

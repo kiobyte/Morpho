@@ -22,6 +22,9 @@ export interface MediaStream {
 }
 
 /** The music of SACDs: single bits, millions of them a second. */
+/** FFmpeg 9 cuts FLAC into blocks as long as the first bit of sound it gets, which can be tiny, and the file grows to twice its size. */
+export const flacEncoder = (bitDepth: number): string[] => ['-c:a', 'flac', '-sample_fmt', bitDepth > 16 ? 's32' : 's16', '-frame_size', '4608'];
+
 export const isDsd = (codec: string): boolean => codec.startsWith('dsd_');
 /** What it becomes: more than anybody hears, and a rate that players know. */
 export const DSD_SAMPLE_RATE = 88_200;

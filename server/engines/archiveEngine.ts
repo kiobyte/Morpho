@@ -495,7 +495,7 @@ export async function packSingleFileToArchive(
   signal?: AbortSignal
 ): Promise<ArchiveConvertResult> {
   const level = Math.min(9, Math.max(1, options.compressionLevel ?? 6));
-  onProgress?.(25, `正在打包 ${originalName} -> ${targetFormat.toUpperCase()}`);
+  onProgress?.(25, `正在把 ${originalName} 打成 ${targetFormat.toUpperCase()}`);
   const source = await fs.stat(inputPath);
 
   if (targetFormat === 'gz') {
@@ -590,7 +590,7 @@ export async function convertArchive(
   const bySevenZip = usesSevenZip(sourceFormat) || directory.some((entry) => entry.locked);
 
   try {
-    onProgress?.(20, `正在解包 ${sourceFormat.toUpperCase()} 归档容器`);
+    onProgress?.(20, '正在解压');
 
     if (sourceFormat === 'zip' && !bySevenZip) {
       const buf = await fs.readFile(inputPath);
@@ -691,7 +691,7 @@ export async function convertArchive(
     if (skippedLinks > 0) warnings.push(`压缩包里有 ${skippedLinks} 个符号链接（快捷方式），未保留`);
     if (skippedEntries > 0) warnings.push(`压缩包里有 ${skippedEntries} 个条目的路径不安全或无法写入，已跳过`);
     const entries = await listEntriesRecursive(extractDir);
-    onProgress?.(60, `已索引 ${entries.length} 个条目，正在重打包为 ${targetFormat.toUpperCase()}`);
+    onProgress?.(60, `正在把 ${entries.length} 个文件打成 ${targetFormat.toUpperCase()}`);
 
     if (targetFormat === 'json') {
       const manifest = JSON.stringify({ sourceFormat, totalEntries: entries.length, entries }, null, 2);

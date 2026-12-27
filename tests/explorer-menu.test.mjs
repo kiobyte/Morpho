@@ -70,7 +70,7 @@ describe('The entry of the installed version', { skip: process.platform !== 'win
     assert.ok(!verbs(program).includes(TITLE), 'nobody converts programs');
     assert.ok(verbs(script, TITLE).includes(TITLE));
     for (let i = 0; i < 50 && !existsSync(said); i++) await new Promise((r) => setTimeout(r, 200));
-    assert.equal(await fs.readFile(said, 'utf-8'), script);
+    assert.equal(await fs.realpath(await fs.readFile(said, 'utf-8')), await fs.realpath(script)); // the folder of the tests has a short name as well
 
     assert.ok(await removeFromMenu());
     assert.equal(await isInMenu(), false);

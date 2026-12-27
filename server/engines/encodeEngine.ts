@@ -63,7 +63,7 @@ export async function convertEncodingOrUtility(
   options: ConversionOptions,
   onProgress?: (pct: number, msg: string) => void
 ): Promise<EncodeConvertResult> {
-  onProgress?.(30, `读取字节流并执行 ${targetFormat.toUpperCase()} 编解码`);
+  onProgress?.(30, '正在读取');
   const rawBuf = await fs.readFile(inputPath);
 
   if (targetFormat === 'hash') {

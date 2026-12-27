@@ -27,9 +27,12 @@
 - **拖进来就能转**：滚轮、方向键、拖动或直接打字选格式。转图片时，还没开始就能看到大概会变成多大。
 - **转完马上对比**：原图和结果左右对比，也可以只看差别；声音同步盲听，PDF 逐页看，文本和数据双栏对照。
 - **快转盘**：在资源管理器里选中文件，按 `Alt+Q`，转盘围着它们展开，点一个格式就转好。可以一次选多个，格式不同也行。
+- **右键菜单**：在资源管理器里右键点一个或多个文件，选“用 Mutabo 转换”。
 - **流水线**：把几步连起来一次做完，比如“裁成方形，压到 200 KB，打成 ZIP”。
 - **监控文件夹**：设定“这个文件夹里出现图片，就变成 WEBP”，新文件写完自动转换，关掉窗口也继续。
 - **PDF 工具**：合并、拆分、压缩，扫描件离线认字。
+- **视频和音频**：压到指定大小（比如 25 MB 以内），旋转、裁剪画面、调音量、截取一段，也能把几段合成一段。
+- **有密码也能转**：PDF 和压缩包设了密码的，输入密码就行。密码只在这一次使用，不会保存。
 - **显卡加速**：视频可以用 NVENC、QSV、AMF 编码，也可以只换外壳不重压。
 - **命令行**：在脚本里使用同一套引擎，见[命令行说明](docs/CLI.md)。
 
@@ -71,12 +74,12 @@
 
 | 种类 | 格式 | 只能读取 |
 | --- | --- | --- |
-| 图片 | PNG、JPG、WebP、AVIF、GIF、TIFF、BMP、ICO、SVG、TGA、PPM、QOI、JP2 | HEIF |
-| 视频 | MP4、WebM、MKV、MOV、AVI、FLV、APNG、WMV、OGV、M4V、TS、3GP | |
-| 音频 | MP3、WAV、FLAC、AAC、M4A、OGG、OPUS、AIFF、AC3、WMA、MP2、AMR | |
-| 文档和字幕 | PDF、DOCX、Markdown、HTML、TXT、SRT、WebVTT、ASS | PPTX、DOC、ODT、RTF |
+| 图片 | PNG、JPG、WebP、AVIF、GIF、TIFF、BMP、ICO、SVG、TGA、PPM、QOI、JP2 | HEIF、PSD、相机原片（CR2、NEF、ARW、DNG 等） |
+| 视频 | MP4、WebM、MKV、MOV、AVI、FLV、APNG、WMV、OGV、M4V、TS、3GP | MPG、VOB、RMVB、MXF |
+| 音频 | MP3、WAV、FLAC、AAC、M4A、OGG、OPUS、AIFF、AC3、WMA、MP2、AMR | APE、WV、DSD、CAF、MKA |
+| 文档和字幕 | PDF、DOCX、Markdown、HTML、TXT、SRT、WebVTT、ASS | PPTX、DOC、ODT、RTF、EPUB |
 | 数据和表格 | JSON、YAML、TOML、XML、CSV、TSV、XLSX、NDJSON、INI、.env | |
-| 压缩包 | ZIP、TAR、TAR.GZ、GZ、7Z | RAR |
+| 压缩包 | ZIP、TAR、TAR.GZ、GZ、7Z | RAR、XZ、BZ2、ZST、ISO、CAB |
 | 代码和编码 | CSS、Base64、十六进制，还能生成 SQL、TypeScript 类型、Data URI、校验值和字符画 | |
 
 有些格式要用到单独的程序。电脑上没有时，Mutabo 会在用到时提示：
@@ -84,7 +87,7 @@
 | 程序 | 用在哪里 | 怎么装 |
 | --- | --- | --- |
 | FFmpeg | 视频和音频 | 在 Mutabo 里点一下安装 |
-| 7-Zip | 7Z 和 RAR | 在 Mutabo 里点一下安装 |
+| 7-Zip | 7Z、RAR、XZ、BZ2、ISO、CAB，以及有密码的压缩包 | 在 Mutabo 里点一下安装 |
 | LibreOffice | PPTX、DOC、ODT | [自己安装](https://www.libreoffice.org/) |
 
 ## 隐私和安全
@@ -147,7 +150,7 @@ pnpm run dev
 | 命令 | 作用 |
 | --- | --- |
 | `pnpm run dev` | 开发模式，改动即时生效 |
-| `pnpm test` | 类型检查、构建和全部测试 |
+| `pnpm test` | 代码检查、构建和全部测试 |
 | `pnpm run dist:installer` | 打包 Windows 安装版和便携版 |
 
 技术栈：Electron、React 19、TypeScript、Vite、Express、WebGL2。

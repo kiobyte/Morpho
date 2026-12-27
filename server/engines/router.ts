@@ -334,7 +334,7 @@ export class ConversionManager {
     this.activeJobs.set(jobId, controller);
 
     try {
-      emitProgress(5, `已接管任务 (${upload.sourceFormat.toUpperCase()} -> ${targetFormat.toUpperCase()})`);
+      emitProgress(5, '正在准备');
 
       const srcCat = getCategoryForFormat(upload.sourceFormat);
       let engineUsed = targetDef.engine;
