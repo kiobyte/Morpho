@@ -12,7 +12,8 @@ function compile(binary, sources, libraries, metadata = []) {
     for (const name of ['Foundation', ...metadata]) references.push(path.join(windows, 'System32', 'WinMetadata', `Windows.${name}.winmd`));
   }
   const args = ['/nologo', '/target:winexe', '/platform:x64', '/optimize+', `/out:${path.resolve(binary)}`];
-  execFileSync(path.join(framework, 'csc.exe'), [...args, ...references.map((file) => `/reference:${file}`), ...sources], { stdio: 'inherit' });
+  const input = sources.map((file) => path.resolve(file));
+  execFileSync(path.join(framework, 'csc.exe'), [...args, ...references.map((file) => `/reference:${file}`), ...input], { stdio: 'inherit' });
 }
 
 if (process.argv.includes('--store')) {
