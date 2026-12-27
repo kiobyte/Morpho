@@ -134,7 +134,9 @@ describe('Downloaded programs', () => {
       await downloadPinned(file('missing', 'tampered', 'good'), target);
       assert.equal(await fs.readFile(target, 'utf-8'), 'the real program');
       assert.deepEqual(mirror.requests, ['/missing', '/tampered', '/good']);
-      await assert.rejects(downloadPinned(file('missing', 'tampered'), target), /HTTP 404.*SHA-256/);
+      await downloadPinned(file('missing'), target);
+      assert.equal(mirror.requests.length, 3, 'nothing is fetched twice');
+      await assert.rejects(downloadPinned(file('missing', 'tampered'), path.join(dir, 'other.exe')), /HTTP 404.*SHA-256/);
     } finally {
       await mirror.close();
       await fs.rm(dir, { recursive: true, force: true });

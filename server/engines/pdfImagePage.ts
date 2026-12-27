@@ -77,7 +77,9 @@ export async function embedOriginalJpeg(
   const rotation = await originalJpegRotation(jpeg);
   if (rotation === null) return null;
   const { density } = await sharp(jpeg).metadata();
-  const image = await embedJpeg(doc, options.stripMetadata ? withoutJpegMetadata(jpeg) : jpeg);
+  // pdf-lib does not know every way in which the parts of a JPEG may be put together
+  const image = await embedJpeg(doc, options.stripMetadata ? withoutJpegMetadata(jpeg) : jpeg).catch(() => null);
+  if (!image) return null;
   const isTurned = rotation % 180 !== 0;
   return {
     width: isTurned ? image.height : image.width,

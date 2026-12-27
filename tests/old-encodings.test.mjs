@@ -67,6 +67,9 @@ describe('Text in old encodings', () => {
   });
 
   it('does not depend on a word that fills a column', () => {
+    // "平台" could be two letters in UTF-8, unlike the words above it
+    const column = Buffer.concat([Buffer.from('w/uzxizGvcyoCg==', 'base64'), ...Array.from({ length: 200 }, (_, i) => Buffer.concat([Buffer.from(`A${i},`), Buffer.from('xr3MqAo=', 'base64')]))]);
+    assert.match(decodeText(column, 'gb18030'), /^名称,平台\nA0,平台\n/);
     const heading = Buffer.from('seC6xSzD+7PGLMr9wb8staXOuwo=', 'base64');
     for (const [unit, bytes] of [['个', 'uPY='], ['学校', '0afQow=='], ['水平', 'y67GvQ==']]) {
       const rows = Array.from({ length: 200 }, (_, i) => Buffer.concat([Buffer.from(`A${i},M${i}x0 screw,0,`), Buffer.from(bytes, 'base64'), Buffer.from('\n')]));
@@ -89,6 +92,9 @@ describe('Text in old encodings', () => {
     assert.equal(decodeText(Buffer.from('目录 é ü 日本語')), '目录 é ü 日本語');
     assert.equal(decodeText(Buffer.from('\ufeff你好', 'utf16le')), '你好');
     for (const text of ['ə', 'nǐ hǎo', 'Oʻzbekiston', 'Əli', 'Қазақстан', '·', '°C', 'é']) assert.equal(decodeText(Buffer.from(text), 'gb18030'), text);
+    for (const text of ['zhí bǎn', '拼音: shí jǐ yè', 'Phương Vũ', 'Əliyev Rəşad\n'.repeat(100)]) assert.equal(decodeText(Buffer.from(text), 'gb18030'), text);
+    const declared = '<meta charset="utf-8"><p>ǎ</p>';
+    assert.equal(decodeText(Buffer.from(declared), 'gb18030'), declared);
     const cut = Buffer.from('这一段文字在下载的时候断开了，最后一个字不完整').subarray(0, -1);
     assert.match(decodeText(cut, 'gb18030'), /^这一段文字.*不完\ufffd$/);
   });

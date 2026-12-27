@@ -420,9 +420,8 @@ function stopKeyHoldWatcher(): void {
 
 /** `cancelled`: with Esc or the shortcut, which also ends a conversion that is under way. */
 function hideOverlay(cancelled = false): void {
+  if (!overlayVisible) return; // the keys may still be watched for something else
   stopKeyHoldWatcher();
-  shortcutSpent = false;
-  if (!overlayVisible) return;
   overlayVisible = false;
   pendingOverlayPayload = null;
   globalShortcut.unregister('Escape');
@@ -1122,7 +1121,7 @@ async function createMainWindow() {
       logStartup(`smoke ping written to ${smokePingFile}: ${JSON.stringify(payload)}`);
       if (process.env.MUTABO_SMOKE_AUTO_QUIT === '1') {
         setTimeout(() => {
-          mainWindow?.close();
+          app.quit();
         }, 250);
         return;
       }
@@ -1255,7 +1254,9 @@ handleFromApp('mutabo:save-as', async (_ev, jobId: string, suggestedName: string
       ENOSPC: say('磁盘满了，换一个位置再试。', 'The disk is full. Try another place.'),
       EBUSY: say('同名的文件正被别的程序打开，先关掉它，或者换一个名字。', 'Another program has the file with this name open. Close it there or choose another name.'),
       EPERM: say('这个位置不允许保存，换一个文件夹再试。', 'Saving is not allowed there. Try another folder.'),
-      ENOENT: say('这个结果已经不在了，请重新转换一次。', 'This result is no longer there. Convert the file again.'),
+      ENOENT: existsSync(path.dirname(res.filePath))
+        ? say('这个结果已经不在了，请重新转换一次。', 'This result is no longer there. Convert the file again.')
+        : say('要保存到的文件夹不见了，可能是 U 盘拔掉了。换一个位置再试。', 'The folder to save to is gone. Maybe the USB drive was unplugged. Try another place.'),
     };
     reasons.EACCES = reasons.EPERM;
     await dialog.showMessageBox(mainWindow, {

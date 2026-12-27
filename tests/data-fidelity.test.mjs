@@ -97,6 +97,12 @@ describe('Data fidelity', () => {
       assert.deepEqual([sheet.E3.t, sheet.E3.v], ['n', 12]);
     });
 
+    it('names the sheet after the file, as far as Excel allows it', async () => {
+      for (const [file, sheet] of [['history.csv', 'history_'], ["'a [b]'.csv", 'a _b_'], [`${'x'.repeat(30)}'s.csv`, 'x'.repeat(30)], ['价格.csv', '价格']]) {
+        assert.deepEqual(XLSX.read((await convert(file, 'a,b\n1,2\n', 'xlsx')).bytes).SheetNames, [sheet]);
+      }
+    });
+
     it('does not strip leading zeros from XML', async () => {
       const { text } = await convert('t.xml', '<r><zip>02134</zip><n>7</n></r>', 'json');
       assert.deepEqual(JSON.parse(text), { r: { zip: '02134', n: 7 } });

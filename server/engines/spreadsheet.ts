@@ -212,7 +212,8 @@ export function uniqueName(wanted: string, used: Set<string>, maxLength = Number
   return name;
 }
 
-/** Excel allows 31 characters and none of []:*?/\ in a sheet name. */
+/** Excel allows 31 characters, none of []:*?/\, no apostrophe at either end, and keeps the name "History" to itself. */
 export function sheetName(name: string, used: Set<string>): string {
-  return uniqueName(name.replace(/[[\]:*?/\\]/g, '_').replace(/^'+|'+$/g, '') || 'Sheet', used, 31);
+  const allowed = name.replace(/[[\]:*?/\\]/g, '_').slice(0, 31).replace(/^'+|'+$/g, '');
+  return uniqueName(allowed.replace(/^history$/i, '$&_') || 'Sheet', used, 31);
 }

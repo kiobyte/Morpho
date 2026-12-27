@@ -195,9 +195,9 @@ export class PdfiumDocument {
       const textPage = m.FPDFText_LoadPage(page);
       if (!textPage) return '';
       const box = rt.wasmExports.malloc(32);
-      /** The room a character takes in its line, which is the same height for a dot and a letter. */
+      /** The room a character takes in its line, which is the same height for a dot and a letter. Null if it is turned. */
       const roomOf = (i: number): TextRoom | null => {
-        if (!m.FPDFText_GetLooseCharBox(textPage, i, box)) return null;
+        if (Math.cos(m.FPDFText_GetCharAngle(textPage, i)) < 0.99 || !m.FPDFText_GetLooseCharBox(textPage, i, box)) return null;
         const [left, top, right, bottom] = [0, 4, 8, 12].map((at) => rt.getValue(box + at, 'float'));
         return { left, top, right, bottom };
       };

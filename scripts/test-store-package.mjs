@@ -118,9 +118,12 @@ const { file } = await run(`post('/api/sample/sample-poster-png')`);
 const { result, error } = await run(`post('/api/convert', { uploadId: '${file.id}', targetFormat: 'webp', outputMode: 'default' })`);
 assert.ok(result?.outputSize > 0, `Conversion failed: ${error}`);
 assert.ok(existsSync(result.savedPath), `Not visible outside the package: ${result.savedPath}`);
-const sevenZip = await run(`post('/api/engines/install-7zip')`);
-assert.equal(sevenZip.sevenZipSource, 'managed', `7-Zip was not installed: ${JSON.stringify(sevenZip)}`);
+const answer = await run(`post('/api/engines/install-7zip')`);
+const { sevenZipSource } = await run(`fetch('/api/capabilities').then((r) => r.json())`);
+assert.equal(sevenZipSource, 'managed', `7-Zip was not installed: ${JSON.stringify(answer)}`);
 
+// With the quick wheel on, closing the window would leave the program in the tray
+await run('app.updateBackgroundSettings({ keepWatching: false })');
 run('app.close()').catch(() => {});
 await until('the program to close', () => {
   try {

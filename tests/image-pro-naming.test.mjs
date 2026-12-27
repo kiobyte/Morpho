@@ -277,6 +277,13 @@ describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates', ()
     const fastMeta = await sharp(fastRes.body.savedPath).metadata();
     assert.equal(fastMeta.width, 320);
     assert.equal(fastMeta.height, 240);
+
+    // 5) A form that asks for so many pixels and at most so many KB gets both
+    const photoRes = await convertViaApi(heavyFile.id, 'jpg', { width: 295, height: 413, fit: 'cover', quality: 90, targetSizeKB: 3 });
+    assert.equal(photoRes.status, 200, JSON.stringify(photoRes.body));
+    assert.ok(photoRes.body.outputSize <= 3 * 1024, `${photoRes.body.outputSize} bytes`);
+    const photoMeta = await sharp(photoRes.body.savedPath).metadata();
+    assert.deepEqual([photoMeta.width, photoMeta.height], [295, 413]);
   });
 
   it('crops images by preset and custom aspect ratios, honors anchor gravity, and composes cleanly with rotate + resize', async () => {

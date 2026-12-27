@@ -566,6 +566,7 @@ export function useConverter() {
     setConvertOnceRead(false);
     soundEngine.playClick(380);
     items.forEach((it) => stopJob(it.id));
+    batchSeqRef.current.clear();
     setItems([]);
     setSelectedId(null);
   }, [items, stopJob]);
@@ -627,11 +628,16 @@ export function useConverter() {
     [stopJob]
   );
 
+  /** Files keep the number that is in the name of their result, and new ones go on from there. */
+  const numberOf = (itemId: string): number => {
+    const numbers = batchSeqRef.current;
+    if (!numbers.has(itemId)) numbers.set(itemId, Math.max(0, ...numbers.values()) + 1);
+    return numbers.get(itemId)!;
+  };
+
   const convertSingleItem = useCallback(
-    async (item: UploadedFileItem, seq?: number, replaces?: string): Promise<'done' | 'failed' | 'cancelled'> => {
-      // With other settings a file keeps the number that it has in its name
-      const batchSeq = seq ?? batchSeqRef.current.get(item.id) ?? 1;
-      batchSeqRef.current.set(item.id, batchSeq);
+    async (item: UploadedFileItem, replaces?: string): Promise<'done' | 'failed' | 'cancelled'> => {
+      const batchSeq = numberOf(item.id);
       cancelledItemIdsRef.current.delete(item.id); // left over from an earlier run
       let needs: InstallableTool | undefined;
       const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
@@ -806,14 +812,15 @@ export function useConverter() {
   const convertQueue = useCallback(
     async (targets: UploadedFileItem[]) => {
       targets.forEach((item) => cancelledItemIdsRef.current.delete(item.id));
-      const queue = targets.map((item, idx) => ({ item, seq: idx + 1 }));
+      targets.forEach((item) => numberOf(item.id)); // in the order of the list
+      const queue = [...targets];
       const count = { done: 0, failed: 0, cancelled: 0 };
       const worker = async () => {
-        for (let next = queue.shift(); next; next = queue.shift()) {
-          const { item, seq } = next;
+        for (let item = queue.shift(); item; item = queue.shift()) {
+          const { id } = item;
           const stopped = cancelledItemIdsRef.current.delete(item.id);
           // As it is set now, which may not be how it was set when the run began
-          count[stopped ? 'cancelled' : await convertSingleItem(itemsRef.current.find((i) => i.id === item.id) ?? item, seq)]++;
+          count[stopped ? 'cancelled' : await convertSingleItem(itemsRef.current.find((i) => i.id === id) ?? item)]++;
         }
       };
       await Promise.all(Array.from({ length: 3 }, worker));
@@ -902,7 +909,7 @@ export function useConverter() {
             : it
         )
       );
-      await convertSingleItem(merged, undefined, targetItem.result?.jobId);
+      await convertSingleItem(merged, targetItem.result?.jobId);
     },
     [items, convertSingleItem]
   );
