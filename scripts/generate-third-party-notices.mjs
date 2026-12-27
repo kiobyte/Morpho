@@ -39,6 +39,23 @@ const all = [...packages.values()]
   .filter((p) => !p.name.startsWith('@img/sharp-'))
   .sort((a, b) => (a.name === b.name ? a.version.localeCompare(b.version) : a.name < b.name ? -1 : 1));
 
+/** What is inside libvips, as its makers list it: name, version, license and where to read it. */
+function nativeLibraries() {
+  // Their names in versions.json, where they differ from the list
+  const KEYS = { libarchive: 'archive', libexif: 'exif', libffi: 'ffi', libheif: 'heif', libimagequant: 'imagequant', libpng: 'png', librsvg: 'rsvg', libtiff: 'tiff', libultrahdr: 'uhdr', libvips: 'vips', libwebp: 'webp', libxml2: 'xml2' };
+  for (const { name, dir } of packages.values()) {
+    if (!name.startsWith('@img/sharp-')) continue;
+    const rows = [...fs.readFileSync(path.join(dir, 'README.md'), 'utf-8').matchAll(/^\| ([\w-]+) +\| (.+?) +\|\r?$/gm)].filter(([, library]) => library !== 'Library');
+    if (rows.length === 0) continue;
+    const versions = readJson(path.join(dir, 'versions.json'));
+    return rows.map(([, library, terms]) => {
+      const version = versions[library] ?? versions[KEYS[library]];
+      return `- ${library}${version ? ` ${version}` : ' (part of libvips)'}: ${terms.replace(/\[(.+?)\]\((.+?)\)/g, '$1 <$2>')}`;
+    });
+  }
+  throw new Error('The list of libraries inside libvips is missing');
+}
+
 const isCopyleftOnly = (license) =>
   /\b(A?GPL|SSPL|CC-BY-NC)/i.test(license.replace(/LGPL/gi, '')) && !/\bOR\b/i.test(license);
 const blocked = all.filter((p) => isCopyleftOnly(p.license) || p.license === 'UNKNOWN');
@@ -77,15 +94,26 @@ with it under their own licenses.
 
 Notes on bundled native code
 - @img/sharp-<platform> and @img/sharp-libvips-<platform> contain libvips and its dependencies as
-  dynamically linked libraries under LGPL-3.0-or-later. Source code and build scripts:
-  https://github.com/lovell/sharp-libvips. The libraries can be replaced inside node_modules/@img.
+  dynamically linked libraries, some of them under LGPL-3.0-or-later. They are used unchanged. Source
+  code and build scripts: https://github.com/lovell/sharp-libvips. The libraries can be replaced inside
+  resources/app.asar.unpacked/node_modules/@img. The full list is below, and the texts of the GNU LGPL
+  and GPL, version 3, are at the end of this file.
 - @embedpdf/pdfium contains PDFium (BSD-3-Clause / Apache-2.0) compiled to WebAssembly, which in turn
   includes FreeType (FreeType License), OpenJPEG (BSD-2-Clause), libjpeg-turbo (IJG / BSD-3-Clause),
   Little CMS (MIT), Anti-Grain Geometry 2.3, zlib, ICU (Unicode License) and Abseil (Apache-2.0).
   Portions of this software are copyright (c) The FreeType Project (https://www.freetype.org).
 - Electron and Chromium notices are installed next to the application as LICENSE.electron.txt and
   LICENSES.chromium.html.
+
+Libraries inside libvips
+${nativeLibraries().join('\n')}
+
+This software is based in part on the work of the Independent JPEG Group.
 `;
 
-fs.writeFileSync(path.join(root, 'THIRD_PARTY_NOTICES.txt'), `${header}\n${sections.join('\n')}`);
+const GNU = ['LGPL-3.0', 'GPL-3.0'].map((name) =>
+  [rule, `GNU ${name}`, '', fs.readFileSync(path.join(root, 'scripts', 'licenses', `${name}.txt`), 'utf-8').trim(), ''].join('\n')
+);
+
+fs.writeFileSync(path.join(root, 'THIRD_PARTY_NOTICES.txt'), `${header}\n${[...sections, ...GNU].join('\n')}`);
 console.log(`THIRD_PARTY_NOTICES.txt: ${all.length} packages`);
