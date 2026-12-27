@@ -70,6 +70,12 @@ describe('Text in old encodings', () => {
     // "平台" could be two letters in UTF-8, unlike the words above it
     const column = Buffer.concat([Buffer.from('w/uzxizGvcyoCg==', 'base64'), ...Array.from({ length: 200 }, (_, i) => Buffer.concat([Buffer.from(`A${i},`), Buffer.from('xr3MqAo=', 'base64')]))]);
     assert.match(decodeText(column, 'gb18030'), /^名称,平台\nA0,平台\n/);
+
+    // With many headings on top, parts of which could be letters as well
+    const headings = '18qy+rHgusUs18qy+sP7s8YsxrfFxtDNusUstaXOuyzK/cG/LNSt1rUsubrWw8jVxtosyrnTw7K/w8UstOa3xbXYteMs1PDIzsjLLNe0zKwK';
+    const rows = Array.from({ length: 1500 }, (_, i) => Buffer.concat([Buffer.from(`ZC-${i},Laptop,X${i % 9},`), Buffer.from('zKgK', 'base64')]));
+    const assets = decodeText(Buffer.concat([Buffer.from(headings, 'base64'), ...rows]), 'gb18030');
+    assert.match(assets, /^资产编号,资产名称,品牌型号,单位,数量,原值,购置日期,使用部门,存放地点,责任人,状态\nZC-0,Laptop,X0,台\n/);
     const heading = Buffer.from('seC6xSzD+7PGLMr9wb8staXOuwo=', 'base64');
     for (const [unit, bytes] of [['个', 'uPY='], ['学校', '0afQow=='], ['水平', 'y67GvQ==']]) {
       const rows = Array.from({ length: 200 }, (_, i) => Buffer.concat([Buffer.from(`A${i},M${i}x0 screw,0,`), Buffer.from(bytes, 'base64'), Buffer.from('\n')]));

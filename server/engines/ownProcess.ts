@@ -67,7 +67,7 @@ function start<Result>(
 ): Promise<Result | null> {
   return new Promise((resolve, reject) => {
     const print = documentPrinter();
-    const child = fork(WORKER_PATH, [], {
+    const child = fork(WORKER_PATH, [String(process.pid)], {
       execArgv: [`--max-old-space-size=${heapLimitMb()}`],
       serialization: 'advanced',
       stdio: ['ignore', 'ignore', 'ignore', 'ipc'],

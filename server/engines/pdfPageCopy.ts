@@ -168,9 +168,9 @@ function namedDestinations(source: PDFDocument): Map<string, PDFObject> {
 
 /** Whether somebody signed the document. The signature stops being valid as soon as anything is changed. */
 export function isSigned({ context, catalog }: PDFDocument): boolean {
-  const permissions = catalog.lookupMaybe(N('Perms'), PDFDict);
+  const permissions = catalog.lookup(N('Perms'));
   // With these Adobe lets its free reader fill in a form. Nobody has signed anything
-  const usageRights = ['UR', 'UR3'].map((key) => permissions?.lookup(N(key)));
+  const usageRights = permissions instanceof PDFDict ? ['UR', 'UR3'].map((key) => permissions.lookup(N(key))) : [];
   return context
     .enumerateIndirectObjects()
     .some(([, object]) => object instanceof PDFDict && object.has(N('ByteRange')) && object.has(N('Contents')) && !usageRights.includes(object));
