@@ -10,10 +10,11 @@ import { nanoid } from 'nanoid';
 import JSZip from 'jszip';
 import * as tar from 'tar';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
-import { isTarHeader, readZipDirectory } from '../registry/containerDirectory.js';
+import { isTarHeader, readZipDirectory, type ZipDirectoryEntry } from '../registry/containerDirectory.js';
+import { LockedFileError } from './lockedFile.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { resolveSevenZipCommand } from './sevenZipLocator.js';
-import { decodeText, startOf } from './textDecoding.js';
+import { charsetOfNames, decodeText, startOf } from './textDecoding.js';
 import { UnpackBudget } from './unpackBudget.js';
 
 /** Windows writes entry names in the encoding of its language, and does not say so. */
@@ -119,16 +120,21 @@ const SEVEN_ZIP_MEANINGS: Array<[RegExp, string]> = [
 
 function sevenZipFailure(code: number | null, stderr: string, stdout = ''): Error {
   const said = `${stderr}\n${stdout}`;
-  if (/wrong password|encrypted|can not open encrypted/i.test(said)) return new Error('该压缩包已设置密码加密，暂不支持无密码直接解包');
+  if (/wrong password|encrypted/i.test(said)) return new LockedFileError();
   const meaning = SEVEN_ZIP_MEANINGS.find(([sign]) => sign.test(said))?.[1];
   return new Error(meaning ?? `7-Zip 执行失败 (exit ${code})`, { cause: stderr.trim() || stdout.trim() });
 }
 
+/** 7-Zip asks for a password when it is told nothing about one. An empty one keeps it from waiting for an answer. */
+const passwordArgs = (password?: string): string[] => (password ? ['-sccUTF-8'] : ['-p']);
+
+/** The password is given as the answer to 7-Zip's question. Other programs could read it on the command line. */
 function runSevenZip(
   cmd: string,
   args: string[],
   cwd?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  password?: string
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -159,6 +165,8 @@ function runSevenZip(
     };
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
+    proc.stdin.on('error', () => {}); // it did not ask
+    proc.stdin.end(password ? `${password}\n` : '');
     proc.stdout.on('data', (d) => (stdout += d.toString('utf-8')));
     proc.stderr.on('data', (d) => (stderr += d.toString('utf-8')));
     proc.on('error', (err) => {
@@ -258,6 +266,18 @@ const LISTED_BY_SEVEN_ZIP = new Set(['7z', 'rar', 'iso', 'cab']);
 const HOLDS_ONE_FILE = new Set(['xz', 'bz2', 'zst']);
 const usesSevenZip = (format: string): boolean => LISTED_BY_SEVEN_ZIP.has(format) || format === 'xz' || format === 'bz2';
 
+/** What Windows calls the encodings that names are found to be in. */
+const CODE_PAGES: Partial<Record<string, string>> = { gb18030: '936', big5: '950', shift_jis: '932', 'euc-kr': '949', 'euc-jp': '51932', 'utf-8': '65001' };
+
+/** Tells 7-Zip how names in a ZIP are to be read. On its own it takes them for those of the language of this computer. */
+function codePageArgs(directory: ZipDirectoryEntry[]): string[] {
+  const names = directory.flatMap((entry) => entry.storedName ?? []);
+  if (names.every((name) => name.every((byte) => byte < 0x80))) return [];
+  const charset = charsetOfNames(names);
+  const codePage = CODE_PAGES[charset] ?? /^windows-(\d+)$/.exec(charset)?.[1];
+  return codePage ? [`-mcp=${codePage}`] : [];
+}
+
 /** Writes the one file inside to `destination`, and stops when it gets out of hand. */
 async function unpackOneFile(inputPath: string, format: string, destination: string, budget: UnpackBudget, signal?: AbortSignal): Promise<void> {
   if (format === 'zst') {
@@ -341,16 +361,61 @@ async function unpackTar(
   return { links, refused };
 }
 
-export async function inspectArchiveWithSevenZip(archivePath: string): Promise<ArchiveEntryInfo[]> {
-  return (await listWithSevenZip(archivePath)).entries;
+/** How many entries an archive has, and whether any of them can only be read with a password. */
+export async function inspectArchive(archivePath: string, format: string, password?: string): Promise<{ entries?: number; locked?: boolean }> {
+  try {
+    if (format === 'zip') {
+      const directory = await readZipDirectory(archivePath);
+      return { entries: directory.length, locked: directory.some((entry) => entry.locked) };
+    }
+    const { entries, locked } = await listWithSevenZip(archivePath, password);
+    return { entries: entries.length, locked: locked.length > 0 };
+  } catch (err) {
+    return { locked: err instanceof LockedFileError || undefined }; // it may only be that 7-Zip is missing
+  }
 }
 
-/** `links` holds the paths of symbolic links the way 7-Zip spells them. */
-async function listWithSevenZip(archivePath: string): Promise<{ entries: ArchiveEntryInfo[]; links: string[] }> {
+/** A wrong password is noticed sooner. What takes longer is a large archive that opens. */
+const LONGEST_TRY_MS = 20_000;
+
+/** Tries a password on the smallest entry that needs one. */
+export async function archiveOpensWith(archivePath: string, format: string, password: string, tempDir: string): Promise<boolean> {
+  const list = path.join(tempDir, `try-${nanoid(8)}.txt`);
+  try {
+    const codePage = codePageArgs(format === 'zip' ? await readZipDirectory(archivePath) : []);
+    const { locked } = await listWithSevenZip(archivePath, password, codePage); // fails when the names are locked too
+    if (locked.length === 0) return true;
+    const smallest = locked.reduce((a, b) => (b.size > 0 && (b.size < a.size || a.size === 0) ? b : a));
+    await fs.writeFile(list, smallest.path, 'utf-8');
+    const cmd = await resolveSevenZipCommand();
+    const signal = AbortSignal.timeout(LONGEST_TRY_MS);
+    const test = (...only: string[]) => runSevenZip(cmd, ['t', '-y', '-bd', ...passwordArgs(password), ...codePage, ...only, '--', archivePath], undefined, signal, password);
+    const { stdout } = await test('-spd', '-scsUTF-8', `-i@${list}`);
+    if (/No files to process/.test(stdout)) await test(); // a name that cannot be written down
+    return true;
+  } catch (err) {
+    if (err instanceof LockedFileError) return false;
+    if (err instanceof ConversionCancelledError) return true;
+    throw err;
+  } finally {
+    await fs.rm(list, { force: true });
+  }
+}
+
+interface SevenZipListing {
+  entries: ArchiveEntryInfo[];
+  /** Symbolic links, the way 7-Zip spells their paths. */
+  links: string[];
+  /** Files that need a password, spelled the same way. */
+  locked: Array<{ path: string; size: number }>;
+}
+
+async function listWithSevenZip(archivePath: string, password?: string, codePage: string[] = []): Promise<SevenZipListing> {
   const cmd = await resolveSevenZipCommand();
-  const { stdout } = await runSevenZip(cmd, ['l', '-slt', '-p', '--', archivePath]);
+  const { stdout } = await runSevenZip(cmd, ['l', '-slt', ...passwordArgs(password), ...codePage, '--', archivePath], undefined, undefined, password);
   const entries: ArchiveEntryInfo[] = [];
   const links: string[] = [];
+  const locked: SevenZipListing['locked'] = [];
   const blocks = stdout.split(/\r?\n\r?\n+/);
   for (const block of blocks) {
     const lines = block.split(/\r?\n/);
@@ -361,6 +426,7 @@ async function listWithSevenZip(archivePath: string): Promise<{ entries: Archive
     let hasFields = false;
     let rawPath = '';
     let isLink = false;
+    let isLocked = false;
     for (const line of lines) {
       const m = line.match(/^([A-Za-z ]+)\s*=\s*(.*)$/);
       if (!m) continue;
@@ -378,6 +444,8 @@ async function listWithSevenZip(archivePath: string): Promise<{ entries: Archive
         isDir = true;
       } else if (k === 'Symbolic Link' && v) {
         isLink = true;
+      } else if (k === 'Encrypted' && v === '+') {
+        isLocked = true;
       } else if (k === 'Attributes') {
         // Windows letters first ("D", "RHSA", "L" for links), then a Unix mode such as "drwxr-xr-x"
         if (/^[A-Z]*D|(^|\s)d[r-][w-]/.test(v)) isDir = true;
@@ -392,9 +460,10 @@ async function listWithSevenZip(archivePath: string): Promise<{ entries: Archive
         isDir,
       });
       if (isLink) links.push(rawPath);
+      if (isLocked) locked.push({ path: rawPath, size });
     }
   }
-  return { entries, links };
+  return { entries, links, locked };
 }
 
 async function listEntriesRecursive(baseDir: string, currentDir = baseDir): Promise<ArchiveEntryInfo[]> {
@@ -413,10 +482,6 @@ async function listEntriesRecursive(baseDir: string, currentDir = baseDir): Prom
     }
   }
   return entries;
-}
-
-export async function inspectZipEntries(zipPath: string): Promise<ArchiveEntryInfo[]> {
-  return (await readZipDirectory(zipPath)).map(({ storedName: _storedName, ...entry }) => ({ ...entry, isDir: entry.name.endsWith('/') }));
 }
 
 export async function packSingleFileToArchive(
@@ -510,7 +575,8 @@ export async function convertArchive(
   tempDir: string,
   onProgress?: (pct: number, msg: string) => void,
   signal?: AbortSignal,
-  originalName = ''
+  originalName = '',
+  password?: string
 ): Promise<ArchiveConvertResult> {
   const level = Math.min(9, Math.max(1, options.compressionLevel ?? 6));
   const modes: EntryModes = new Map();
@@ -520,11 +586,13 @@ export async function convertArchive(
   const budget = new UnpackBudget((await fs.stat(inputPath)).size);
   let skippedLinks = 0;
   let skippedEntries = 0;
+  const directory = sourceFormat === 'zip' ? await readZipDirectory(inputPath).catch(() => []) : [];
+  const bySevenZip = usesSevenZip(sourceFormat) || directory.some((entry) => entry.locked);
 
   try {
     onProgress?.(20, `正在解包 ${sourceFormat.toUpperCase()} 归档容器`);
 
-    if (sourceFormat === 'zip') {
+    if (sourceFormat === 'zip' && !bySevenZip) {
       const buf = await fs.readFile(inputPath);
       const zip = await JSZip.loadAsync(buf, await zipReadOptions(inputPath));
       for (const [entryName, obj] of Object.entries(zip.files)) {
@@ -563,16 +631,18 @@ export async function convertArchive(
           modes.set(entryKey(path.relative(resolvedExtractRoot, dest).replace(/\\/g, '/')), obj.unixPermissions & 0o777);
         }
       }
-    } else if (LISTED_BY_SEVEN_ZIP.has(sourceFormat)) {
+    } else if (LISTED_BY_SEVEN_ZIP.has(sourceFormat) || sourceFormat === 'zip') {
+      if (sourceFormat === 'zip' && !password) throw new LockedFileError();
       const cmd = await resolveSevenZipCommand();
-      const { entries: listed, links } = await listWithSevenZip(inputPath);
+      const codePage = codePageArgs(directory);
+      const { entries: listed, links } = await listWithSevenZip(inputPath, password, codePage);
       for (const entry of listed) budget.add(entry.size, 1);
       // 7-Zip gives up on links that lead outside, and on every link when Windows does not allow the user to create them
       const linkList = `${extractDir}.links.txt`;
       if (links.length > 0) await fs.writeFile(linkList, links.join('\n'), 'utf-8');
       const exclude = links.length > 0 ? ['-spd', '-scsUTF-8', `-x@${linkList}`] : [];
       try {
-        await runSevenZip(cmd, ['x', '-y', '-bd', '-p', `-o${resolvedExtractRoot}`, ...exclude, '--', inputPath], undefined, signal);
+        await runSevenZip(cmd, ['x', '-y', '-bd', ...passwordArgs(password), ...codePage, `-o${resolvedExtractRoot}`, ...exclude, '--', inputPath], undefined, signal, password);
       } finally {
         await fs.rm(linkList, { force: true });
       }
@@ -629,7 +699,7 @@ export async function convertArchive(
       onProgress?.(100, '归档清单导出完成');
       return {
         outputPath,
-        engineUsed: usesSevenZip(sourceFormat) ? '7-Zip + Mutabo Inspector' : 'Mutabo Archive Inspector',
+        engineUsed: bySevenZip ? '7-Zip + Mutabo Inspector' : 'Mutabo Archive Inspector',
         metadata: { entries: entries.length, format: 'JSON' },
         textPreview: startOf(manifest, 10_000),
         archiveEntries: entries,
@@ -684,7 +754,7 @@ export async function convertArchive(
       onProgress?.(100, 'ZIP 重打包完成');
       return {
         outputPath,
-        engineUsed: usesSevenZip(sourceFormat) ? '7-Zip + JSZip (DEFLATE)' : 'JSZip (DEFLATE)',
+        engineUsed: bySevenZip ? '7-Zip + JSZip (DEFLATE)' : 'JSZip (DEFLATE)',
         metadata: { entries: entries.length, format: 'ZIP' },
         archiveEntries: entries,
         warnings,

@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { ArrowClockwise, ArrowUUpLeft, DownloadSimple, FolderOpen, Package, Plus, Repeat, SquaresFour, Stack, Stop, Warning } from '@phosphor-icons/react';
-import type { FormatDefinition, UploadedFileItem } from '../../shared/types';
-import { differs, similarTo, type Converter, type HistoryRecord } from '../hooks/useConverter';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { ArrowClockwise, ArrowUUpLeft, DownloadSimple, Eye, EyeSlash, FolderOpen, LockSimple, Package, Plus, Repeat, SquaresFour, Stack, Stop, Warning } from '@phosphor-icons/react';
+import type { FormatDefinition, InstallableTool, UploadedFileItem } from '../../shared/types';
+import { differs, isLocked, isPending, similarTo, type Converter, type HistoryRecord } from '../hooks/useConverter';
 import type { PresetStore } from '../hooks/usePresets';
 import { useEstimates } from '../hooks/useEstimates';
 import type { Near } from '../form/field';
@@ -20,7 +20,7 @@ import { Digits, Swap } from '../ui/motion';
 import { useWindowSize } from '../ui/useWindowSize';
 import { describeChange, describeFile, formatBytes, seconds } from '../utils/formatUtils';
 import { reasonOf } from '../utils/reason';
-import { FileList, isBusy, isPending, pictureOf } from './FileList';
+import { FileList, isBusy, pictureOf } from './FileList';
 import { FormatWheel } from './FormatWheel';
 import { OptionsPanel } from './OptionsPanel';
 import { PresetMenu } from './PresetMenu';
@@ -289,6 +289,8 @@ function Choose({
         </FormatWheel>
       </div>
 
+      {isLocked(item) && <Unlock key={item.id} conv={conv} item={item} />}
+
       {item.status === 'error' && (
         <div className="shrink-0 pb-4 pt-2 text-[13px]" role="alert">
           {item.needs ? (
@@ -317,6 +319,90 @@ function Choose({
 
       <Go conv={conv} item={item} />
     </aside>
+  );
+}
+
+/** The Go button belongs to this form too, and converts the file once it is open. */
+const UNLOCK = 'unlock';
+
+/** Where the password of a file is typed. */
+function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
+  const field = useRef<HTMLInputElement>(null);
+  const [password, setPassword] = useState('');
+  const [visible, setVisible] = useState(false);
+  const [trying, setTrying] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [needs, setNeeds] = useState<InstallableTool>();
+  useEffect(() => {
+    if (document.activeElement === document.body) field.current?.focus({ preventScroll: true });
+  }, []);
+
+  const submit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const convert = ((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === 'convert';
+    if (trying) return;
+    if (!password) {
+      field.current?.focus();
+      setProblem(tr('先输入密码', 'Type the password first'));
+      return;
+    }
+    setTrying(true);
+    setProblem('');
+    const { open, needs, error } = await conv.unlock(item.id, password);
+    setTrying(false);
+    setNeeds(needs);
+    if (open) {
+      if (convert) void conv.convertSingleItem(item);
+    } else if (!needs) {
+      setProblem(error ? said(error) : tr('密码不对，再试一次', 'That is not the password. Try again'));
+      field.current?.select();
+    }
+  };
+
+  const Visibility = visible ? EyeSlash : Eye;
+  return (
+    <form id={UNLOCK} className="shrink-0 pb-4 pt-2 text-[13px]" onSubmit={(e) => void submit(e)}>
+      <label htmlFor="password" className="flex items-center gap-1.5 text-[14px] font-semibold">
+        <LockSimple size={15} weight="fill" className="text-warn" />
+        {item.sourceFormat === 'pdf' ? tr('这个 PDF 设了密码', 'This PDF has a password') : tr('这个压缩包设了密码', 'This archive has a password')}
+      </label>
+      <div className="flex gap-2 pt-2">
+        <span className="relative min-w-0 flex-1">
+          <input
+            ref={field}
+            id="password"
+            className="field pr-10"
+            type={visible ? 'text' : 'password'}
+            autoComplete="off"
+            spellCheck={false}
+            maxLength={500}
+            value={password}
+            placeholder={tr('输入密码', 'Type it here')}
+            aria-invalid={Boolean(problem)}
+            aria-describedby="password-note"
+            onChange={(e) => {
+              setPassword(e.target.value);
+              setProblem('');
+            }}
+          />
+          <IconButton label={visible ? tr('隐藏密码', 'Hide the password') : tr('显示密码', 'Show the password')} className="!absolute right-1 top-1/2 !size-8 -translate-y-1/2" onClick={() => setVisible(!visible)}>
+            <Visibility size={16} />
+          </IconButton>
+        </span>
+        <button type="submit" className="btn btn-plain" disabled={trying}>
+          {trying ? tr('正在打开', 'Opening') : tr('打开', 'Open')}
+        </button>
+      </div>
+      <p id="password-note" role={problem ? 'alert' : undefined} className={`pt-1.5 ${problem ? 'text-bad' : 'text-soft'}`}>
+        {problem || tr('转好的文件不带密码。', 'The new file will have no password.')}
+      </p>
+      {needs && !(needs === '7zip' && conv.capabilities?.sevenZipAvailable) && (
+        <div className="pt-2">
+          <p className="pb-2">{tr(`打开它要用 ${TOOL_NAMES[needs]}，这台电脑上还没有。`, `Opening it needs ${TOOL_NAMES[needs]}, which is not on this computer yet.`)}</p>
+          <InstallTool tool={needs} onDone={conv.refreshCapabilities} />
+        </div>
+      )}
+    </form>
   );
 }
 
@@ -373,14 +459,18 @@ function Go({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
       <Swap id={item.targetFormat}>{labelOf(item.targetFormat)}</Swap>
     </span>
   );
+  // Opens the file first, with the password that was typed
+  const alone: ButtonHTMLAttributes<HTMLButtonElement> = isLocked(item)
+    ? { type: 'submit', form: UNLOCK, value: 'convert' }
+    : { type: 'button', onClick: () => void conv.convertSingleItem(item) };
   return (
     <div className="mt-4 flex shrink-0 gap-2">
       {all && (
-        <button type="button" className={`btn btn-raised px-5 ${big}`} onClick={() => void conv.convertSingleItem(item)}>
+        <button {...alone} className={`btn btn-raised px-5 ${big}`}>
           {tr('只转这个', 'Only this one')}
         </button>
       )}
-      <button type="button" className={`btn btn-main min-w-0 flex-1 text-[16px] ${big}`} title="Ctrl+Enter" onClick={() => void (all ? conv.convertAllPending() : conv.convertSingleItem(item))}>
+      <button {...(all ? { type: 'button', onClick: () => void conv.convertAllPending() } : alone)} className={`btn btn-main min-w-0 flex-1 text-[16px] ${big}`} title="Ctrl+Enter">
         {all ? tr(`转换 ${pending.length} 个文件`, `Convert ${plural(pending.length, 'file')}`) : one}
       </button>
     </div>

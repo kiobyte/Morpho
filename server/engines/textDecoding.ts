@@ -111,12 +111,17 @@ export function decodeText(buf: Buffer, home = homeCharset()): string {
   return new TextDecoder(charsetOf(buf, home)).decode(buf);
 }
 
-/** Decodes the names of files in one archive. Each alone is too short to tell its encoding, but all have the same. */
-export function decodeNames(names: Buffer[], home = homeCharset()): string[] {
-  // Some programs write UTF-8 without saying so, and three bytes that belong together are hardly a coincidence
-  const isUnicode = (name: Buffer): boolean => isUtf8(name) && name.some((byte) => byte >= 0xe0);
+// Some programs write UTF-8 without saying so, and three bytes that belong together are hardly a coincidence
+const isUnicode = (name: Buffer): boolean => isUtf8(name) && name.some((byte) => byte >= 0xe0);
+
+/** The encoding of the names of files in one archive. Each alone is too short to tell, but all have the same. */
+export function charsetOfNames(names: Buffer[], home = homeCharset()): string {
   const others = names.filter((name) => !isUnicode(name));
-  const charset = charsetOf(Buffer.concat(others.flatMap((name) => [name, Buffer.from('\n')])), home);
+  return names.length > 0 && others.length === 0 ? 'utf-8' : charsetOf(Buffer.concat(others.flatMap((name) => [name, Buffer.from('\n')])), home);
+}
+
+export function decodeNames(names: Buffer[], home = homeCharset()): string[] {
+  const charset = charsetOfNames(names, home);
   return names.map((name) => new TextDecoder(isUnicode(name) ? 'utf-8' : charset).decode(name));
 }
 

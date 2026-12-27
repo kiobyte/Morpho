@@ -26,12 +26,13 @@ import { runDataJob } from './dataJob.js';
 import { convertDocument } from './docEngine.js';
 import { plainFailure } from './plainFailure.js';
 import {
+  archiveOpensWith,
   convertArchive,
-  inspectArchiveWithSevenZip,
-  inspectZipEntries,
+  inspectArchive,
   packSingleFileToArchive,
 } from './archiveEngine.js';
 import { countLines, readTextFile, readTextStart, startOf } from './textDecoding.js';
+import { LockedFileError } from './lockedFile.js';
 import { ocrImageToDocument } from './ocrEngine.js';
 import { withPdfDocument } from './pdfiumEngine.js';
 import { renameWhenFree } from './safeFiles.js';
@@ -58,6 +59,12 @@ export interface StoredUpload {
   detection?: FormatDetectionInfo;
   metadata?: FileMetadata;
   textSnippet?: string;
+  /** Cannot be read before `unlock` was given the right password. */
+  locked?: boolean;
+  /** Of an archive that was unlocked. It is never written down or sent anywhere. */
+  password?: string;
+  /** `filePath` is a copy of the user's PDF without its password, which cannot be made again. */
+  opened?: boolean;
   createdAt: number;
 }
 
@@ -137,7 +144,7 @@ export class ConversionManager {
     }
   }
 
-  async probeFile(filePath: string, formatId: string): Promise<{ metadata?: FileMetadata; textSnippet?: string }> {
+  async probeFile(filePath: string, formatId: string, password?: string): Promise<Pick<StoredUpload, 'metadata' | 'textSnippet' | 'locked'>> {
     const cat = getCategoryForFormat(formatId);
     if (cat === 'image') {
       const metadata = await probeImageMetadata(filePath, formatId);
@@ -156,25 +163,13 @@ export class ConversionManager {
         if ((await fs.stat(filePath)).size > MAX_PROBED_BYTES) return { metadata: { format: 'PDF' } };
         const pages = await withPdfDocument(await fs.readFile(filePath), (doc) => doc.pageCount);
         return { metadata: { pages: Math.max(1, pages), format: 'PDF' } };
-      } catch {
-        return { metadata: { format: 'PDF' } };
+      } catch (err) {
+        return { metadata: { format: 'PDF' }, locked: err instanceof LockedFileError || undefined };
       }
     }
-    if (cat === 'archive' && formatId === 'zip') {
-      try {
-        const entries = await inspectZipEntries(filePath);
-        return { metadata: { entries: entries.length, format: 'ZIP' } };
-      } catch {
-        return { metadata: { format: 'ZIP' } };
-      }
-    }
-    if (['7z', 'rar', 'iso', 'cab'].includes(formatId)) {
-      try {
-        const entries = await inspectArchiveWithSevenZip(filePath);
-        return { metadata: { entries: entries.length, format: formatId.toUpperCase() } };
-      } catch {
-        return { metadata: { format: formatId.toUpperCase() } };
-      }
+    if (['zip', '7z', 'rar', 'iso', 'cab'].includes(formatId)) {
+      const { entries, locked } = await inspectArchive(filePath, formatId, password);
+      return { metadata: { entries, format: formatId.toUpperCase() }, locked: password ? false : locked };
     }
     if (['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'ndjson', 'ini', 'env', 'md', 'html', 'txt', 'srt', 'vtt', 'ass', 'css', 'base64', 'hex'].includes(formatId)) {
       try {
@@ -202,7 +197,7 @@ export class ConversionManager {
   ): Promise<StoredUpload> {
     const st = await fs.stat(filePath);
     const id = nanoid(12);
-    const { metadata, textSnippet } = await this.probeFile(filePath, sourceFormat);
+    const probed = await this.probeFile(filePath, sourceFormat);
     const record: StoredUpload = {
       id,
       filePath,
@@ -211,12 +206,39 @@ export class ConversionManager {
       mimeType: mimeType || FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream',
       size: st.size,
       detection,
-      metadata,
-      textSnippet,
+      ...probed,
       createdAt: Date.now(),
     };
     this.uploads.set(id, record);
     return record;
+  }
+
+  /**
+   * Tries a password on a file, and says whether it was the right one. From then on the file is like any other: an archive
+   * is opened with the password each time, and of a PDF there is a temporary copy that has none.
+   */
+  async unlock(uploadId: string, password: string): Promise<StoredUpload | null> {
+    const upload = this.uploads.get(uploadId);
+    if (!upload) throw new ConversionValidationError('源文件已失效，请重新添加', 404);
+    if (upload.locked === false) return upload;
+    if (upload.sourceFormat === 'pdf') {
+      try {
+        const open = await withPdfDocument(await fs.readFile(upload.filePath), (doc) => doc.saveDecrypted(), password);
+        const copy = path.join(this.uploadsDir, `opened-${nanoid(12)}.pdf`);
+        await fs.writeFile(copy, open, { mode: 0o600 });
+        await this.removeTemporary(upload.filePath);
+        Object.assign(upload, { filePath: copy, opened: true });
+      } catch (err) {
+        if (err instanceof LockedFileError) return null;
+        throw err;
+      }
+    } else if (await archiveOpensWith(upload.filePath, upload.sourceFormat, password, this.tempRoot)) {
+      upload.password = password;
+    } else {
+      return null;
+    }
+    Object.assign(upload, await this.probeFile(upload.filePath, upload.sourceFormat, password), { locked: false });
+    return upload;
   }
 
   async registerOutputAsNewUpload(jobId: string): Promise<StoredUpload> {
@@ -356,7 +378,8 @@ export class ConversionManager {
           this.tempRoot,
           emitProgress,
           controller.signal,
-          upload.originalName
+          upload.originalName,
+          upload.password
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;
@@ -547,6 +570,7 @@ export class ConversionManager {
       return result;
     } catch (thrown) {
       const err = plainFailure(thrown, upload.sourceFormat);
+      if (err instanceof LockedFileError) Object.assign(upload, { locked: true, password: undefined }); // it can be tried again
       await fs.rm(outputPath, { recursive: true, force: true }).catch(() => {});
       const msg = err instanceof Error ? err.message : String(err);
       this.events.emit(jobId, {
@@ -592,7 +616,7 @@ export class ConversionManager {
     }
     const inUse = new Set([...this.outputs.values()].filter((o) => o.createdAt >= cutoff).map((o) => o.uploadId));
     for (const upload of [...this.uploads.values()]) {
-      if (upload.createdAt >= cutoff || inUse.has(upload.id) || !this.isTemporary(upload.filePath)) continue;
+      if (upload.createdAt >= cutoff || inUse.has(upload.id) || upload.opened || !this.isTemporary(upload.filePath)) continue;
       this.uploads.delete(upload.id);
       await this.removeTemporary(upload.filePath);
     }

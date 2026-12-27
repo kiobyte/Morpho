@@ -1,10 +1,10 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence, Reorder, motion, useIsPresent, usePresenceData } from 'motion/react';
-import { FilePdf, Plus, StackPlus, Trash, Warning, X } from '@phosphor-icons/react';
+import { FilePdf, LockSimple, Plus, StackPlus, Trash, Warning, X } from '@phosphor-icons/react';
 import { MERGE_TARGETS } from '../../shared/mediaLimits';
 import type { PdfImagePageSize, UploadedFileItem } from '../../shared/types';
-import type { Converter, HistoryRecord } from '../hooks/useConverter';
+import { isLocked, type Converter, type HistoryRecord } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
 import { categoryOf, labelOf } from '../form/formats';
 import { plural, said, tr } from '../i18n/lang';
@@ -25,7 +25,6 @@ interface FileListProps {
   onMade: (record: HistoryRecord) => void;
 }
 
-export const isPending = (item: UploadedFileItem) => item.status === 'idle' || item.status === 'error' || Boolean(item.paramsDirty);
 export const isBusy = (item: UploadedFileItem) => item.status === 'converting' || item.status === 'queued';
 
 /** Where to get what a file looks like, if it looks like anything. The address differs from its preview only in one word. */
@@ -289,6 +288,11 @@ const RowContent = memo(function RowContent({ item, onRemove }: { item: Uploaded
                 </span>
               ) : item.status === 'queued' ? (
                 <span className="text-soft">{tr('排队中', 'Waiting')}</span>
+              ) : isLocked(item) ? (
+                <span className="flex items-center gap-1 text-warn">
+                  <LockSimple size={13} weight="fill" />
+                  {tr('要密码', 'Password')}
+                </span>
               ) : change?.text ? (
                 <span className={change.smaller ? 'font-medium text-good' : 'text-soft'}>{change.text}</span>
               ) : (

@@ -30,8 +30,8 @@ import {
   getDefaultTargetForSource,
 } from './registry/formats.js';
 import { sniffFileFormat, UnsupportedFileError } from './registry/fileSniffer.js';
-import { ConversionManager, ConversionValidationError, type ProgressEvent } from './engines/router.js';
-import { PdfPasswordRequiredError } from './engines/pdfiumEngine.js';
+import { ConversionManager, ConversionValidationError, type ProgressEvent, type StoredUpload } from './engines/router.js';
+import { LockedFileError } from './engines/lockedFile.js';
 import { estimateImageSizes } from './engines/estimate.js';
 import { drawPdfPage, hasPicture, PictureStore, pdfPageSizes } from './engines/pictures.js';
 import {
@@ -326,10 +326,7 @@ export async function startMutaboServer(options: {
     limits: { fileSize: 1024 * 1024 * 1024 }, // 1GB local desktop limit
   });
 
-  function serializeUpload(
-    u: Awaited<ReturnType<ConversionManager['registerUpload']>>,
-    nativePath?: string
-  ) {
+  function serializeUpload(u: StoredUpload, nativePath?: string) {
     const defaultTarget = getDefaultTargetForSource(u.sourceFormat);
     return {
       id: u.id,
@@ -340,8 +337,9 @@ export async function startMutaboServer(options: {
       mimeType: u.mimeType,
       detection: u.detection,
       metadata: u.metadata,
-      previewUrl: `/api/preview/upload/${u.id}`,
+      previewUrl: u.locked ? undefined : `/api/preview/upload/${u.id}`,
       textSnippet: u.textSnippet,
+      locked: u.locked,
       targetFormat: defaultTarget,
       nativePath,
       createdAt: u.createdAt,
@@ -497,6 +495,27 @@ export async function startMutaboServer(options: {
     const opened = await openFolders(paths);
     if (opened.paths.length === 0) res.status(400).json({ error: describeSkipped(opened.skipped) ?? '文件夹里没有文件' });
     else res.json(opened);
+  });
+
+  // 2a. The password of a file. Those that come together often share one, so it is tried on the `others` as well
+  app.post('/api/unlock', async (req, res) => {
+    const { uploadId, others = [], password } = (req.body ?? {}) as { uploadId?: unknown; others?: unknown; password?: unknown };
+    if (typeof uploadId !== 'string' || typeof password !== 'string' || !password || /[\0\r\n]/.test(password) || !Array.isArray(others)) {
+      res.status(400).json({ error: '请输入密码' });
+      return;
+    }
+    const opened = (record: StoredUpload) => serializeUpload(record, nativeSourcePaths.get(record.id));
+    try {
+      const record = await manager.unlock(uploadId, password);
+      if (!record) {
+        res.json({ files: [] });
+        return;
+      }
+      const more = await mapAtOnce(others.map(String), FILES_READ_AT_ONCE, (id) => manager.unlock(id, password).catch(() => null));
+      res.json({ files: [record, ...more].flatMap((r) => (r ? [opened(r)] : [])) });
+    } catch (err) {
+      handleJobError(res, err, '打不开这个文件');
+    }
   });
 
   // 2b. Fast Explorer Quick-Inspect (magic-byte sniff + register native paths + top common valid targets)
@@ -831,10 +850,11 @@ export async function startMutaboServer(options: {
       res.status(err.statusCode).json({ error: err.message, needs: err.tool });
       return;
     }
-    const isExpected =
-      err instanceof ConversionValidationError ||
-      err instanceof PipelineValidationError ||
-      err instanceof PdfPasswordRequiredError;
+    if (err instanceof LockedFileError) {
+      res.status(err.statusCode).json({ error: err.message, locked: true });
+      return;
+    }
+    const isExpected = err instanceof ConversionValidationError || err instanceof PipelineValidationError;
     if (err instanceof Error && /^Input (file|buffer) (has corrupt|contains unsupported|is missing)|premature end|libspng|VipsJpeg/i.test(err.message)) {
       res.status(422).json({ error: '图片已损坏或不完整，打不开' });
       return;

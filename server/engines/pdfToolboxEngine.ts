@@ -21,7 +21,8 @@ import { ConversionCancelledError } from './mediaEngine.js';
 import { compressImagesInPlace } from './pdfImageCompressor.js';
 import { plainFailure } from './plainFailure.js';
 import { isSigned, PdfPageCollector, dropUnreachableObjects } from './pdfPageCopy.js';
-import { PdfPasswordRequiredError, withPdfDocument } from './pdfiumEngine.js';
+import { LockedFileError } from './lockedFile.js';
+import { withPdfDocument } from './pdfiumEngine.js';
 
 export interface PdfToolboxResult {
   outputPath: string;
@@ -147,7 +148,7 @@ export async function mergePdfs(
     const item = inputs[i];
     const bytes = await fs.readFile(item.filePath);
     const srcDoc = await loadPdfForEditing(bytes).catch((err) => {
-      throw err instanceof PdfPasswordRequiredError ? new PdfPasswordRequiredError(item.originalName) : err;
+      throw err instanceof LockedFileError ? new LockedFileError(item.originalName) : err;
     });
     if (isSigned(srcDoc)) signed.push(item.originalName);
     const indices = srcDoc.getPageIndices();

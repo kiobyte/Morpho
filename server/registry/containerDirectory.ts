@@ -9,6 +9,8 @@ export interface ZipDirectoryEntry {
   storedName?: Buffer;
   size: number;
   compressedSize: number;
+  /** Needs a password. */
+  locked: boolean;
 }
 
 const MAX_DIRECTORY_BYTES = 64 * 1024 * 1024;
@@ -52,11 +54,13 @@ export async function readZipDirectory(filePath: string): Promise<ZipDirectoryEn
       const nameLength = directory.readUInt16LE(offset + 28);
       const rawName = directory.subarray(offset + 46, offset + 46 + nameLength);
       const extra = directory.subarray(offset + 46 + nameLength, offset + 46 + nameLength + directory.readUInt16LE(offset + 30));
-      const unicodeName = directory.readUInt16LE(offset + 8) & 0x800 ? rawName : unicodeNameIn(extra);
+      const flags = directory.readUInt16LE(offset + 8);
+      const unicodeName = flags & 0x800 ? rawName : unicodeNameIn(extra);
       entries.push({
         ...(unicodeName ? { name: unicodeName.toString('utf-8') } : { name: '', storedName: rawName }),
         compressedSize: directory.readUInt32LE(offset + 20),
         size: directory.readUInt32LE(offset + 24),
+        locked: (flags & 1) !== 0,
       });
       offset += 46 + nameLength + directory.readUInt16LE(offset + 30) + directory.readUInt16LE(offset + 32);
     }

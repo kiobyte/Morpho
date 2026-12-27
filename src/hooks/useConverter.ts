@@ -219,6 +219,12 @@ export function similarTo(item: UploadedFileItem, items: UploadedFileItem[], cap
 export const differs = (item: UploadedFileItem, from: UploadedFileItem): boolean =>
   item.targetFormat !== from.targetFormat || !sameOptions(item.options, from.options);
 
+/** Waits for its password. A checksum is that of the file as it is, and needs none. */
+export const isLocked = (item: UploadedFileItem): boolean => Boolean(item.locked) && item.targetFormat !== 'hash';
+
+/** Can be converted now. */
+export const isPending = (item: UploadedFileItem): boolean => (item.status === 'idle' || item.status === 'error' || Boolean(item.paramsDirty)) && !isLocked(item);
+
 export type Converter = ReturnType<typeof useConverter>;
 
 export function useConverter() {
@@ -405,6 +411,36 @@ export function useConverter() {
       showToast(tr(`以后保存到 ${folder}`, `Files will be saved to ${folder}`), 'info');
     }
   }, [showToast]);
+
+  /** Tries a password on a file, and on the others that wait for one. */
+  const unlock = useCallback(
+    async (itemId: string, password: string): Promise<{ open: boolean; needs?: InstallableTool; error?: string }> => {
+      const others = itemsRef.current.filter((it) => it.locked && it.id !== itemId).map((it) => it.id);
+      try {
+        const res = await fetch('/api/unlock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uploadId: itemId, others, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) return { open: false, needs: data.needs, error: data.error };
+        const opened = new Map((data.files as UploadedFileItem[]).map((f) => [f.id, f]));
+        if (opened.size === 0) return { open: false };
+        setItems((prev) =>
+          prev.map((it) => {
+            const now = opened.get(it.id);
+            return now ? { ...it, locked: false, previewUrl: now.previewUrl, metadata: now.metadata, error: undefined, status: it.status === 'error' ? 'idle' : it.status } : it;
+          })
+        );
+        soundEngine.playSnap();
+        if (opened.size > 1) showToast(tr(`这个密码也打开了另外 ${opened.size - 1} 个文件`, `The password opened ${plural(opened.size - 1, 'other file')} too`), 'success');
+        return { open: true };
+      } catch (err) {
+        return { open: false, error: reasonOf(err, tr('打不开这个文件', 'This file cannot be opened')) };
+      }
+    },
+    [showToast]
+  );
 
   const uploadRawText = useCallback(
     async (content: string, filename?: string, formatHint?: string) => {
@@ -718,6 +754,7 @@ export function useConverter() {
       const batchSeq = numberOf(item.id);
       cancelledItemIdsRef.current.delete(item.id); // left over from an earlier run
       let needs: InstallableTool | undefined;
+      let locked = false;
       const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
       const controller = new AbortController();
       abortControllersRef.current.set(item.id, controller);
@@ -815,6 +852,7 @@ export function useConverter() {
         }
         if (!res.ok) {
           needs = data.needs;
+          locked = Boolean(data.locked);
           throw new Error(data.error || tr('转换失败', 'Conversion failed'));
         }
 
@@ -876,7 +914,9 @@ export function useConverter() {
         setItems((prev) =>
           prev.map((it) =>
             it.id === item.id
-              ? { ...it, status: 'error', progress: 0, activeJobId: undefined, error: msg, needs, stageMessage: undefined }
+              ? locked
+                ? { ...it, status: 'idle', progress: 0, activeJobId: undefined, locked, previewUrl: undefined, stageMessage: undefined }
+                : { ...it, status: 'error', progress: 0, activeJobId: undefined, error: msg, needs, stageMessage: undefined }
               : it
           )
         );
@@ -917,7 +957,7 @@ export function useConverter() {
       };
       await Promise.all(Array.from({ length: 3 }, worker));
       // Whoever is at another file by now is left there
-      const first = follow.on && itemsRef.current.find((it) => failures.has(it.id));
+      const first = follow.on && (itemsRef.current.find((it) => failures.has(it.id)) ?? itemsRef.current.find(isLocked));
       if (first) setSelectedId(first.id);
       if (!joins) follow.on = false;
       return { ...count, stopped: last === 'cancelled' };
@@ -926,8 +966,15 @@ export function useConverter() {
   );
 
   const convertAllPending = useCallback(async () => {
-    const targets = items.filter((it) => it.status === 'idle' || it.status === 'error' || it.paramsDirty);
-    if (targets.length === 0) return;
+    const targets = items.filter(isPending);
+    if (targets.length === 0) {
+      const locked = items.find((it) => isLocked(it) && it.id === selectedIdRef.current) ?? items.find(isLocked);
+      if (locked) {
+        setSelectedId(locked.id);
+        showToast(tr('先输入密码才能转换', 'Type the password first'));
+      }
+      return;
+    }
     if (uploading) {
       // All files means also those that are still being read
       setConvertOnceRead(true);
@@ -938,7 +985,7 @@ export function useConverter() {
     soundEngine.playClick(540);
     setItems((prev) =>
       prev.map((it) =>
-        it.status === 'idle' || it.status === 'error' || it.paramsDirty
+        isPending(it)
           ? { ...it, status: 'queued', progress: 0, stageMessage: tr('排队中', 'Waiting') }
           : it
       )
@@ -1275,6 +1322,7 @@ export function useConverter() {
     namingTemplate,
     setNamingTemplate,
     pickOutputFolder,
+    unlock,
     openOutputDirectory,
     addFiles,
     reportSkipped,
