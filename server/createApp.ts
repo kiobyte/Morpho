@@ -154,6 +154,9 @@ function isAllowedLocalOrigin(origin: string, boundPort: number): boolean {
   }
 }
 
+/** A browser cache would keep pictures of the user's files after the app has ended. */
+const PRIVATE_CONTENT = 'private, no-store';
+
 function applyPreviewSecurityHeaders(res: express.Response, mimeType: string): void {
   const lower = mimeType.toLowerCase();
   if (lower.includes('html') || lower.includes('svg') || lower.includes('xml')) {
@@ -1113,7 +1116,7 @@ export async function startMutaboServer(options: {
     }
     res.setHeader('Content-Type', rec.mimeType);
     applyPreviewSecurityHeaders(res, rec.mimeType);
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('Cache-Control', PRIVATE_CONTENT);
     res.sendFile(rec.filePath, { dotfiles: 'allow' });
   });
 
@@ -1125,7 +1128,7 @@ export async function startMutaboServer(options: {
     }
     res.setHeader('Content-Type', out.mimeType);
     applyPreviewSecurityHeaders(res, out.mimeType);
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('Cache-Control', PRIVATE_CONTENT);
     res.sendFile(out.outputPath, { dotfiles: 'allow' });
   });
 
@@ -1143,7 +1146,7 @@ export async function startMutaboServer(options: {
     }
     try {
       const picture = await pictures.pictureOf(id, filePath, format, req.query.full === '1' ? 'full' : req.query.wide === '1' ? 'wide' : 'small');
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('Cache-Control', PRIVATE_CONTENT);
       res.sendFile(picture, { dotfiles: 'allow' });
     } catch {
       // A broken or locked file: the interface shows its plain form
@@ -1174,7 +1177,7 @@ export async function startMutaboServer(options: {
       res.status(404).end();
       return;
     }
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('Cache-Control', PRIVATE_CONTENT);
     res.type('webp').send(page);
   });
 

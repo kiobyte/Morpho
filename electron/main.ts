@@ -22,6 +22,7 @@ import {
 import { startupTask } from './startupTask';
 import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
 import { placeWheel, type Box } from './wheelPlacement';
+import { leastSize, placeWindow, readWindowState, type WindowState } from './windowPlacement';
 
 // Ensure local engine traffic never routes through system HTTP proxies / VPNs
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>');
@@ -40,6 +41,7 @@ app.on('session-created', (created) => {
 
 const QUICK_SETTINGS_FILE = 'quick-settings.json';
 const BACKGROUND_SETTINGS_FILE = 'background-settings.json';
+const WINDOW_SETTINGS_FILE = 'window-settings.json';
 
 /**
  * Theme, language, history and more are kept by the page, and belong to its address. With another port on every start they
@@ -613,6 +615,18 @@ async function handleQuickShortcutTriggered(): Promise<void> {
       place: placement.place,
     };
 
+    if (!inspected.ok) {
+      const [messageZh, messageEn] =
+        inspected.trouble === 'starting'
+          ? ['快转盘还在准备，过几秒再按一次', 'The quick wheel is still getting ready. Try again in a few seconds']
+          : inspected.trouble === 'blocked'
+            ? ['这台电脑不让 Mutabo 看选中了哪些文件，请把文件拖进 Mutabo 的窗口', 'This computer does not let Mutabo see which files are selected. Drag them into the Mutabo window instead']
+            : ['没读到选中的文件，再按一次试试', 'The selected files could not be read. Try again'];
+      logStartup(`quick wheel: ${inspected.error}`);
+      presentOverlay({ ...base, status: 'error', messageZh, messageEn, ...NOTHING }, placement, false);
+      return;
+    }
+
     if (inspected.source === 'none') {
       presentOverlay(
         {
@@ -799,10 +813,86 @@ async function createOverlayWindow(): Promise<void> {
     overlayRendererReady = false;
   });
 
+  // The next press of the shortcut makes a new one
+  const wheel = overlayWindow;
+  wheel.webContents.on('render-process-gone', (_ev, details) => {
+    logStartup(`quick wheel: render-process-gone reason=${details.reason} exitCode=${details.exitCode}`);
+    hideOverlay();
+    setImmediate(() => wheel.destroy());
+  });
+
   keepOnAppPages(overlayWindow);
 
   const sep = baseLoadUrl.includes('?') ? '&' : '?';
   await overlayWindow.loadURL(`${baseLoadUrl}${sep}mode=quick-overlay`);
+}
+
+let windowState: WindowState = {};
+const windowSettingsPath = () => path.join(app.getPath('userData'), WINDOW_SETTINGS_FILE);
+
+async function loadWindowState(): Promise<void> {
+  const saved = await fs.readFile(windowSettingsPath(), 'utf-8').catch(() => null);
+  windowState = readWindowState(saved);
+  // Up to 2.3.0, previews of the user's files were kept in the cache of the browser. This runs once, as the file exists from then on
+  if (saved === null) {
+    await session.defaultSession.clearCache().catch(() => {});
+    await fs.writeFile(windowSettingsPath(), '{}', 'utf-8').catch(() => {});
+  }
+}
+
+/** Right away, as the app may be about to end. */
+function saveWindowState(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  windowState = { ...mainWindow.getNormalBounds(), maximized: mainWindow.isMaximized(), zoom: wantedZoom };
+  try {
+    writeFileSync(windowSettingsPath(), JSON.stringify(windowState), 'utf-8');
+  } catch {
+    // It opens in its usual place then
+  }
+}
+
+/** When the page has stopped by itself, to tell a single mishap from a page that does not run on this computer. */
+let pageStops: number[] = [];
+const MANY_STOPS_MS = 5 * 60_000;
+
+/** Without its page the window stays empty, and opening Mutabo again would only bring the empty window back. */
+async function openPageAgain(reason: string): Promise<void> {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const now = Date.now();
+  pageStops = [...pageStops.filter((at) => now - at < MANY_STOPS_MS), now];
+  if (pageStops.length > 2) {
+    const { response } = await dialog.showMessageBox({
+      type: 'error',
+      message: say('Mutabo 的窗口一再意外关闭', 'The Mutabo window keeps stopping'),
+      detail: say(
+        `原因：${reason}。\n更新显卡驱动或重启电脑，往往就好了。日志在这里：${startupLogPath()}`,
+        `Reason: ${reason}.\nUpdating the graphics driver or restarting the computer often helps. The log is here: ${startupLogPath()}`
+      ),
+      buttons: [say('再打开一次', 'Open it again'), say('退出 Mutabo', 'Quit Mutabo')],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response === 1) {
+      isQuitting = true;
+      return app.quit();
+    }
+    pageStops = [];
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    await mainWindow.loadURL(baseLoadUrl);
+  } catch (err) {
+    return logStartup(`the page did not open again: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  logStartup('the page is open again');
+  if (pageStops.length === 0 || !mainWindow.isVisible()) return;
+  void dialog.showMessageBox(mainWindow, {
+    type: 'info',
+    message: say('Mutabo 的窗口刚才意外关闭，已经重新打开', 'The Mutabo window stopped unexpectedly and has been opened again'),
+    detail: say('已经转好的文件都还在。没转完的请重新添加。', 'Files that were done are still there. Please add the others again.'),
+    noLink: true,
+  });
 }
 
 async function createMainWindow() {
@@ -812,11 +902,13 @@ async function createMainWindow() {
   baseLoadUrl = process.env.MUTABO_DEV_URL || engine.url;
 
   const appIconPath = resolveAppIconPath();
+  const areas = screen.getAllDisplays().map((display) => display.workArea);
+  const { bounds, maximized } = placeWindow(windowState, screen.getPrimaryDisplay().workArea, areas);
+  const [minWidth, minHeight] = leastSize(areas);
   mainWindow = new BrowserWindow({
-    width: 1340,
-    height: 840,
-    minWidth: 980,
-    minHeight: 640,
+    ...bounds,
+    minWidth,
+    minHeight,
     icon: appIconPath,
     frame: false,
     titleBarStyle: 'hidden',
@@ -833,6 +925,9 @@ async function createMainWindow() {
   if (appIconPath && process.platform === 'win32') {
     mainWindow.setIcon(appIconPath);
   }
+
+  // Maximizing also shows the window, which may start hidden
+  if (maximized) mainWindow.once('show', () => mainWindow?.maximize());
 
   let revealed = process.argv.includes(HIDDEN_START_FLAG);
   const revealMainWindow = (reason: string) => {
@@ -860,10 +955,11 @@ async function createMainWindow() {
     clearTimeout(revealFallbackTimer);
     revealMainWindow('ready-to-show');
   });
-  // Chromium remembers the zoom, and the window may have been larger then. When it grows again, so does the page
-  const fitZoom = () => mainWindow && zoomTo(wantedZoom ?? mainWindow.webContents.getZoomLevel());
+  // What the page is zoomed to may only be what the window has room for. When it grows, so does the page
+  const fitZoom = () => wantedZoom !== undefined && zoomTo(wantedZoom);
   mainWindow.on('resize', fitZoom);
   mainWindow.webContents.once('did-finish-load', () => {
+    wantedZoom = windowState.zoom ?? mainWindow?.webContents.getZoomLevel();
     fitZoom();
     clearTimeout(revealFallbackTimer);
     revealMainWindow('did-finish-load');
@@ -875,20 +971,17 @@ async function createMainWindow() {
   });
   mainWindow.webContents.on('render-process-gone', (_ev, details) => {
     logStartup(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`);
-    dialog.showErrorBox(
-      say('Mutabo 的窗口意外关闭了', 'The Mutabo window stopped unexpectedly'),
-      say(
-        `原因：${details.reason}（${details.exitCode}）。\n请重新打开 Mutabo。如果一再出现，日志在这里：${startupLogPath()}`,
-        `Reason: ${details.reason} (${details.exitCode}).\nPlease open Mutabo again. If it keeps happening, the log is here: ${startupLogPath()}`
-      )
-    );
+    // Electron is still cleaning up behind the page that is gone
+    if (!isQuitting && details.reason !== 'clean-exit') setImmediate(() => void openPageAgain(`${details.reason} (${details.exitCode})`));
   });
   mainWindow.on('close', (ev) => {
+    saveWindowState();
     if (!shouldStayInTray()) return;
     ev.preventDefault();
     hideToTray();
   });
   mainWindow.on('query-session-end', () => {
+    saveWindowState();
     isQuitting = true;
     isSessionEnding = true;
   });
@@ -1000,13 +1093,18 @@ async function createMainWindow() {
     }
   }
 
-  // Pre-warm transparent Explorer Quick-Convert overlay + resident Win32 bridge in background
-  void createOverlayWindow().catch((err) => {
-    console.warn('[Mutabo] Overlay pre-warm failed:', err);
-  });
-  void explorerBridge.start().catch((err) => {
-    console.warn('[Mutabo] Explorer bridge pre-warm failed:', err);
-  });
+  readyWheel();
+}
+
+/** The wheel has to appear at once, so its window and its helper wait in the background. Together they take some 100 MB. */
+function readyWheel(): void {
+  if (!quickSettings.enabled) {
+    explorerBridge.dispose();
+    if (overlayWindow && !overlayWindow.isDestroyed() && !overlayVisible) overlayWindow.destroy();
+    return;
+  }
+  void createOverlayWindow().catch((err) => logStartup(`quick wheel: no window: ${err instanceof Error ? err.message : String(err)}`));
+  void explorerBridge.start().catch((err) => logStartup(`quick wheel: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 // ==================== Native Desktop IPC Handlers ====================
@@ -1143,6 +1241,7 @@ handleFromApp('mutabo:quick-update-settings', async (_ev, patch: Partial<QuickCo
     quickSettings.holdMode = patch.holdMode;
   }
   registerQuickShortcut();
+  readyWheel();
   refreshTrayMenu();
   await saveQuickSettings();
   return { ...quickSettings };
@@ -1254,13 +1353,21 @@ function setShortcuts(): void {
 /** The narrowest page, in its own pixels, that has room for everything in the top bar. */
 const NARROWEST_PAGE = 800;
 
+/** The lowest one that has room for the list of files, the formats and the button below them. */
+const LOWEST_PAGE = 600;
+
 /** What the user chose last, which a smaller window may not have room for. */
 let wantedZoom: number | undefined;
 
-/** Makes the page larger or smaller, but never so large that the buttons of the window leave the screen. */
+/**
+ * Makes the page larger or smaller, but never so large that the buttons of the window leave the screen. On a small screen a
+ * page that nobody has enlarged gets smaller, so that all of it can be seen.
+ */
 function zoomTo(level: number): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  const largest = Math.log(mainWindow.getContentSize()[0] / NARROWEST_PAGE) / Math.log(1.2);
+  const [width, height] = mainWindow.getContentSize();
+  const room = level > 0 ? width / NARROWEST_PAGE : Math.min(width / NARROWEST_PAGE, height / LOWEST_PAGE);
+  const largest = Math.log(room) / Math.log(1.2);
   mainWindow.webContents.setZoomLevel(Math.max(-3, Math.min(level, largest)));
 }
 
@@ -1294,11 +1401,17 @@ if (!gotSingleInstanceLock) {
       await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
       await loadQuickSettings();
       await loadBackgroundSettings();
+      await loadWindowState();
       renewLoginItem();
       setShortcuts();
       await createMainWindow();
       registerQuickShortcut();
       createAppTray();
+      for (const change of ['display-added', 'display-removed', 'display-metrics-changed'] as const) {
+        screen.on(change as 'display-added', () => {
+          mainWindow?.setMinimumSize(...leastSize(screen.getAllDisplays().map((display) => display.workArea)));
+        });
+      }
       if (!appTray) showAndFocusMainWindow(); // a hidden start without a tray icon would be unreachable
 
       app.on('activate', () => {

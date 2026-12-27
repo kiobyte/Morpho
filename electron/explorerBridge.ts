@@ -14,6 +14,7 @@ export interface ExplorerInspectResult {
   rects: number[];
   cursor: { x: number; y: number };
   error?: string;
+  trouble?: HelperTrouble;
 }
 
 export interface KeysStateResult {
@@ -91,6 +92,18 @@ export function acceleratorToVKeys(accelerator: string): number[] {
   return Array.from(new Set(vkeys));
 }
 
+/** Why the helper has no answer: it is still getting ready, or this computer does not let it run. */
+export type HelperTrouble = 'starting' | 'blocked';
+
+class HelperError extends Error {
+  constructor(message: string, readonly trouble: HelperTrouble) {
+    super(message);
+  }
+}
+
+/** Starting takes a second or two, and much longer on a computer that has just been switched on. After this it hangs. */
+const START_LIMIT_MS = 90_000;
+
 interface PendingReq {
   resolve: (value: unknown) => void;
   reject: (reason?: unknown) => void;
@@ -109,6 +122,13 @@ export class WindowsExplorerBridge {
   private pending = new Map<number, PendingReq>();
   private disposed = false;
 
+  /** `command` takes the place of PowerShell in tests. */
+  constructor(private readonly command?: { program: string; args: string[] }) {}
+
+  private get usable(): boolean {
+    return process.platform === 'win32' || this.command !== undefined;
+  }
+
   private resolveHelperScript(): string {
     const unpackedDir = __dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
     const candidates = [
@@ -122,43 +142,30 @@ export class WindowsExplorerBridge {
     return candidates[0];
   }
 
+  private commandToRun(): { program: string; args: string[] } {
+    if (this.command) return this.command;
+    const scriptPath = this.resolveHelperScript();
+    if (!existsSync(scriptPath)) throw new HelperError(`Explorer helper script missing: ${scriptPath}`, 'blocked');
+    return {
+      program: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+    };
+  }
+
+  /** Resolves once the helper answers. It may take a while, so callers that cannot wait have to set a limit of their own. */
   public start(): Promise<void> {
-    if (process.platform !== 'win32') return Promise.resolve();
+    if (!this.usable) return Promise.resolve();
     if (this.readyPromise && this.proc && !this.proc.killed) {
       return this.readyPromise;
     }
 
     this.disposed = false;
-    const scriptPath = this.resolveHelperScript();
-    if (!existsSync(scriptPath)) {
-      return Promise.reject(new Error(`Explorer helper script missing: ${scriptPath}`));
-    }
-
     this.readyPromise = new Promise<void>((resolve, reject) => {
-      let settled = false;
-      const bootTimer = setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          reject(new Error('Explorer helper startup timed out'));
-        }
-      }, 10000);
-
-      const child = spawn(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-STA',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-File',
-          scriptPath,
-        ],
-        {
-          windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe'],
-        }
-      );
+      const { program, args } = this.commandToRun();
+      // Windows reports some refusals (group policy, S mode) by throwing here, and others with an "error" event
+      const child = spawn(program, args, { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      const startLimit = setTimeout(() => child.kill(), START_LIMIT_MS);
+      startLimit.unref();
 
       this.proc = child;
       this.stdoutBuf = '';
@@ -175,9 +182,8 @@ export class WindowsExplorerBridge {
 
           try {
             const msg = JSON.parse(line) as Record<string, unknown>;
-            if (msg.ready === true && !settled) {
-              settled = true;
-              clearTimeout(bootTimer);
+            if (msg.ready === true) {
+              clearTimeout(startLimit);
               resolve();
               continue;
             }
@@ -199,30 +205,38 @@ export class WindowsExplorerBridge {
         if (text) console.warn('[Mutabo ExplorerBridge stderr]', text);
       });
 
-      child.on('exit', () => {
-        clearTimeout(bootTimer);
-        if (!settled) {
-          settled = true;
-          reject(new Error('Explorer helper exited during startup'));
-        }
-        for (const [, req] of this.pending) {
-          clearTimeout(req.timer);
-          req.reject(new Error('Explorer helper terminated'));
-        }
-        this.pending.clear();
-        if (this.proc === child) {
-          this.proc = null;
-          this.readyPromise = null;
-        }
-      });
+      const ended = (reason: string) => {
+        clearTimeout(startLimit);
+        reject(new HelperError(reason, 'blocked')); // no effect once it was ready
+        if (this.proc !== child) return;
+        this.giveUpPending();
+        this.proc = null;
+        this.readyPromise = null;
+      };
+      child.on('error', (err) => ended(`Explorer helper cannot run: ${err.message}`));
+      child.on('exit', () => ended('Explorer helper exited during startup'));
+      // It has ended before it read what it was sent; "exit" says so too
+      child.stdin.on('error', () => {});
     });
 
     return this.readyPromise;
   }
 
+  private giveUpPending(): void {
+    for (const [, req] of this.pending) {
+      clearTimeout(req.timer);
+      req.reject(new Error('Explorer helper terminated'));
+    }
+    this.pending.clear();
+  }
+
   private async send<T>(payload: Record<string, unknown>, timeoutMs = 2500): Promise<T> {
     if (this.disposed) throw new Error('Explorer bridge disposed');
-    await this.start();
+    let limit: NodeJS.Timeout | undefined;
+    const tooLong = new Promise<never>((_resolve, reject) => {
+      limit = setTimeout(() => reject(new HelperError('Explorer helper is still starting', 'starting')), timeoutMs);
+    });
+    await Promise.race([this.start(), tooLong]).finally(() => clearTimeout(limit));
     if (!this.proc || this.proc.killed || !this.proc.stdin.writable) {
       throw new Error('Explorer helper not running');
     }
@@ -251,7 +265,7 @@ export class WindowsExplorerBridge {
   }
 
   public async inspectSelection(): Promise<ExplorerInspectResult> {
-    if (process.platform !== 'win32') {
+    if (!this.usable) {
       return {
         ok: false,
         source: 'none',
@@ -280,12 +294,13 @@ export class WindowsExplorerBridge {
         rects: [],
         cursor: { x: 0, y: 0 },
         error: err instanceof Error ? err.message : 'Inspect failed',
+        trouble: err instanceof HelperError ? err.trouble : undefined,
       };
     }
   }
 
   public async getKeysState(vkeys: number[]): Promise<KeysStateResult> {
-    if (process.platform !== 'win32' || vkeys.length === 0) {
+    if (!this.usable || vkeys.length === 0) {
       return { ok: true, down: [], anyDown: false, allDown: false };
     }
     try {
@@ -297,6 +312,7 @@ export class WindowsExplorerBridge {
 
   public dispose(): void {
     this.disposed = true;
+    this.giveUpPending();
     if (this.proc && !this.proc.killed) {
       try {
         this.proc.stdin.write(JSON.stringify({ id: 0, cmd: 'exit' }) + '\n');
