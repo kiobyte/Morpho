@@ -17,12 +17,12 @@ function compile(binary, sources, libraries, metadata = []) {
 }
 
 if (process.argv.includes('--store')) {
-  compile('dist-electron/startup-task.exe', ['electron/startup-task.cs'], [], ['ApplicationModel']);
+  compile('dist-electron/startup-task.exe', ['electron/startup-task.cs', 'electron/winrt.cs'], [], ['ApplicationModel']);
 } else {
   compile('dist-electron/explorer-helper.exe', ['electron/explorer-helper.cs', 'electron/explorer-requests.cs'], [
     'Microsoft.CSharp', 'System.Web.Extensions', 'WPF/WindowsBase', 'WPF/UIAutomationClient', 'WPF/UIAutomationTypes',
   ]);
-  compile('dist-server/server/engines/win-ocr.exe', ['server/engines/win-ocr.cs'], ['System.Web.Extensions'], [
+  compile('dist-server/server/engines/win-ocr.exe', ['server/engines/win-ocr.cs', 'electron/winrt.cs'], ['System.Web.Extensions'], [
     'Globalization', 'Graphics', 'Media', 'Storage',
   ]);
 }

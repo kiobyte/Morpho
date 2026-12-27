@@ -25,11 +25,11 @@ static class Program {
     private static object Recognize(string path, string language) {
         var engine = OcrEngine.TryCreateFromLanguage(new Language(language));
         if (engine == null) throw new InvalidOperationException("No recognizer for language " + language);
-        var file = StorageFile.GetFileFromPathAsync(Path.GetFullPath(path)).AsTask().GetAwaiter().GetResult();
-        using (var stream = file.OpenAsync(FileAccessMode.Read).AsTask().GetAwaiter().GetResult()) {
-            var decoder = BitmapDecoder.CreateAsync(stream).AsTask().GetAwaiter().GetResult();
-            using (var bitmap = decoder.GetSoftwareBitmapAsync().AsTask().GetAwaiter().GetResult()) {
-                var result = engine.RecognizeAsync(bitmap).AsTask().GetAwaiter().GetResult();
+        var file = WinRt.Wait(StorageFile.GetFileFromPathAsync(Path.GetFullPath(path)));
+        using (var stream = WinRt.Wait(file.OpenAsync(FileAccessMode.Read))) {
+            var decoder = WinRt.Wait(BitmapDecoder.CreateAsync(stream));
+            using (var bitmap = WinRt.Wait(decoder.GetSoftwareBitmapAsync())) {
+                var result = WinRt.Wait(engine.RecognizeAsync(bitmap));
                 var lines = result.Lines.Select(line => line.Text).ToArray();
                 return new { ok = true, engine = Engine, language, lines, text = String.Join("\n", lines) };
             }
