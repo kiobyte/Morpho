@@ -65,6 +65,24 @@ describe('The files Mutabo is started with', () => {
     assert.equal(await fs.readFile(note, 'utf8'), 'keep');
   });
 
+  it('continues cleaning owned expired lists if another record is damaged, and reports it', async () => {
+    const root = await fs.mkdtemp(path.join(work, 'profile-'));
+    const dir = path.join(root, 'ExplorerInbox');
+    await fs.mkdir(dir);
+    const token = randomUUID();
+    const bad = path.join(dir, '00000000-0000-0000-0000-000000000000.lst');
+    const list = path.join(dir, token + '.lst');
+    await fs.writeFile(bad, 'unrelated');
+    await fs.writeFile(list, `Mutabo/1 ${token}\n${path.join(root, 'gone.png')}\n`, 'utf16le');
+    await fs.utimes(list, 100, 100);
+    assert.throws(() => clearExpiredSelections(root), AggregateError);
+    assert.equal(await fs.readFile(bad, 'utf8'), 'unrelated');
+    assert.ok(!existsSync(list));
+    await fs.writeFile(list, `Mutabo/1 ${token}\n${path.join(root, 'gone.png')}\n`, 'utf16le');
+    assert.throws(() => filesToOpen(['--selection=' + token], root), /ENOENT/);
+    assert.ok(!existsSync(list), 'do not leave paths behind when a file has gone away');
+  });
+
   it('never consumes an ordinary document even with the old temporary basename', async () => {
     const doc = path.join(work, 'mutabo-files-123-456.txt');
     await fs.writeFile(doc, 'a note\n', 'utf16le');

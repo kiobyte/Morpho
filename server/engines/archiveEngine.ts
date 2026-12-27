@@ -126,7 +126,7 @@ function sevenZipFailure(code: number | null, stderr: string, stdout = ''): Erro
 }
 
 /** 7-Zip asks for a password when it is told nothing about one. An empty one keeps it from waiting for an answer. */
-const passwordArgs = (password?: string): string[] => (password ? ['-sccUTF-8'] : ['-p']);
+const passwordArgs = (password?: string): string[] => (password ? ['-sccUTF-8'] : ['-sccUTF-8', '-p']);
 
 /** The password is given as the answer to 7-Zip's question. Other programs could read it on the command line. */
 function runSevenZip(
@@ -368,15 +368,18 @@ async function unpackTar(
 
 /** How many entries an archive has, and whether any of them can only be read with a password. */
 export async function inspectArchive(archivePath: string, format: string, password?: string): Promise<{ entries?: number; locked?: boolean }> {
+  const timeout = AbortSignal.timeout(LONGEST_TRY_MS);
   try {
     if (format === 'zip') {
       const directory = await readZipDirectory(archivePath);
       return { entries: directory.length, locked: directory.some((entry) => entry.locked) };
     }
-    const { entries, locked } = await listWithSevenZip(archivePath, password);
+    const { entries, locked } = await listWithSevenZip(archivePath, password, [], timeout);
     return { entries: entries.length, locked: locked.length > 0 };
   } catch (err) {
-    return { locked: err instanceof LockedFileError || undefined }; // it may only be that 7-Zip is missing
+    if (timeout.aborted) throw new Error('读取压缩包目录超时，无法确定是否需要密码', { cause: err });
+    if (err instanceof LockedFileError) return { locked: true };
+    throw err;
   }
 }
 

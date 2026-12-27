@@ -27,8 +27,8 @@ const DEBUG_PORT = 9340;
 assert.equal(powershell(`Get-AppxPackage -Name '${identityName}' | Select-Object -ExpandProperty PackageFullName`), '', 'Refusing to overwrite an installed package');
 const work = await fs.mkdtemp(path.join(os.tmpdir(), 'store-package-'));
 const signed = path.join(work, 'signed.appx');
-await fs.copyFile(appx, signed);
 try {
+  await fs.copyFile(appx, signed);
   await exercisePackage();
 } finally {
   try {
@@ -137,7 +137,7 @@ assert.deepEqual(states, [expected(false), expected(true), expected(true), expec
 // "Convert with Mutabo" in the menu of files. Its library is asked the way File Explorer does it
 const [, menuId] = /<com:Class Id="([^"]+)"/.exec(await fs.readFile('build/appxmanifest.xml', 'utf-8'));
 function menuOf(files, press = false) {
-  const [title, icon, state] = JSON.parse(
+  const [title, icon, state, denied] = JSON.parse(
     powershell(`
       Add-Type -TypeDefinition @'
 using System;
@@ -172,15 +172,19 @@ public static class Menu {
     command.GetTitle(items, out title);
     command.GetIcon(items, out icon);
     command.GetState(items, true, out state);
-    if (press) command.Invoke(items, IntPtr.Zero);
-    return new object[] { title, icon, state };
+    bool denied = false;
+    if (press) {
+      try { command.Invoke(items, IntPtr.Zero); }
+      catch (UnauthorizedAccessException) { denied = true; }
+    }
+    return new object[] { title, icon, state, denied };
   }
 }
 '@
       ConvertTo-Json -Compress ([Menu]::Ask('${menuId}', @(${files.map((file) => `'${file}'`).join(', ')}), $${press}))
     `)
   );
-  return { title, icon, shown: state === 0 };
+  return { title, icon, shown: state === 0, denied };
 }
 const chosen = [path.join(work, 'first one.json'), path.join(work, '第二个文件.csv')];
 const program = path.join(work, 'tool.exe');
@@ -196,8 +200,11 @@ await Promise.all(unsupported.map(file => fs.writeFile(file, 'test')));
 assert.ok(menuOf([...unsupported, chosen[0]]).shown, 'The first supported file may follow 50 others');
 await run('app.updateBackgroundSettings({ explorerMenu: false })');
 assert.ok(!menuOf(chosen).shown, 'The switch in the settings does not reach the menu');
+assert.equal(menuOf(chosen, true).denied, true, 'A stale menu command must refuse to send files while disabled');
 await run('app.updateBackgroundSettings({ explorerMenu: true })');
-assert.ok(menuOf([...chosen, program], true).shown);
+const invoked = menuOf([...chosen, program], true);
+assert.ok(invoked.shown);
+assert.equal(invoked.denied, false);
 const listed = await until('the files from the menu', async () => {
   const rows = await run(`[...document.querySelectorAll('[data-file]')].map((row) => row.textContent)`);
   return rows.length > 1 && rows;

@@ -42,7 +42,7 @@ export function BackgroundSwitches({ menu }: { menu?: boolean }) {
       {menu && settings.explorerMenu !== undefined && (
         <SwitchLine
           label={tr('文件的右键菜单里有“用 Mutabo 转换”', '"Convert with Mutabo" in the menu of files')}
-          hint={tr('在资源管理器里右键点一个或多个文件，就能把它们加进来', 'Right-click one or more files in File Explorer to add them here')}
+          hint={tr('商店版只接收选中的受支持文件，其他文件不会发送给应用。', 'The Store version sends only supported files from the selection to Mutabo.')}
           checked={settings.explorerMenu}
           onChange={(explorerMenu) => change({ explorerMenu })}
         />

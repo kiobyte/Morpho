@@ -106,6 +106,25 @@ async function check() {
     [...document.querySelectorAll('button')].find(b => /^(Run 1 file|跑一遍 1 个文件)$/.test(b.textContent)).click();
   }`);
   await until('the close guard', async () => !(await canLeave()));
+  // Ask Electron to close the actual window. Only answer the native modal at its boundary.
+  await run('window.mutaboDesktop.updateBackgroundSettings({ keepWatching: false })');
+  const ask = dialog.showMessageBoxSync;
+  let question;
+  dialog.showMessageBoxSync = (...args) => {
+    question = args.at(-1);
+    return question.cancelId;
+  };
+  try {
+    main.close();
+    await until('confirmation on close during a conversion', () => question);
+    assert.match(question.message, /Files are still being converted|还有文件正在转换/);
+    assert.equal(question.cancelId, 0);
+    assert.equal(question.defaultId, 0);
+    assert.ok(!main.isDestroyed() && main.isVisible());
+    assert.equal(await canLeave(), false);
+  } finally {
+    dialog.showMessageBoxSync = ask;
+  }
   await run('window.finishRun()');
   await until('the close guard to be removed', canLeave);
   await run(`[...document.querySelectorAll('section button')].find(b => /^(Save as mine|存为我的)$/.test(b.textContent)).click()`);
@@ -122,6 +141,15 @@ async function check() {
   main.webContents.setZoomLevel(5);
   main.setContentSize(980, 640);
   await until('window controls to fit at high zoom', () => run('innerWidth >= 800'));
+  await until('all three window controls to be visible and clickable after zoom', () => run(`(() => {
+    const group = [...document.querySelectorAll('header button')].find(b => /^(Minimize|最小化)$/.test(b.ariaLabel))?.parentElement;
+    const buttons = [...(group?.querySelectorAll('button') ?? [])];
+    return buttons.length === 3 && buttons.every(b => {
+      const r = b.getBoundingClientRect();
+      return !b.disabled && r.width > 0 && r.height > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth &&
+        r.bottom <= innerHeight && b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+    });
+  })()`));
   await checkWheel(await until('quick wheel', () => overlay), until);
   await run('window.mutaboDesktop.updateQuickSettings({ enabled: false })');
   await run('window.mutaboDesktop.updateBackgroundSettings({ keepWatching: true })');

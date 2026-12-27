@@ -7,6 +7,8 @@ it('rejects shell launches but lets a direct program receive a command as data',
   const run = 'import { spawn as run } from "node:child_process"; ';
   for (const code of [
     run + 'run("PowerShell.EXE", ["-File", path])',
+    'const {spawn: start} = require("node:child_process"); start("PowerShell", args)',
+    'const cp = require("child_process"); (0, cp.spawn)("cmd", args)',
     run + 'run("cmd", ["/c", text])',
     run + 'run(program, args, { shell: true })',
     run + 'const opts = {shell: true}; run(program, args, opts)',
@@ -45,6 +47,7 @@ it('finds clock-based paths in nested code without matching comments or unrelate
   assert.equal(check('import p from "node:path"; p.join(dir, String(Date.now()))').length, 1);
   assert.equal(check('import { join as at } from "path"; at(dir, Date.now() + ".png")').length, 1);
   assert.deepEqual(check('import { join } from "./other"; join(Date.now())'), []);
+  assert.equal(check('const stamp = Date.now(); const file = `name-${stamp}`; path.join(dir, file)').length, 1);
   assert.deepEqual(check('const now = Date.now(); // path.join(dir, Date.now())'), []);
   assert.deepEqual(check('path.join(dir, `frame-${Date.now()}-${nanoid(6)}.png`)'), []);
 });

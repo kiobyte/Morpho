@@ -219,7 +219,11 @@ export async function startMutaboServer(options: {
   const pipelineEngine = new PipelineEngine(resolvedUserDataDir, manager);
   await Promise.all([presetStore.list(), pipelineEngine.list()]); // finds out about damaged files right away
   // The app can stay in the tray for weeks, so waiting for the next start is not enough
-  const housekeeping = setInterval(() => void manager.releaseOldFiles(TEMP_FILE_LIFETIME_MS), 60 * 60 * 1000);
+  const housekeeping = setInterval(() => {
+    void manager.releaseOldFiles(TEMP_FILE_LIFETIME_MS).catch((err: NodeJS.ErrnoException) => {
+      console.error('[Mutabo] Temporary file cleanup failed', err.code);
+    });
+  }, 60 * 60 * 1000);
   housekeeping.unref();
 
   // Track original native source paths for desktop files so we can save right next to them!
@@ -252,6 +256,7 @@ export async function startMutaboServer(options: {
       mimeType: u.mimeType,
       detection: u.detection,
       metadata: u.metadata,
+      inspectionError: u.inspectionError,
       previewUrl: u.locked ? undefined : `/api/preview/upload/${u.id}`,
       textSnippet: u.textSnippet,
       locked: u.locked,

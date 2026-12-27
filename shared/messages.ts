@@ -202,6 +202,8 @@ const ENGLISH: Record<string, string> = {
   '压缩包验证超时，文件仍处于锁定状态': 'Archive verification timed out. The file remains locked.',
   '压缩包内容未通过验证': 'Could not verify the contents of the archive',
   '密码不正确': 'Incorrect password',
+  '读取压缩包目录超时，无法确定是否需要密码': 'Reading the archive timed out. Password protection could not be checked.',
+  '正在验证这个文件的密码': 'A password check is already running for this file.',
   '文件未锁定': 'The file is not locked',
   '7-Zip 执行失败 (exit {})': '7-Zip did not finish (exit {})',
   '文件已损坏或不完整，读不出内容。可能是没有下载完': 'The file is damaged or incomplete. Perhaps the download did not finish',

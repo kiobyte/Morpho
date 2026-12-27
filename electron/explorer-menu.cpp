@@ -72,19 +72,26 @@ static bool isTurnedOff()
     return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
 }
 
-static std::wstring pathAt(IShellItemArray *items, DWORD index)
+// An inaccessible item invalidates the selection. Virtual objects have no filesystem path.
+static HRESULT pathAt(IShellItemArray *items, DWORD index, std::wstring &path)
 {
-    std::wstring path;
     IShellItem *item = nullptr;
-    if (FAILED(items->GetItemAt(index, &item))) return path;
-    PWSTR name = nullptr;
-    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)))
+    HRESULT hr = items->GetItemAt(index, &item);
+    if (FAILED(hr)) return hr;
+    SFGAOF attributes = 0;
+    hr = item->GetAttributes(SFGAO_FILESYSTEM, &attributes);
+    if (SUCCEEDED(hr) && (attributes & SFGAO_FILESYSTEM))
     {
-        path = name;
-        CoTaskMemFree(name);
+        PWSTR name = nullptr;
+        hr = item->GetDisplayName(SIGDN_FILESYSPATH, &name);
+        if (SUCCEEDED(hr))
+        {
+            path = name;
+            CoTaskMemFree(name);
+        }
     }
     item->Release();
-    return path;
+    return hr;
 }
 
 static bool isKnown(const std::wstring &path)
@@ -157,7 +164,10 @@ public:
         if (!items || FAILED(items->GetCount(&selected)) || isTurnedOff()) return S_OK;
         for (DWORD i = 0; i < selected; i++)
         {
-            if (!isKnown(pathAt(items, i))) continue;
+            std::wstring path;
+            HRESULT hr = pathAt(items, i, path);
+            if (FAILED(hr)) return hr;
+            if (!isKnown(path)) continue;
             *state = ECS_ENABLED;
             break;
         }
@@ -171,12 +181,15 @@ public:
         std::wstring paths;
         for (DWORD i = 0; i < selected; i++)
         {
-            const std::wstring path = pathAt(items, i);
+            std::wstring path;
+            HRESULT itemResult = pathAt(items, i, path);
+            if (FAILED(itemResult)) return itemResult;
             if (!isKnown(path)) continue;
             paths += path + L"\n";
             if (paths.size() > 8 * 1024 * 1024 - 64) return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
         }
         if (paths.empty()) return S_OK;
+        if (isTurnedOff()) return E_ACCESSDENIED;
 
         GUID guid;
         HRESULT hr = CoCreateGuid(&guid);

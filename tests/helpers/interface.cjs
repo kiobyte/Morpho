@@ -60,7 +60,17 @@ async function checkWindow(main, until, ui) {
   await until('light window background', () => matchesWindow(false));
   await click(/Switch to dark|深色/);
   await until('dark window background', () => matchesWindow(true));
-  main.setContentSize(980, 640);
+  // Sample actual compositor frames during the resize, before waiting for a settled frame.
+  for (const width of [1040, 1000, 980]) {
+    main.setContentSize(width, 640);
+    const frame = await main.webContents.capturePage();
+    assert.ok(!frame.isEmpty());
+    const pixels = frame.resize({ width: 16, height: 12 }).toBitmap();
+    const light = Array.from({ length: pixels.length / 4 }, (_, i) =>
+      Math.min(...pixels.subarray(i * 4, i * 4 + 3)) > 235).filter(Boolean);
+    assert.ok(light.length < pixels.length / 8, 'a predominantly white frame during dark-mode resizing');
+    assert.ok(await matchesWindow(true));
+  }
   await frames();
   assert.ok(await matchesWindow(true), 'resizing should preserve the dark window edge');
 }
@@ -201,6 +211,33 @@ async function checkHistoryAudio(main, work, ui) {
     await click(/^(Spectrum|频谱)$/, '[role=dialog] [role=radio]');
     await wait('spectrum view', `${find(/^(Spectrum|频谱)$/, '[role=dialog] [role=radio]')}.getAttribute('aria-checked') === 'true'`);
     assert.equal(await run('Array.from(previews).filter(ctx => ctx.state !== "closed").length'), 1);
+    if (i === 0) {
+      // Observe the real re-encode and response. A local toggle alone is insufficient.
+      await run(`{
+        const original = window.fetch;
+        window.fetch = async (...args) => {
+          const response = await original(...args);
+          if (args[0] === '/api/convert') {
+            window.retuned = { request: JSON.parse(args[1].body), response: await response.clone().json() };
+          }
+          return response;
+        };
+        window.restoreFetch = () => { window.fetch = original; };
+        void 0;
+      }`);
+      const wasOn = await run(`${tune}.getAttribute('aria-checked') === 'true'`);
+      await run(`${tune}.click()`);
+      await wait('a new encoding with the selected loudness setting', 'window.retuned');
+      const { request, response } = await run('window.retuned');
+      assert.equal(request.options.normalizeAudio, !wasOn);
+      assert.ok(response.jobId && response.jobId === request.jobId, JSON.stringify(response));
+      await wait('the applied loudness setting', `${tune}?.getAttribute('aria-checked') === '${!wasOn}' && !${tune}.disabled`);
+      await run('window.restoreFetch()');
+      const encoded = await run(`fetch('/api/preview/output/' + window.retuned.response.jobId).then(async r =>
+        ({ ok: r.ok, type: r.headers.get('Content-Type'), size: (await r.arrayBuffer()).byteLength }))`);
+      assert.ok(encoded.ok && encoded.size > 0, JSON.stringify(encoded));
+      assert.match(encoded.type, /^audio\//);
+    }
     await click(/^(Close|关闭)$/, '[role=dialog] button');
     await wait('audio dialog to close', '!document.querySelector("[role=dialog]")');
     await wait('all preview contexts to close', 'Array.from(previews).every(ctx => ctx.state === "closed")');

@@ -228,6 +228,22 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     assert.equal((await rChain.json()).file.sourceFormat, 'yaml');
   });
 
+  it('keeps independent samples created in the same millisecond isolated on deletion', async t => {
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const { manager } = handle;
+    const inputs = await Promise.all(Array.from({ length: 6 }, async () => {
+      const res = await fetch(`${baseUrl}/api/sample/sample-config-json`, { method: 'POST', headers: authHeaders() });
+      assert.equal(res.status, 200);
+      return manager.uploads.get((await res.json()).file.id);
+    }));
+    assert.equal(new Set(inputs.map(f => f.filePath)).size, inputs.length);
+    const data = await fs.readFile(inputs[0].filePath);
+    await manager.release(inputs[0].id);
+    assert.ok(!existsSync(inputs[0].filePath));
+    for (const other of inputs.slice(1)) assert.deepEqual(await fs.readFile(other.filePath), data);
+  });
+
   it('gives simultaneous uses of one result independent input files', async (t) => {
     const sample = await fetch(`${baseUrl}/api/sample/sample-config-json`, { method: 'POST', headers: authHeaders() });
     const { file } = await sample.json();

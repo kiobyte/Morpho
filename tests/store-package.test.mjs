@@ -24,11 +24,12 @@ it('distinguishes WACK string matches from new executable names and native launc
   await fs.mkdir(dir);
   const api = (file) => `File app\\${file} contains a reference to a "Launch Process" related API kernel32.dll!CreateProcessW`;
   const word = (name) => `File app.asar contains a blocked executable reference to "${name}".`;
-  const check = async (code, findings) => {
+  const check = async (code, findings, extraFile) => {
     await fs.writeFile(path.join(dir, 'app.js'), code);
     const asar = path.join(work, 'app.asar');
     await createPackage(dir, asar);
     const zip = new JSZip().file('app/resources/app.asar', await fs.readFile(asar));
+    if (extraFile) zip.file(extraFile, 'cmd');
     await fs.writeFile(appx, await zip.generateAsync({ type: 'nodebuffer' }));
     await fs.writeFile(messages, findings.join('\r\n'));
     return spawnSync(process.execPath, ['scripts/trace-store.mjs', appx, messages], { encoding: 'utf8', timeout: 30_000 });
@@ -41,9 +42,22 @@ it('distinguishes WACK string matches from new executable names and native launc
     const added = await check('const cmd = data.cmd', [...reviewed, extra]);
     assert.equal(added.status, 1, extra);
   }
+  const duplicate = await check('const cmd = 1', [word('cmd')], 'another/app.asar');
+  assert.equal(duplicate.status, 1);
+  assert.match(duplicate.stderr, /Unexpected WACK source/);
+  const shell = await check('const { spawn } = require("child_process"); spawn("PowerShell", args)', [word('PowerShell')]);
+  assert.equal(shell.status, 1);
+  assert.match(shell.stderr, /command shell/);
   const changed = await check('spawn("cmd.exe", args)', [...reviewed, api('new.dll'), word('powershell.exe')]);
   assert.equal(changed.status, 1);
   for (const error of ['app.js refers to cmd.exe', 'new.dll', 'powershell.exe']) assert.ok(changed.stderr.includes(error), changed.stderr);
+});
+
+it('keeps failed WACK subtests visible even when the overall verdict passes', async () => {
+  const workflow = await fs.readFile('.github/workflows/store-windows.yml', 'utf8');
+  assert.match(workflow, /if \(\$test\.RESULT\.InnerText -eq 'FAIL'\) \{ \$failures \+= \$test\.NAME \}/);
+  assert.match(workflow, /if \(\$blocked\[0\]\.RESULT\.InnerText -ne 'PASS'\) \{\s*throw/);
+  assert.match(workflow, /if: always\(\)[\s\S]*certification-report\.xml/);
 });
 
 it('keeps production JavaScript chunks within the 500 kB Vite warning threshold', async () => {

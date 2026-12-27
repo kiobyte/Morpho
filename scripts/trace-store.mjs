@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import ts from 'typescript';
+import { lintModules } from './lint.mjs';
 
 // These are actual imports in the upstream Electron and sharp distributions. Never allow an
 // additional process launcher just because the total number of WACK messages went down.
@@ -30,6 +31,15 @@ const reviewed = new Map(Object.entries({
   'index.cjs': ['cmd'],
   'pdfium.wasm': ['Reg', 'CDB'],
   'libvips-42.dll': ['reg'],
+}));
+const unpacked = 'app/resources/app.asar.unpacked/';
+const sourcePaths = new Map(Object.entries({
+  'zh-cn.pak': 'app/locales/zh-cn.pak',
+  'app.asar': 'app/resources/app.asar',
+  'explorer-helper.exe': unpacked + 'dist-electron/explorer-helper.exe',
+  'index.cjs': unpacked + 'node_modules/@embedpdf/pdfium/dist/index.cjs',
+  'pdfium.wasm': unpacked + 'node_modules/@embedpdf/pdfium/dist/pdfium.wasm',
+  'libvips-42.dll': unpacked + 'node_modules/@img/sharp-win32-x64/lib/libvips-42.dll',
 }));
 const review = new Set();
 
@@ -75,7 +85,12 @@ function traceAsar(file, tokens) {
     if (info.unpacked || !('offset' in info)) continue;
     const data = extractFile(file, name);
     report(name, data, tokens);
-    if (/\.[cm]?js$/i.test(name) && mentionsCmd(name, data.toString())) review.add(name + ' refers to cmd.exe');
+    if (!/\.[cm]?js$/i.test(name)) continue;
+    const code = data.toString();
+    if (mentionsCmd(name, code)) review.add(name + ' refers to cmd.exe');
+    if (/child_process/.test(code) && !/^node_modules[\\/]/.test(name)) {
+      for (const finding of lintModules([name], () => code)) review.add(finding);
+    }
   }
 }
 
@@ -105,6 +120,11 @@ if (findings.size) {
     const base = path.win32.basename(entry.name).toLowerCase();
     const tokens = findings.get(base);
     if (!tokens || entry.dir) continue;
+    const origin = entry.name.replaceAll('\\', '/').replaceAll('%40', '@').toLowerCase();
+    if (seen.has(base) || origin !== (sourcePaths.get(base) ?? 'app/' + base)) {
+      review.add('Unexpected WACK source: ' + entry.name);
+      continue; // a mismatched entry is a failure and must not be parsed as trusted ASAR input
+    }
     const data = await entry.async('nodebuffer');
     seen.add(base);
     if (base !== 'app.asar') {

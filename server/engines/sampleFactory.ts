@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { runFfmpeg } from './mediaEngine.js';
 import { butterflyPicture } from './samplePicture.js';
@@ -19,10 +20,10 @@ export async function generateSampleFile(
   destDir: string
 ): Promise<GeneratedSample> {
   await fs.mkdir(destDir, { recursive: true });
-  const stamp = Date.now();
+  const sample = randomUUID();
 
   if (sampleId === 'sample-poster-png') {
-    const filePath = path.join(destDir, `mutabo-poster-${stamp}.png`);
+    const filePath = path.join(destDir, `mutabo-poster-${sample}.png`);
     await sharp(Buffer.from(butterflyPicture())).png({ compressionLevel: 6 }).toFile(filePath);
     return { filePath, originalName: 'butterfly.png', mimeType: 'image/png' };
   }
@@ -45,7 +46,7 @@ export async function generateSampleFile(
   </g>
   <rect x="122" y="94" width="12" height="96" rx="6" fill="#171b3a"/>
 </svg>`;
-    const filePath = path.join(destDir, `mutabo-mark-${stamp}.svg`);
+    const filePath = path.join(destDir, `mutabo-mark-${sample}.svg`);
     await fs.writeFile(filePath, svgIcon, 'utf-8');
     return { filePath, originalName: 'badge.svg', mimeType: 'image/svg+xml' };
   }
@@ -96,14 +97,14 @@ export async function generateSampleFile(
       offset += 4;
     }
 
-    const filePath = path.join(destDir, `mutabo-synth-${stamp}.wav`);
+    const filePath = path.join(destDir, `mutabo-synth-${sample}.wav`);
     await fs.writeFile(filePath, buf);
     return { filePath, originalName: 'chord.wav', mimeType: 'audio/wav' };
   }
 
   if (sampleId === 'sample-motion-mp4') {
     // Three seconds of slowly coming closer to the butterfly, with a tone
-    const filePath = path.join(destDir, `mutabo-motion-${stamp}.mp4`);
+    const filePath = path.join(destDir, `mutabo-motion-${sample}.mp4`);
     const still = `${filePath}.png`;
     await sharp(Buffer.from(butterflyPicture())).resize(1920, 1080, { fit: 'cover' }).png({ compressionLevel: 1 }).toFile(still);
     try {
@@ -141,7 +142,7 @@ export async function generateSampleFile(
       ],
       notes: null,
     };
-    const filePath = path.join(destDir, `mutabo-config-${stamp}.json`);
+    const filePath = path.join(destDir, `mutabo-config-${sample}.json`);
     await fs.writeFile(filePath, JSON.stringify(jsonSample, null, 2) + '\n', 'utf-8');
     return { filePath, originalName: 'trip.json', mimeType: 'application/json' };
   }
@@ -156,7 +157,7 @@ export async function generateSampleFile(
       'A-305,台灯,家居,219,145,西南,false',
       'A-410,数据线,数码,29,1420,全国,true',
     ].join('\n') + '\n';
-    const filePath = path.join(destDir, `mutabo-sales-${stamp}.csv`);
+    const filePath = path.join(destDir, `mutabo-sales-${sample}.csv`);
     await fs.writeFile(filePath, csv, 'utf-8');
     return { filePath, originalName: 'sales.csv', mimeType: 'text/csv' };
   }
@@ -177,7 +178,7 @@ Then the wings open, and the whole forest lights up.
 那不是颜料，是光在鳞片里拐了个弯。
 That is not pigment. It is light, bent inside the scales.
 `;
-    const filePath = path.join(destDir, `mutabo-subtitles-${stamp}.srt`);
+    const filePath = path.join(destDir, `mutabo-subtitles-${sample}.srt`);
     await fs.writeFile(filePath, srt, 'utf-8');
     return { filePath, originalName: 'subtitles.srt', mimeType: 'application/x-subrip' };
   }
@@ -210,7 +211,7 @@ That is not pigment. It is light, bent inside the scales.
 
 > 停下来的时候它会合上翅膀，露出棕色的背面和几个眼睛一样的斑点。这时候走近一点，别挡住光。
 `;
-  const filePath = path.join(destDir, `mutabo-brief-${stamp}.md`);
+  const filePath = path.join(destDir, `mutabo-brief-${sample}.md`);
   await fs.writeFile(filePath, md, 'utf-8');
   return { filePath, originalName: 'field-notes.md', mimeType: 'text/markdown' };
 }

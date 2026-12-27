@@ -80,6 +80,24 @@ describe('A helper that does not start as it should', () => {
     }
   });
 
+  it('rejects incomplete or malformed selections and preserves keyboard failures', async () => {
+    const invalid = new WindowsExplorerBridge(helper(`${ANSWERS.replace("files: ['a.png']", "files: [null]")} say({ ready: true });`));
+    try {
+      assert.match((await invalid.inspectSelection()).error, /Invalid Explorer selection/);
+      const keys = await invalid.getKeysState([81]);
+      assert.equal(keys.ok, false);
+      assert.match(keys.error, /Invalid keyboard state/);
+    } finally {
+      invalid.dispose();
+    }
+    const broken = new WindowsExplorerBridge(helper(`console.log('malformed'); setInterval(() => {}, 5000);`));
+    try {
+      assert.match((await broken.inspectSelection()).error, /malformed JSON/);
+    } finally {
+      broken.dispose();
+    }
+  });
+
   it('knows the Office programs, whose own shortcuts have to go on working', () => {
     for (const name of ['WINWORD', 'excel.exe', 'olk']) assert.equal(isOfficeProgram(name), true, name);
     for (const name of [undefined, '', 'explorer', 'chrome']) assert.equal(isOfficeProgram(name), false, String(name));

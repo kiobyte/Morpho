@@ -9,7 +9,7 @@ import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
 import { ConversionManager } from '../dist-server/server/engines/router.js';
-import { listWithSevenZip } from '../dist-server/server/engines/archiveEngine.js';
+import { listWithSevenZip, verifyArchivePassword } from '../dist-server/server/engines/archiveEngine.js';
 import { resetSevenZipCache } from '../dist-server/server/engines/sevenZipLocator.js';
 
 async function sandbox(t) {
@@ -89,4 +89,67 @@ it('7-Zip listing preserves Chinese characters across pipe reads', async t => {
   }, false);
   const {entries} = await listWithSevenZip('mock.7z');
   assert.deepEqual(entries.map(entry => entry.name), ['文件.txt']);
+});
+
+for (const reason of ['cancel', 'timeout']) {
+  it(`waits for the listing to close on ${reason} and never starts validation`, async t => {
+    const deadline = new AbortController();
+    const request = new AbortController();
+    const commands = [];
+    let closed = false;
+    t.mock.method(AbortSignal, 'timeout', ms => {
+      assert.equal(ms, 20_000);
+      return deadline.signal;
+    });
+    fixturePrograms(t, (args, proc) => {
+      commands.push(args[0]);
+      proc.once('close', () => { closed = true; });
+      (reason === 'cancel' ? request : deadline).abort();
+    }, false);
+    await assert.rejects(verifyArchivePassword('locked.7z', '7z', 'sample', request.signal),
+      reason === 'cancel' ? { name: 'ConversionCancelledError' } : /超时/);
+    assert.deepEqual(commands, ['l']);
+    assert.equal(closed, true);
+  });
+}
+
+it('retains the lock on a process failure and verifies every member on retry', async t => {
+  const manager = new ConversionManager(await sandbox(t));
+  await manager.init();
+  let attempts = 0;
+  fixturePrograms(t, (args, proc, finish) => {
+    assert.equal(args[0], 't');
+    assert.equal(args.at(-2), '--');
+    assert.equal(args.at(-1), file);
+    assert.ok(!args.join(' ').includes('sample'));
+    if (++attempts === 1) {
+      proc.emit('error', new Error('program failed to start'));
+      finish('', null);
+    } else finish('Everything is Ok');
+  });
+  const file = path.join(manager.uploadsDir, 'case.7z');
+  await fs.writeFile(file, 'mock');
+  const upload = await manager.registerUpload(file, 'case.7z', '7z', '');
+  const first = manager.unlock(upload.id, 'sample');
+  await assert.rejects(manager.unlock(upload.id, 'sample'), { statusCode: 409 });
+  await assert.rejects(first, /program failed to start/);
+  assert.equal(upload.locked, true);
+  assert.equal(upload.password, undefined);
+  assert.equal((await manager.unlock(upload.id, 'sample')).locked, false);
+  assert.equal(attempts, 2);
+});
+
+it('shows an unreadable listing without calling the file unlocked', async t => {
+  const manager = new ConversionManager(await sandbox(t));
+  await manager.init();
+  fixturePrograms(t, (args, _proc, finish) => {
+    assert.equal(args[0], 'l');
+    finish('', 2);
+  }, false);
+  const file = path.join(manager.uploadsDir, 'case.7z');
+  await fs.writeFile(file, 'mock');
+  const upload = await manager.registerUpload(file, 'case.7z', '7z', '');
+  assert.equal(upload.locked, undefined);
+  assert.match(upload.inspectionError, /7-Zip.*exit 2/);
+  assert.equal(upload.password, undefined);
 });

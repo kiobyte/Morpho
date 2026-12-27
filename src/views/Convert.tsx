@@ -223,6 +223,7 @@ function Choose({
           <p className="truncate text-[13px] text-soft" title={item.detection && tr(item.detection.detailZh, item.detection.detailEn)}>
             {facts.join(tr('，', ', '))}
           </p>
+          {item.inspectionError && <p className="text-[13px] text-warn">{said(item.inspectionError)}</p>}
           {mismatch && (
             <p className="text-[13px] text-warn">
               {tr(

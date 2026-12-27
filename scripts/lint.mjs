@@ -43,6 +43,16 @@ function importedFunction(source, moduleName, defaults = []) {
   const namespaces = new Set(defaults);
   const functions = new Map();
   for (const stmt of source.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        const expr = decl.initializer;
+        if (!expr || !ts.isCallExpression(expr) || expr.expression.getText() !== 'require' || !moduleName.test(expr.arguments[0]?.text)) continue;
+        if (ts.isIdentifier(decl.name)) namespaces.add(decl.name.text);
+        if (ts.isObjectBindingPattern(decl.name)) {
+          for (const item of decl.name.elements) functions.set(item.name.text, (item.propertyName ?? item.name).text);
+        }
+      }
+    }
     if (!ts.isImportDeclaration(stmt) || !moduleName.test(stmt.moduleSpecifier.text)) continue;
     const clause = stmt.importClause;
     if (clause?.name) namespaces.add(clause.name.text);
@@ -53,6 +63,9 @@ function importedFunction(source, moduleName, defaults = []) {
     }
   }
   return (fn) => {
+    // TypeScript emits (0, child_process_1.spawn)(...) in CommonJS.
+    if (ts.isParenthesizedExpression(fn) && ts.isBinaryExpression(fn.expression) &&
+        fn.expression.operatorToken.kind === ts.SyntaxKind.CommaToken) fn = fn.expression.right;
     if (ts.isIdentifier(fn)) return functions.get(fn.text);
     if (ts.isPropertyAccessExpression(fn) && ts.isIdentifier(fn.expression) && namespaces.has(fn.expression.text)) return fn.name.text;
   };
@@ -98,7 +111,13 @@ function runsShell(method, args) {
   return ['cmd', 'reg', 'powershell', 'pwsh', 'bash', 'sh', 'cscript', 'wscript'].includes(command);
 }
 
-function hasCall(node, name) {
+function hasCall(node, name, seen = new Set()) {
+  if (seen.has(node)) return false;
+  seen.add(node);
+  if (ts.isIdentifier(node)) {
+    const value = constant(node);
+    if (value !== node) return hasCall(value, name, seen);
+  }
   if (ts.isCallExpression(node)) {
     const fn = node.expression;
     if (ts.isIdentifier(fn) && fn.text === name) return true;
@@ -106,7 +125,7 @@ function hasCall(node, name) {
       if (fn.name.text === name || (ts.isIdentifier(fn.expression) && `${fn.expression.text}.${fn.name.text}` === name)) return true;
     }
   }
-  return ts.forEachChild(node, (child) => hasCall(child, name));
+  return ts.forEachChild(node, (child) => hasCall(child, name, seen));
 }
 
 export function lintWorkspace(yaml) {

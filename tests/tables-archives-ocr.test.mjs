@@ -166,6 +166,16 @@ describe('Archives', () => {
     assert.deepEqual((await names(outputPath, '7z')).sort(), files.sort());
   });
 
+  it('reads long Chinese name lists with the real 7-Zip without corrupting split UTF-8 characters', async () => {
+    assert.ok(sevenZip, '7-Zip is required for this integration test');
+    const zip = new JSZip();
+    const files = Array.from({ length: 1800 }, (_, i) => `第${i}份-中文文件名称-读取测试.txt`);
+    for (const file of files) zip.file(file, file);
+    const archive = path.join(converter.work, '中文.zip');
+    await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
+    assert.deepEqual((await names(archive, '7z')).sort(), files.sort());
+  });
+
   it('packs folders named like @scope or -dash, and leaves links out with a notice', async (t) => {
     const dir = path.join(converter.work, 'tree');
     await fs.mkdir(path.join(dir, '@scope', 'pkg'), { recursive: true });

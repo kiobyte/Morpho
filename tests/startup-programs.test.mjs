@@ -151,6 +151,22 @@ describe('The programs on this computer at startup', () => {
     assert.equal((await result).text, text);
   });
 
+  it('waits for the OCR process to close before reporting cancellation', async () => {
+    const { recognizeImageFile } = await import('../dist-server/server/engines/ocrEngine.js');
+    const controller = new AbortController();
+    const before = started.length;
+    let finished = false;
+    const result = recognizeImageFile(path.resolve('assets/icon.png'), work, 'auto', controller.signal);
+    const rejected = assert.rejects(result, { name: 'ConversionCancelledError' }).then(() => { finished = true; });
+    const program = await until(() => started.slice(before).find(reading));
+    controller.abort();
+    await new Promise(setImmediate);
+    assert.ok(program.killed);
+    assert.equal(finished, false);
+    program.emit('close', null);
+    await rejected;
+  });
+
   it('stops the Office worker and releases its private profile on cancellation', async () => {
     const { convertOfficeViaLibreOffice } = await import('../dist-server/server/engines/officeLocator.js');
     if (!started.some((p) => office(p) && p.ended)) await answer(office, 'LibreOffice 24.2');

@@ -46,4 +46,3 @@ runs:
           choco install libreoffice-fresh -y --no-progress
         }
         & $office --version
-

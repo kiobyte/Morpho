@@ -55,10 +55,16 @@ function takeList(folder: string, id: string, expiredOnly = false): string[] {
 export function clearExpiredSelections(profile: string): void {
   if (!lstatSync(path.join(profile, 'ExplorerInbox'), { throwIfNoEntry: false })) return;
   const folder = inbox(profile);
+  const failures: unknown[] = [];
   for (const name of readdirSync(folder)) {
     if (!name.endsWith('.lst') || !TOKEN.test(name.slice(0, -4))) continue;
-    takeList(folder, name.slice(0, -4), true);
+    try {
+      takeList(folder, name.slice(0, -4), true);
+    } catch (error) {
+      failures.push(error);
+    }
   }
+  if (failures.length) throw new AggregateError(failures, `Could not check ${failures.length} Explorer selections`);
 }
 
 export function filesToOpen(args: string[], profile?: string): string[] {

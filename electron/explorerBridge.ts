@@ -21,6 +21,7 @@ export interface ExplorerInspectResult {
 
 export interface KeysStateResult {
   ok: boolean;
+  error?: string;
   down: number[];
   anyDown: boolean;
   allDown: boolean;
@@ -174,6 +175,7 @@ export class WindowsExplorerBridge {
 
       child.stdout.setEncoding('utf-8');
       child.stdout.on('data', (chunk: string) => {
+        if (this.proc !== child) return;
         this.stdoutBuf += chunk;
         let idx = this.stdoutBuf.indexOf('\n');
         while (idx !== -1) {
@@ -194,11 +196,14 @@ export class WindowsExplorerBridge {
               const req = this.pending.get(id)!;
               this.pending.delete(id);
               clearTimeout(req.timer);
-              if (msg.ok === false) req.reject(new Error(`Explorer helper: ${String(msg.error)}`));
+              if (msg.ok !== true) req.reject(new Error(`Explorer helper: ${String(msg.error ?? 'invalid response')}`));
               else req.resolve(msg);
             }
           } catch {
-            // Ignore non-JSON noise
+            // The helper emits only JSON. A bad reply cannot safely be paired with a request.
+            ended('Explorer helper returned malformed JSON');
+            child.kill();
+            return;
           }
         }
       });
@@ -284,7 +289,13 @@ export class WindowsExplorerBridge {
     }
 
     try {
-      return await this.send<ExplorerInspectResult>({ cmd: 'inspect' }, 2500);
+      const result = await this.send<ExplorerInspectResult>({ cmd: 'inspect' }, 2500);
+      if (!['explorer', 'desktop', 'none'].includes(result.source) || !Array.isArray(result.files) ||
+          result.files.some(file => typeof file !== 'string' || !file) || !Array.isArray(result.rects) ||
+          result.rects.length % 4 || result.rects.some(n => !Number.isFinite(n))) {
+        throw new Error('Invalid Explorer selection');
+      }
+      return result;
     } catch (err) {
       return {
         ok: false,
@@ -307,9 +318,11 @@ export class WindowsExplorerBridge {
       return { ok: true, down: [], anyDown: false, allDown: false };
     }
     try {
-      return await this.send<KeysStateResult>({ cmd: 'keys-state', vkeys }, 400);
-    } catch {
-      return { ok: false, down: [], anyDown: false, allDown: false };
+      const state = await this.send<KeysStateResult>({ cmd: 'keys-state', vkeys }, 400);
+      if (!Array.isArray(state.down) || state.down.some(key => !vkeys.includes(key))) throw new Error('Invalid keyboard state');
+      return state;
+    } catch (err) {
+      return { ok: false, down: [], anyDown: false, allDown: false, error: err instanceof Error ? err.message : 'Keyboard state unavailable' };
     }
   }
 

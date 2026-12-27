@@ -333,8 +333,10 @@ async function loadQuickSettings(): Promise<void> {
     if (raw.holdMode === 'smart' || raw.holdMode === 'hold' || raw.holdMode === 'toggle') {
       quickSettings.holdMode = raw.holdMode;
     }
-  } catch {
-    // Keep defaults
+  } catch (error) {
+    quickSettings.enabled = false;
+    logStartup(`Cannot read quick wheel settings: ${(error as Error).message}`);
+    dialog.showErrorBox('Mutabo', say('快转盘设置无法读取，快捷键已停用。', 'Could not read quick wheel settings. The shortcut is disabled.'));
   }
 }
 
@@ -500,9 +502,17 @@ function onShortcutReleased(then: () => void): void {
   const timer = setInterval(async () => {
     if (polling) return;
     polling = true;
-    const { down } = await explorerBridge.getKeysState([...vkeys, VK_ESCAPE]);
+    const { ok, down, error } = await explorerBridge.getKeysState([...vkeys, VK_ESCAPE]);
     polling = false;
     if (keyPollTimer !== timer) return;
+    if (!ok) {
+      stopKeyHoldWatcher();
+      logStartup(`Quick wheel key check failed: ${error}`);
+      shortcutSpent = false;
+      if (overlayVisible) pinOverlay(); // leave the decision to an explicit click
+      else if (quickSettings.enabled) registerQuickShortcut();
+      return;
+    }
     // With Alt still held it is Alt+Esc, which never arrives as Esc
     if (overlayVisible && down.includes(VK_ESCAPE)) return hideOverlay(true);
     if (vkeys.some((key) => down.includes(key))) return;
@@ -545,7 +555,8 @@ function placeOverlay(rects: number[], pointer = screen.getCursorScreenPoint()):
 function presentOverlay(
   payload: QuickOverlayPayload,
   { window: bounds }: Placement,
-  closesOnRelease: boolean
+  closesOnRelease: boolean,
+  preview = false
 ): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
 
@@ -569,6 +580,7 @@ function presentOverlay(
   overlayWindow.showInactive();
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
 
+  if (preview) return pinOverlay();
   // The window has no focus yet, so Esc would go to Explorer
   if (!globalShortcut.isRegistered('Escape')) globalShortcut.register('Escape', () => hideOverlay(true));
   followShortcutKeys(closesOnRelease);
@@ -746,6 +758,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
       placement.place,
       sessionId
     );
+    if (!quickSettings.enabled || sessionId !== overlaySessionId) return;
     presentOverlay(payload, placement, payload.status === 'ready');
   } catch (err) {
     console.error('[Mutabo QuickConvert] trigger error:', err);
@@ -781,7 +794,8 @@ function registerQuickShortcut(): boolean {
     });
     quickSettings.registered = ok;
     return ok;
-  } catch {
+  } catch (error) {
+    logStartup(`Quick wheel shortcut registration failed: ${(error as Error).message}`);
     quickSettings.registered = false;
     return false;
   }
@@ -1302,7 +1316,12 @@ handleFromApp('mutabo:quick-update-settings', async (_ev, patch: Partial<QuickCo
   }
   await writeSettings(getQuickSettingsPath(), { enabled: next.enabled, shortcut: next.shortcut, holdMode: next.holdMode });
   quickSettings = next;
-  if (!next.enabled) stopKeyHoldWatcher();
+  if (!next.enabled) {
+    ++overlaySessionId;
+    shortcutSpent = false;
+    stopKeyHoldWatcher();
+    hideOverlay();
+  }
   registerQuickShortcut();
   readyWheel();
   refreshTrayMenu();
@@ -1347,7 +1366,7 @@ async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boole
 
   // Last, because with the wheel turned off its window goes away a moment after it was closed
   await createOverlayWindow();
-  presentOverlay(payload, placement, false);
+  presentOverlay(payload, placement, false, true);
   return true;
 }
 
@@ -1456,8 +1475,8 @@ if (!gotSingleInstanceLock) {
   // Mutabo is running already and comes to the front. Or its folder cannot be written to, which would go unnoticed
   const folder = app.getPath('userData');
   try {
-    const probe = path.join(folder, `${process.pid}.tmp`);
-    writeFileSync(probe, '');
+    const probe = path.join(folder, `${crypto.randomUUID()}.tmp`);
+    writeFileSync(probe, '', { flag: 'wx', mode: 0o600 });
     rmSync(probe);
   } catch (err) {
     language = app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en';

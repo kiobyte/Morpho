@@ -433,7 +433,7 @@ export function useConverter() {
             const problem = failures.get(it.id);
             if (problem) return { ...it, error: problem };
             const now = opened.get(it.id);
-            return now ? { ...it, locked: false, previewUrl: now.previewUrl, metadata: now.metadata, error: undefined, status: it.status === 'error' ? 'idle' : it.status } : it;
+            return now ? { ...it, locked: false, inspectionError: undefined, previewUrl: now.previewUrl, metadata: now.metadata, error: undefined, status: it.status === 'error' ? 'idle' : it.status } : it;
           })
         );
         soundEngine.playSnap();

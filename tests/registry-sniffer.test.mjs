@@ -170,6 +170,31 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
     assert.deepEqual(loaded, [], 'sniffing must use bounded reads, even for ZIP and GZIP');
   });
 
+  it('limits actual reads to the header, ZIP trailer and directory on large inputs', async t => {
+    const open = fs.open;
+    const reads = [];
+    t.mock.method(fs, 'open', async (...args) => {
+      const handle = await open(...args);
+      const read = handle.read.bind(handle);
+      handle.read = (...params) => {
+        reads.push(params[2] ?? params[0].length);
+        return read(...params);
+      };
+      return handle;
+    });
+    const data = Buffer.alloc(4 * 1024 * 1024, 65);
+    const zip = await new JSZip().file('large.txt', data).generateAsync({ type: 'nodebuffer', compression: 'STORE' });
+    for (const [type, input] of [['zip', zip], ['gz', zlib.gzipSync(data, { level: 0 })]]) {
+      const name = `large.${type}`;
+      const file = path.join(workDir, name);
+      await fs.writeFile(file, input);
+      reads.length = 0;
+      assert.equal((await sniffFileFormat(file, name)).formatId, type);
+      const total = reads.reduce((a, b) => a + b, 0);
+      assert.ok(total > 0 && total <= 96 * 1024, `${name} requested ${total} bytes`);
+    }
+  });
+
   it('detects disguised extensions and prevents .txt/P1-text misclassifications', async () => {
     const pngBuf = await sharp({
       create: { width: 8, height: 8, channels: 4, background: { r: 0, g: 128, b: 255, alpha: 1 } },

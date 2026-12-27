@@ -14,6 +14,8 @@
 
 [主 CI](../.github/workflows/ci-windows.yml) 在 Windows 运行 `pnpm test`，按顺序执行 lint、类型检查、构建和全部测试。Linux 安装外部工具，运行 `pnpm exec tsc -p tsconfig.server.json` 和 `pnpm run test:integrations`。该组内的失败、跳过和待办都会使任务失败。[商店 CI](../.github/workflows/store-windows.yml) 在相关文件变更时构建、安装并启动应用。
 
+审查补充了[清单归属和菜单设置](../tests/explorer-menu.test.mjs)、[标签页切换](../tests/helpers/explorer-selection.cs)、[列目录、验证与进程退出](../tests/archive-lifecycle.test.mjs)、[密码复用和明文副本](../tests/locked-files.test.mjs)及[安装包和认证结果](../tests/store-package.test.mjs)的失败用例。下表保留历史条目的统计口径。Windows 真实安装、注册表及证书操作仅在一次性托管账户上运行。
+
 [共享编译配置](../tsconfig.base.json) 统一了界面、服务端、CLI 和 Electron 的检查。[格式表](../server/registry/formats.ts) 在编译时推导输入和输出类型，新增输入必须声明默认目标。运行时测试再逐个检查扩展名、别名和转换路径。[lint](../scripts/lint.mjs) 针对无扩展名模块冲突、直接在路径参数中使用时间戳、pnpm 配置和 README 链接。路径规则识别直接调用，跨变量和跨函数的数据流仍需并发测试。
 
 在独立目录中保留现在的检查，替换下列旧版本文件，得到以下结果。
@@ -52,7 +54,7 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|第二轮)$/ {count[$4]++} END {for (k i
 | `d5cc100` | 010 旋转后百分比缩放仍按原宽高计算 | 已有 | [engines-matrix](../tests/engines-matrix.test.mjs) |
 | `d5cc100` | 011 CSS 压缩破坏运算符空格和字符串 | 已有 | [detection-and-fidelity](../tests/detection-and-fidelity.test.mjs) |
 | `d5cc100` | 012 Markdown 表格和代码在 Word 中丢失结构 | 已有 | [documents](../tests/documents.test.mjs)、[engines-matrix](../tests/engines-matrix.test.mjs) |
-| `d5cc100` | 013 历史预览中的音频调谐按钮无响应 | 第二轮 | [历史音频](../tests/helpers/interface.cjs)先在队列里验证调谐开关，再清空队列，确认只读预览隐藏开关且可切换音轨、频谱 |
+| `d5cc100` | 013 历史预览中的音频调谐按钮无响应 | 第二轮 | [历史音频](../tests/helpers/interface.cjs)点击音量拉平后验证提交参数和新任务的音频输出，再清空队列，确认只读预览隐藏开关且可切换音轨、频谱 |
 | `d5cc100` | 014 空 ZIP 无法转成 TAR | 已有 | [engines-matrix](../tests/engines-matrix.test.mjs) |
 | `d5cc100` | 015 声明可输出的校验和格式没有可达路径 | 已有 | [registry-sniffer](../tests/registry-sniffer.test.mjs) |
 | `d5cc100` | 016 音频组件卸载未释放 AudioContext | 第二轮 | [历史音频](../tests/helpers/interface.cjs)在两次关闭预览后检查所有解码上下文的真实状态 |
@@ -199,7 +201,7 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|第二轮)$/ {count[$4]++} END {for (k i
 | 提交 | 故障 | 防护 | 证据或缺口 |
 | --- | --- | --- | --- |
 | `d8f8254` | 符号链接导致整包失败，特殊首字符文件夹无法打包 | 已有 | [tables-archives-ocr](../tests/tables-archives-ocr.test.mjs) |
-| `d8f8254` | 打包时文件列表超过命令行长度限制 | 第二轮 | [归档](../tests/tables-archives-ocr.test.mjs)把 420 个长文件名重新打包成 7z，逐一比对成员 |
+| `d8f8254` | 打包时文件列表超过命令行长度限制 | 第二轮 | [归档](../tests/tables-archives-ocr.test.mjs)把 420 个长文件名重新打包成 7z，逐一比对成员，并用 7-Zip 实读 1,800 个中文文件名 |
 | `d8f8254` | 解压量失控耗尽磁盘或内存 | 已有 | [tables-archives-ocr](../tests/tables-archives-ocr.test.mjs) |
 | `d8f8254` | 空目录消失或 7Z 目录被标记为文件（含 6da6673） | 加强 | [tables-archives-ocr](../tests/tables-archives-ocr.test.mjs) |
 | `ac914a8` | TAR 条目经链接越出目标，硬链接未计入解压量 | 已有 | [tables-archives-ocr](../tests/tables-archives-ocr.test.mjs) |
@@ -268,7 +270,7 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|第二轮)$/ {count[$4]++} END {for (k i
 | `d7f4c89` | 转盘在指针下打开时直接显示关闭 | 加强 | [desktop](../tests/desktop.test.mjs) |
 | `192f8a4` | 转换仍在进行，退场菜单的计时器提前关闭进度 | 加强 | [desktop](../tests/desktop.test.mjs) |
 | `3682aa8` | 启动时联网下载拼写词典（含 fd81f4c 对语言列表的修复） | 加强 | [desktop](../tests/desktop.test.mjs) |
-| `3682aa8` | 调整大小时深色窗口边缘闪白 | 第二轮 | [窗口颜色](../tests/helpers/interface.cjs)切换浅色与深色，调整尺寸后核对原生窗口背景与页面主题色 |
+| `3682aa8` | 调整大小时深色窗口边缘闪白 | 第二轮 | [窗口颜色](../tests/helpers/interface.cjs)切换浅色与深色，调整尺寸时采样合成画面，再核对原生窗口背景与页面主题色 |
 | `fd81f4c` | 更名后旧设置和监控输出目录丢失 | 加强 | [desktop](../tests/desktop.test.mjs)、[watch-rules](../tests/watch-rules.test.mjs) |
 | `fd81f4c` | 改名后安装程序无法识别旧版本的应用标识 | 加强 | [store-package](../tests/store-package.test.mjs) |
 | `fd81f4c` | 更名后开机启动仍指向旧可执行文件 | 第二轮 | [安装升级](../scripts/test-upgrade.mjs)在独立 Windows 环境从 Morpho 2.2.0 升级，检查登录项指向和唯一性 |
@@ -300,4 +302,4 @@ awk -F ' *[|] *' '$4 ~ /^(已有|加强|第二轮)$/ {count[$4]++} END {for (k i
 | `b17f9be` | 默认拆分 PDF 只产生一个副本 | 加强 | [list-settings](../tests/list-settings.test.mjs) |
 | `b17f9be` | 亮图上操作按钮和右上角图标难以辨识（含 095f3d6） | 第二轮 | [亮图](../tests/helpers/interface.cjs)把实际 CSS 颜色在白底合成，检查图标至少 3∶1、文字按钮至少 4.5∶1 |
 | `b17f9be` | 历史记录过早截断，未保留最近 1000 项 | 加强 | [queue](../tests/queue.test.mjs) |
-| `b17f9be` | 放大后窗口按钮被推到屏幕之外 | 加强 | [desktop](../tests/desktop.test.mjs) |
+| `b17f9be` | 放大后窗口按钮被推到屏幕之外 | 加强 | [desktop](../tests/helpers/desktop.cjs)检查三个按钮是否在视口内、可用且中心能接收点击 |

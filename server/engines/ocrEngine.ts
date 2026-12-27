@@ -75,54 +75,31 @@ function runSubprocess(
     const proc = spawn(command, args, { windowsHide: true });
     let stdout = '';
     let stderr = '';
-    let settled = false;
-
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
+    let error: Error | undefined;
+    let expired = false;
+    let force: NodeJS.Timeout | undefined;
+    const stop = () => {
+      if (force) return;
+      if (proc.kill('SIGTERM')) force = setTimeout(() => proc.kill('SIGKILL'), 300);
     };
-
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try {
-        proc.kill('SIGTERM');
-      } catch {}
-      setTimeout(() => {
-        try {
-          proc.kill('SIGKILL');
-        } catch {}
-      }, 300);
-      reject(new ConversionCancelledError());
-    };
-
     const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try {
-        proc.kill();
-      } catch {}
-      resolve({ code: -1, stdout, stderr: `${stderr}\nOCR timeout (${timeoutMs}ms)` });
+      expired = true;
+      stop();
     }, timeoutMs);
-
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    signal?.addEventListener('abort', stop, { once: true });
 
     // One JSON line can span multiple pipe reads, including in the middle of a UTF-8 character.
     proc.stdout.setEncoding('utf8').on('data', (d) => (stdout += d));
     proc.stderr.setEncoding('utf8').on('data', (d) => (stderr += d));
-    proc.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    });
-    proc.on('close', (code) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve({ code, stdout, stderr });
+    proc.on('error', (err) => { error = err; });
+    proc.once('close', (code) => {
+      clearTimeout(timer);
+      clearTimeout(force);
+      signal?.removeEventListener('abort', stop);
+      if (signal?.aborted) reject(new ConversionCancelledError());
+      else if (error) reject(error);
+      else if (expired) resolve({ code: -1, stdout: '', stderr: `OCR timeout (${timeoutMs}ms)` });
+      else resolve({ code, stdout, stderr });
     });
   });
 }

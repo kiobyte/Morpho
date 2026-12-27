@@ -190,7 +190,9 @@ export function App() {
   useEffect(() => {
     const desktop = window.mutaboDesktop;
     if (!desktop) return;
-    desktop.getQuickSettings().then(setQuick).catch(() => {});
+    desktop.getQuickSettings().then(setQuick).catch(() => {
+      latest.current.conv.showToast(tr('读不到快转盘设置，请检查权限', 'Could not read quick wheel settings. Check permissions.'), 'error');
+    });
     const stopPaths = desktop.onLoadNativePaths((paths) => {
       if (paths.length === 0) return;
       setPage('convert');

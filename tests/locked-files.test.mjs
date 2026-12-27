@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 
+import { ConversionManager } from '../dist-server/server/engines/router.js';
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { PdfiumDocument, withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
 import { detectSevenZip, resolveSevenZipCommand } from '../dist-server/server/engines/sevenZipLocator.js';
@@ -107,6 +108,60 @@ describe('PDFs with a password', () => {
     const both = await post('/api/pdf/merge', { uploadIds: [a.id, b.id] });
     assert.equal(both.status, 200, JSON.stringify(both.body));
     assert.equal((await convert(c, 'txt')).status, 422, 'the other one stays shut');
+  });
+
+  it('reports failures per selected file and never touches an unselected sibling', async () => {
+    const [primary, selected, untouched] = await add(FIXTURE, await pdfWithPassword('other.pdf', 'different', ['private']), FIXTURE);
+    const { status, body } = await post('/api/unlock', { uploadId: primary.id, password: 'open', others: [selected.id, selected.id] });
+    assert.equal(status, 200);
+    assert.deepEqual(body.files.map(f => f.id), [primary.id]);
+    assert.deepEqual(body.failures, [{ id: selected.id, error: '密码不正确' }]);
+    assert.equal((await convert(untouched, 'txt')).locked, true);
+    assert.equal((await post('/api/unlock', { uploadId: primary.id, password: 'open', others: [untouched.id] })).status, 400);
+    assert.equal((await convert(untouched, 'txt')).locked, true);
+  });
+
+  it('cancelling during the write removes the plaintext copy and keeps the original locked', async t => {
+    const manager = new ConversionManager(path.join(work, 'cancelled'));
+    await manager.init();
+    const record = await manager.registerUpload(FIXTURE, 'password.pdf', 'pdf', '');
+    const controller = new AbortController();
+    const open = fs.open;
+    t.mock.method(fs, 'open', async (...args) => {
+      const handle = await open(...args);
+      if (path.dirname(args[0]) === manager.uploadsDir) {
+        const write = handle.writeFile.bind(handle);
+        handle.writeFile = async data => {
+          await write(data);
+          controller.abort();
+        };
+      }
+      return handle;
+    });
+    await assert.rejects(manager.unlock(record.id, 'open', controller.signal), { name: 'ConversionCancelledError' });
+    assert.equal(record.filePath, FIXTURE);
+    assert.equal(record.locked, true);
+    assert.deepEqual(await fs.readdir(manager.uploadsDir), []);
+  });
+
+  it('reports an inaccessible temporary copy and keeps it tracked for a cleanup retry', async t => {
+    const manager = new ConversionManager(path.join(work, 'cleanup'));
+    await manager.init();
+    const record = await manager.registerUpload(FIXTURE, 'password.pdf', 'pdf', '');
+    await manager.unlock(record.id, 'open');
+    const copy = record.filePath;
+    assert.notEqual(copy, FIXTURE);
+    const remove = fs.rm;
+    const blocked = t.mock.method(fs, 'rm', async (file, options) => {
+      if (file === copy) throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      return remove(file, options);
+    });
+    await assert.rejects(manager.release(record.id), { code: 'EACCES' });
+    assert.equal(manager.uploads.get(record.id).filePath, copy);
+    blocked.mock.restore();
+    await manager.release(record.id);
+    await assert.rejects(fs.access(copy), { code: 'ENOENT' });
+    await fs.access(FIXTURE);
   });
 
   it('leave no copy without a password behind', async () => {

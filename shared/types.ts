@@ -156,6 +156,7 @@ export interface UploadedFileItem {
   metadata?: FileMetadata;
   previewUrl?: string;
   textSnippet?: string;
+  inspectionError?: string;
   /** Has a password that has not been typed yet. */
   locked?: boolean;
   nativePath?: string;
