@@ -9,7 +9,7 @@ import { soundEngine } from '../utils/soundEngine';
 import type { Converter } from './useConverter';
 
 export type PipelineStore = ReturnType<typeof usePipeline>;
-export type PipelineInput = Pick<ReadFile, 'id' | 'originalName' | 'sourceFormat' | 'category' | 'size' | 'previewUrl'>;
+export type PipelineInput = Pick<ReadFile, 'id' | 'originalName' | 'sourceFormat' | 'category' | 'size' | 'previewUrl' | 'metadata'>;
 
 const newStepId = () => `st-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 const copySteps = (steps: PipelineStep[]) => steps.map((s) => ({ ...s, id: newStepId(), options: s.options && { ...s.options } }));

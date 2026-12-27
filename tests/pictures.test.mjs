@@ -8,6 +8,7 @@ import { PDFDocument, rgb } from 'pdf-lib';
 import sharp from 'sharp';
 
 import { startMutaboServer } from '../dist-server/server/createApp.js';
+import { PictureStore } from '../dist-server/server/engines/pictures.js';
 import { MAX_PREVIEW_BYTES } from '../dist-server/shared/preview.js';
 
 describe('Pictures of files', () => {
@@ -18,8 +19,13 @@ describe('Pictures of files', () => {
     app = await startMutaboServer({ projectRoot: process.cwd(), port: 0, serveDist: false, userDataDir: work, managedBinDir: path.join(work, 'bin') });
   });
   after(async () => {
-    await app.close();
-    await fs.rm(work, { recursive: true, force: true });
+    try {
+      await app.close();
+      const dir = path.join(app.manager.tempRoot, 'pictures');
+      assert.deepEqual(await fs.readdir(dir).catch((err) => err.code === 'ENOENT' ? [] : Promise.reject(err)), []);
+    } finally {
+      await fs.rm(work, { recursive: true, force: true });
+    }
   });
 
   const upload = async (name, bytes) => {
@@ -156,6 +162,106 @@ describe('Pictures of files', () => {
     const result = await convert(text.id, 'md');
     const full = await fetch(app.url + result.previewUrl);
     assert.match(await full.text(), /the end/);
+  });
+
+  const post = (url, body) => fetch(app.url + url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const register = async (file) => (await (await post('/api/register-paths', { paths: [file] })).json()).files[0];
+
+  it('rejects a replaced desktop file for the cached first page, later pages and conversion until added again', async () => {
+    const file = path.join(work, 'original.pdf');
+    const one = await twoPages();
+    const doc = await PDFDocument.create();
+    doc.addPage([200, 400]);
+    const two = Buffer.from(await doc.save());
+    const length = Math.max(one.length, two.length);
+    const pad = (pdf) => Buffer.concat([pdf, Buffer.alloc(length - pdf.length, 32)]);
+    await fs.writeFile(file, pad(one));
+    const original = await register(file);
+    const url = `/api/picture/upload/${original.id}?wide=1`;
+    assert.equal((await image(url)).width, 2048);
+    await fs.writeFile(file, pad(two));
+    const earlier = new Date(Date.now() - 10_000);
+    await fs.utimes(file, earlier, earlier);
+    for (const suffix of ['', '&page=1']) assert.equal((await fetch(app.url + url + suffix)).status, 409);
+    const fresh = await register(file);
+    assert.equal(fresh.metadata.pages, 1);
+    assert.equal((await image(`/api/picture/upload/${fresh.id}?wide=1`)).height, 2048);
+    assert.equal((await post('/api/convert', { uploadId: original.id, targetFormat: 'pdf', outputMode: 'download' })).status, 409);
+    assert.equal((await post('/api/pdf/merge', { uploadIds: [fresh.id, original.id], outputMode: 'download' })).status, 409);
+    await fs.unlink(file);
+    assert.equal((await fetch(app.url + fresh.previewUrl, { method: 'HEAD' })).status, 404);
+  });
+
+  it('checks native text on open and before processing, including in a pipeline', async () => {
+    const file = path.join(work, 'plan.txt');
+    await fs.writeFile(file, 'PLAN ALPHA');
+    const item = await register(file);
+    const status = async () => (await fetch(app.url + item.previewUrl, { method: 'HEAD' })).status;
+    assert.equal(await status(), 200);
+    await fs.writeFile(file, 'PLAN BRAVO');
+    const earlier = new Date(Date.now() - 10_000);
+    await fs.utimes(file, earlier, earlier);
+    assert.equal(await status(), 409);
+    const before = app.manager.outputs.size;
+    assert.equal((await post('/api/convert', { uploadId: item.id, targetFormat: 'md', outputMode: 'download' })).status, 409);
+    const steps = [{ id: 'pack', type: 'archive-pack', archiveFormat: 'zip' }];
+    assert.equal((await post('/api/pipelines/run', { uploadIds: [item.id], steps, outputMode: 'download' })).status, 409);
+    assert.equal(app.manager.outputs.size, before);
+    const fresh = await register(file);
+    assert.equal(fresh.textSnippet, 'PLAN BRAVO');
+    const result = await convert(fresh.id, 'md');
+    assert.match(await (await fetch(app.url + result.previewUrl)).text(), /PLAN BRAVO/);
+  });
+
+  it('reads a top-down BMP header and refuses oversized frames before calling a decoder', async () => {
+    const header = Buffer.alloc(54);
+    header.write('BM');
+    header.writeUInt32LE(54, 2);
+    header.writeUInt32LE(54, 10);
+    header.writeUInt32LE(40, 14);
+    header.writeInt32LE(8000, 18);
+    header.writeInt32LE(-7502, 22);
+    header.writeUInt16LE(1, 26);
+    header.writeUInt16LE(24, 28);
+    const bmp = await upload('large.bmp', header);
+    assert.deepEqual([bmp.metadata.width, bmp.metadata.height], [8000, 7502]);
+    for (const size of ['', '?wide=1']) assert.equal((await fetch(`${app.url}/api/picture/upload/${bmp.id}${size}`)).status, 413);
+    assert.deepEqual(await (await post(`/api/estimate/${bmp.id}`, { targets: ['jpg'] })).json(), { sizes: {} });
+  });
+
+  it('reports whether the SVG snippet ends before the source, including at exactly 4000 characters', async () => {
+    for (const count of [99, 4000, 4001]) {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20">'.padEnd(count - 6) + '</svg>';
+      const file = await upload('sample.svg', Buffer.from(svg));
+      assert.equal(file.textSnippet, svg.slice(0, 4000));
+      assert.equal(file.metadata.snippetTruncated, count > 4000);
+    }
+  });
+
+  it('removes pictures by age and by session without deleting originals or another session’s files', async () => {
+    const root = path.join(app.manager.tempRoot, 'pictures');
+    const source = path.join(work, 'mine.png');
+    await fs.writeFile(source, await sharp({ create: { width: 10, height: 12, channels: 3, background: 'red' } }).png().toBuffer());
+    const a = new PictureStore(root);
+    const b = new PictureStore(root);
+    const first = await a.pictureOf('same', source, 'png');
+    const other = await b.pictureOf('same', source, 'png');
+    assert.notEqual(first, other);
+    const old = path.join(root, 'earlier-wide.webp');
+    await fs.copyFile(first, old);
+    const yesterday = new Date(Date.now() - 28 * 3600_000);
+    await fs.utimes(old, yesterday, yesterday);
+    await app.manager.cleanupStaleTempFiles(24 * 3600_000);
+    await assert.rejects(fs.access(old), { code: 'ENOENT' });
+    await fs.access(first);
+    const pending = a.pictureOf('other', source, 'png', 'full');
+    await a.dispose();
+    for (const file of [first, await pending]) await assert.rejects(fs.access(file), { code: 'ENOENT' });
+    await fs.access(other);
+    await b.dispose();
+    await fs.access(source);
   });
 
   it('answers 404 for files without a picture, damaged ones and unknown ones', async () => {

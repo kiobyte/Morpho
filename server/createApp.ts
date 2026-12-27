@@ -31,7 +31,7 @@ import {
   getDefaultTargetForSource,
 } from './registry/formats.js';
 import { sniffFileFormat, UnsupportedFileError } from './registry/fileSniffer.js';
-import { ConversionManager, ConversionValidationError, type ProgressEvent } from './engines/router.js';
+import { checkSource, ConversionManager, ConversionValidationError, sourceVersion, type ProgressEvent } from './engines/router.js';
 import { PdfPasswordRequiredError } from './engines/pdfiumEngine.js';
 import { estimateImageSizes } from './engines/estimate.js';
 import { drawPdfPage, hasPicture, PictureStore, pdfPageSizes } from './engines/pictures.js';
@@ -353,14 +353,14 @@ export async function startMutaboServer(options: {
   async function registerPaths(paths: string[]) {
     const read = await mapAtOnce(paths, FILES_READ_AT_ONCE, async (filePath) => {
       const skipped: SkippedFile[] = [];
-      const st = filePath ? await fs.stat(filePath).catch(() => null) : null;
+      const st = filePath ? await fs.stat(filePath, { bigint: true }).catch(() => null) : null;
       if (!st?.isFile()) return { skipped };
       const name = path.basename(filePath);
       const sniffed = await sniffOrSkip(filePath, name, skipped);
       if (!sniffed) return { skipped };
       const mime = FORMAT_BY_ID[sniffed.formatId]?.mimeTypes[0] || 'application/octet-stream';
       try {
-        const record = await manager.registerUpload(filePath, name, sniffed.formatId, mime, sniffed.detection);
+        const record = await manager.registerUpload(filePath, name, sniffed.formatId, mime, sniffed.detection, sourceVersion(st));
         nativeSourcePaths.set(record.id, filePath);
         return { record, skipped };
       } catch (err) {
@@ -904,7 +904,9 @@ export async function startMutaboServer(options: {
     }
     const wanted = targets.filter((t): t is string => typeof t === 'string').slice(0, 4);
     try {
-      res.json({ sizes: await estimateImageSizes(upload.filePath, upload.sourceFormat, wanted, options ?? {}, manager.tempRoot) });
+      await checkSource(upload);
+      if (pictureTooLarge(upload.size, upload.metadata)) return void res.json({ sizes: {} });
+      res.json({ sizes: await estimateImageSizes(upload.filePath, upload.sourceFormat, wanted, options ?? {}, manager.tempRoot, upload.nativeVersion) });
     } catch {
       res.json({ sizes: {} }); // it is only a hint
     }
@@ -1135,10 +1137,16 @@ export async function startMutaboServer(options: {
   });
 
   // 10. Inline Previews
-  app.get('/api/preview/upload/:uploadId', (req, res) => {
+  app.get('/api/preview/upload/:uploadId', async (req, res) => {
     const rec = manager.uploads.get(req.params.uploadId);
     if (!rec || !existsSync(rec.filePath)) {
       res.status(404).end();
+      return;
+    }
+    try {
+      await checkSource(rec);
+    } catch (err) {
+      res.status(err instanceof ConversionValidationError ? err.statusCode : 404).end();
       return;
     }
     res.setHeader('Content-Type', rec.mimeType);
@@ -1181,7 +1189,7 @@ export async function startMutaboServer(options: {
     }
     res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
     try {
-      const file = await fs.stat(filePath);
+      const file = await fs.stat(filePath, { bigint: true });
       if (!file.isFile()) {
         res.status(404).end();
         return;
@@ -1189,22 +1197,25 @@ export async function startMutaboServer(options: {
       // Desktop uploads stay in place and can grow after registration. Check before reading even the first page.
       // Full-size images are used for comparison after conversion and keep their own limits.
       const preview = upload && (format === 'pdf' || (size !== 'full' && getCategoryForFormat(format) === 'image'));
-      if (preview && pictureTooLarge(file.size, upload.metadata)) {
+      if (preview && pictureTooLarge(Number(file.size), upload.metadata)) {
         res.status(413).end();
         return;
       }
+      if (upload) await checkSource(upload, file);
       // The first page is already kept for the background. Later pages are only drawn on demand.
       if (index > 0) {
         const drawn = await drawPdfPage(filePath, index, 'wide');
+        if (upload) await checkSource(upload);
         if (drawn) res.type('webp').send(drawn);
         else res.status(404).end();
         return;
       }
-      const picture = await pictures.pictureOf(id, filePath, format, size, preview ? MAX_PREVIEW_PIXELS : undefined);
+      const picture = await pictures.pictureOf(`${kind}-${id}`, filePath, format, size, preview ? MAX_PREVIEW_PIXELS : undefined);
+      if (upload) await checkSource(upload);
       res.sendFile(picture, { dotfiles: 'allow' });
-    } catch {
-      // A broken or locked file: the interface shows its plain form
-      res.status(404).end();
+    } catch (err) {
+      const tooLarge = err instanceof Error && /exceeds pixel limit/i.test(err.message);
+      res.status(err instanceof ConversionValidationError ? err.statusCode : tooLarge ? 413 : 404).end();
     }
   });
 
@@ -1535,7 +1546,7 @@ export async function startMutaboServer(options: {
           const closed = new Promise<void>((done) => server.close(() => done()));
           server.closeAllConnections(); // open event streams would keep the server alive for good
           await closed;
-          await manager.dispose();
+          await Promise.all([pictures.dispose(), manager.dispose()]);
         },
       });
     });

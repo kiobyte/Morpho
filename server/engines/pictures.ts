@@ -24,11 +24,22 @@ export const hasPicture = (format: string): boolean =>
  */
 export class PictureStore {
   private readonly making = new Map<string, Promise<string>>();
+  private readonly session = nanoid(12);
+  private readonly files = new Set<string>();
+  private closed = false;
 
   constructor(private readonly dir: string) {}
 
+  async dispose(): Promise<void> {
+    this.closed = true;
+    await Promise.allSettled(this.making.values());
+    await Promise.all([...this.files].map((file) => fs.rm(file, { force: true }).catch(() => {})));
+    this.files.clear();
+  }
+
   async pictureOf(id: string, filePath: string, format: string, size: PictureSize = 'small', limitInputPixels?: number): Promise<string> {
-    const target = path.join(this.dir, `${path.basename(id)}-${size}.${size === 'full' ? 'png' : 'webp'}`);
+    if (this.closed) throw new Error('Picture store closed');
+    const target = path.join(this.dir, `${this.session}-${path.basename(id)}-${size}.${size === 'full' ? 'png' : 'webp'}`);
     if (existsSync(target)) return target;
     let made = this.making.get(target);
     if (!made) {
@@ -39,7 +50,8 @@ export class PictureStore {
   }
 
   private async make(filePath: string, format: string, target: string, size: PictureSize, limitInputPixels?: number): Promise<string> {
-    await fs.mkdir(this.dir, { recursive: true });
+    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+    if (!(await fs.lstat(this.dir)).isDirectory()) throw new Error('Invalid picture directory');
     const part = path.join(this.dir, `making-${nanoid(8)}`);
     const frame = `${part}.png`;
     let decoded: string | undefined;
@@ -60,13 +72,14 @@ export class PictureStore {
         if (!existsSync(frame)) await runFfmpeg(['-y', '-i', filePath, ...still]);
         source = frame;
       } else {
-        const readable = await normalizeInputForSharp(filePath, format, this.dir);
+        const readable = await normalizeInputForSharp(filePath, format, this.dir, undefined, limitInputPixels);
         decoded = readable.cleanup;
         source = readable.path;
       }
       const picture = sharp(source, { limitInputPixels }).rotate().resize(most, most, { fit: 'inside', withoutEnlargement: true }).toColourspace('srgb');
       await (full ? picture.png({ compressionLevel: 3 }) : picture.webp({ quality: 86, effort: 2 })).toFile(part);
       await renameWhenFree(part, target);
+      this.files.add(target);
       return target;
     } finally {
       for (const leftover of [part, frame, decoded]) if (leftover) await fs.rm(leftover, { force: true });

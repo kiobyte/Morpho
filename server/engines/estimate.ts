@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import sharp from 'sharp';
+import { MAX_PREVIEW_PIXELS } from '../../shared/preview.js';
 import type { ConversionOptions } from '../../shared/types.js';
 import { computeCropRect, encodeAs, normalizeInputForSharp, parseCropAspectRatio, PHOTO_FORMATS } from './imageEngine.js';
 
@@ -8,8 +9,6 @@ const ESTIMATED = ['jpg', 'png', 'webp', 'avif'];
 /** Pieces taken from all over the picture; a multiple of the largest block any of the encoders works in. */
 const TILE = 192;
 const TILES = 4;
-/** Above this it would take too long to be worth it. */
-const MOST_PIXELS = 60_000_000;
 
 interface Sample {
   pixels: Buffer;
@@ -24,11 +23,11 @@ const samples = new Map<string, Promise<Sample | null>>();
 const KEPT = 6;
 
 async function takeSample(filePath: string, sourceFormat: string, options: ConversionOptions, tempDir: string): Promise<Sample | null> {
-  const readable = await normalizeInputForSharp(filePath, sourceFormat, tempDir);
+  const readable = await normalizeInputForSharp(filePath, sourceFormat, tempDir, undefined, MAX_PREVIEW_PIXELS);
   try {
     const meta = await sharp(readable.path).metadata();
     const { width, height } = meta.autoOrient;
-    if ((meta.pages ?? 1) > 1 || width * height > MOST_PIXELS) return null;
+    if ((meta.pages ?? 1) > 1 || width * height > MAX_PREVIEW_PIXELS) return null;
     // Turning by a quarter changes nothing about the size, except what counts as its width
     const turned = options.rotate === 90 || options.rotate === 270;
     const ratio = parseCropAspectRatio(options.cropAspect, options.cropCustomRatio);
@@ -37,7 +36,7 @@ async function takeSample(filePath: string, sourceFormat: string, options: Conve
     const fits = [options.width && options.width / w0, options.height && options.height / h0].filter((k): k is number => Boolean(k));
     const scale = fits.length > 0 ? Math.min(...fits) : (options.resizePercent ?? 100) / 100;
     const [w, h] = [Math.max(1, Math.round(part.width * scale)), Math.max(1, Math.round(part.height * scale))];
-    if (w * h > MOST_PIXELS) return null;
+    if (w * h > MAX_PREVIEW_PIXELS) return null;
     let pipe = sharp(readable.path).autoOrient();
     if (ratio && !turned) pipe = sharp(await pipe.png({ compressionLevel: 0 }).toBuffer()).extract(part);
     pipe = pipe.toColourspace('srgb');
@@ -77,12 +76,13 @@ export async function estimateImageSizes(
   sourceFormat: string,
   targets: string[],
   options: ConversionOptions,
-  tempDir: string
+  tempDir: string,
+  nativeVersion?: string
 ): Promise<Record<string, number>> {
   const wanted = targets.filter((t) => ESTIMATED.includes(t));
   if (wanted.length === 0 || sourceFormat === 'svg') return {};
   const { width, height, resizePercent, cropAspect, cropCustomRatio, cropGravity, rotate, grayscale, sharpen } = options;
-  const key = JSON.stringify([filePath, width, height, resizePercent, cropAspect, cropCustomRatio, cropGravity, rotate, grayscale, sharpen]);
+  const key = JSON.stringify([filePath, nativeVersion, width, height, resizePercent, cropAspect, cropCustomRatio, cropGravity, rotate, grayscale, sharpen]);
   let sample = samples.get(key);
   if (!sample) {
     sample = takeSample(filePath, sourceFormat, options, tempDir);
