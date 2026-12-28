@@ -12,6 +12,9 @@ import { CodePanes } from './CodePanes';
 /** Lives with the selected file, independently of the target and the conversion queue. */
 export function SourcePreview({ item, details }: { item: UploadedFileItem; details: string }) {
   const [open, setOpen] = useState(false);
+  // Motion can keep the old contents mounted if the user reopens the dialog during its exit.
+  const [opening, setOpening] = useState(0);
+  const Preview = item.nativePath ? NativeContent : Content;
   const title = tr('预览原文件', 'Preview original');
   return (
     <>
@@ -20,7 +23,10 @@ export function SourcePreview({ item, details }: { item: UploadedFileItem; detai
         className="btn glass min-h-8 rounded-full bg-sheet px-3 text-[13px] shadow-[var(--raise)] hover:text-hue-ink min-[800px]:absolute min-[800px]:right-full min-[800px]:mr-3"
         aria-haspopup="dialog"
         title={title}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          setOpening((n) => n + 1);
+          setOpen(true);
+        }}
       >
         <Eye size={16} />
         {tr('预览', 'Preview')}
@@ -30,7 +36,7 @@ export function SourcePreview({ item, details }: { item: UploadedFileItem; detai
           <p className="copyable min-w-0 flex-1 truncate font-semibold" title={item.originalName}>{item.originalName}</p>
           <p className="max-w-[65%] shrink-0 truncate text-[13px] text-soft" title={details}>{details}</p>
         </div>
-        {item.nativePath ? <NativeContent key={item.id} item={item} /> : <Content key={item.id} item={item} />}
+        <Preview key={`${item.id}-${opening}`} item={item} />
       </Dialog>
     </>
   );
