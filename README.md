@@ -83,16 +83,19 @@
 | 压缩包 | ZIP、TAR、TAR.GZ、GZ、7Z | RAR、XZ、BZ2、ZST、ISO、CAB |
 | 代码和编码 | CSS、Base64、十六进制，还能生成 SQL、TypeScript 类型、Data URI、校验值和字符画 | |
 
-有些格式要用到单独的程序。电脑上没有时，Mutabo 会在用到时提示：
+位图转 SVG 会嵌入 PNG，放大仍受像素限制。已有的 SVG 转 SVG 会优化原图。PDF 转 DOCX 提取文字，无法重建原来的版式、图片和表格结构。
+
+在“格式”里选择来源和目标，可以查看该转换需要的程序。命令行的 `info --json` 也能查看。
 
 | 程序 | 用在哪里 | 怎么装 |
 | --- | --- | --- |
-| FFmpeg | 视频和音频 | 在 Mutabo 里点一下安装 |
+| FFmpeg | 视频、音频及部分图片格式 | 在 Mutabo 里点一下安装 |
 | 7-Zip | 7Z、RAR、XZ、BZ2、ISO、CAB，以及有密码的压缩包 | 在 Mutabo 里点一下安装 |
 | LibreOffice | PPTX、DOC、ODT | [自己安装](https://www.libreoffice.org/) |
 
 ## 隐私和安全
 
+- 设置中的“仅保存文件信息”会清除历史摘要，“本次不记录”可暂停新增转换记录。分享照片时可用去掉定位的 JPG 预设。
 - 所有转换都在本机完成。只有你点击安装 FFmpeg 或 7-Zip 时才会联网，版本固定，并校验 SHA-256。
 - 网页和 Markdown 转 PDF 时断开网络，也不运行里面的脚本。
 - 本地接口只接受本机、同源并带有本次会话令牌的请求；窗口启用渲染沙箱和内容安全策略。

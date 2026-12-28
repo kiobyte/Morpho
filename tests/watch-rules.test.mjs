@@ -5,6 +5,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
 
+import { needsReview, withActivity } from '../dist-server/shared/watchActivity.js';
+import { ocrWarnings } from '../dist-server/server/engines/ocrEngine.js';
 import { PresetStore } from '../dist-server/server/engines/presetStore.js';
 import { replaceWithCopy } from '../dist-server/server/engines/safeFiles.js';
 import { WatchFolderManager } from '../dist-server/server/engines/watchFolderEngine.js';
@@ -73,6 +75,40 @@ describe('Watch rules', { concurrency: true }, () => {
   after(async () => {
     await Promise.all(open.map((watcher) => watcher.dispose()));
     await converter.dispose();
+  });
+
+  it('keeps all notices together on the final entry while filtering out failures and stale progress', () => {
+    const notices = ocrWarnings([{ text: 'one' }], 5, ['a track was dropped', 'over the size limit']);
+    assert.equal(notices.length, 3);
+    const item = { ruleId: 'a', sourcePath: 'a.pdf' };
+    const activity = withActivity([
+      { ...item, id: 'old', status: 'converting' },
+      { ...item, id: 'failed', status: 'error', warnings: notices },
+      { ...item, id: 'clean', status: 'done', warnings: [] },
+    ], { ...item, id: 'end', status: 'done', warnings: notices }, 40);
+    assert.deepEqual(activity.map((e) => e.id), ['end', 'failed', 'clean']);
+    assert.deepEqual(activity.filter(needsReview).map((e) => e.warnings), [notices]);
+  });
+
+  it('keeps the converter warnings on both the scan result and the recent activity', async () => {
+    const { watcher } = await openManager('review');
+    const watchDir = await folder('review-in');
+    const options = { targetSizeKB: 10 };
+    const rule = await watcher.create({ name: 'review', watchDir, enabled: false, targetFormat: 'webp', options });
+    const noisy = await sharp({ create: { width: 900, height: 600, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 60 } } }).png().toBuffer();
+    const direct = await converter.convert('noise.png', noisy, 'webp', options);
+    assert.match(direct.warnings.join(' '), /缩小/);
+    await fs.writeFile(path.join(watchDir, 'noise.png'), noisy);
+    await fs.writeFile(path.join(watchDir, 'plain.png'), png);
+    const live = [];
+    watcher.events.on('activity', (event) => live.push(event));
+    const events = await watcher.scanRuleNow(rule.id);
+    for (const list of [live, events, (await watcher.list()).activity]) {
+      const finished = list.filter((e) => e.status === 'done');
+      assert.equal(finished.length, 2);
+      assert.deepEqual(finished.find((e) => e.fileName === 'noise.png').warnings, direct.warnings);
+      assert.deepEqual(finished.find((e) => e.fileName === 'plain.png').warnings ?? [], []);
+    }
   });
 
   it('refuses two rules that would convert each other’s results forever', async () => {

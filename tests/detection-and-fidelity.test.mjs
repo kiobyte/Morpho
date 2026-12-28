@@ -19,6 +19,7 @@ import { runInOwnProcess } from '../dist-server/server/engines/ownProcess.js';
 import { probeStreams } from '../dist-server/server/engines/mediaStreams.js';
 import { sniffFileFormat } from '../dist-server/server/registry/fileSniffer.js';
 import { formatOutputFilename } from '../dist-server/shared/namingTemplate.js';
+import { STARTER_PRESET_TEMPLATES } from '../dist-server/shared/presets.js';
 import { createConverter } from './helpers/convert.mjs';
 
 const posix = process.platform !== 'win32';
@@ -151,6 +152,77 @@ describe('Pictures', () => {
     assert.deepEqual(await pageSize((await c.convert('scan.jpg', await jpeg(2480, 3508, 300), 'pdf')).bytes), [595, 842]);
     const phone = await pageSize((await c.convert('phone.jpg', await jpeg(4000, 3000, 72), 'pdf')).bytes);
     assert.ok(Math.max(...phone) <= 850, `a photo without a real density fits A4, not ${phone}`);
+  });
+
+  it('distinguishes an embedded PNG from optimizing a vector drawing', async () => {
+    const png = await sharp({ create: { width: 40, height: 40, channels: 3, background: '#456' } }).png().toBuffer();
+    const wrapped = await c.convert('a.png', png, 'svg');
+    assert.match(wrapped.text, /<image href="data:image\/png;base64,/);
+    assert.match(wrapped.warnings.join(' '), /PNG.*矢量/);
+    const optimized = await c.convert('b.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><path d="M0 0h20v20H0Z"/></svg>', 'svg');
+    assert.doesNotMatch(optimized.text, /<image/);
+    assert.deepEqual(optimized.warnings, []);
+  });
+
+  it('discloses the loss of PDF layout when writing Word text', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage();
+    page.drawText('Invoice 123');
+    page.drawRectangle({ x: 150, y: 90, width: 30, height: 20 });
+    const doc = await c.convert('invoice.pdf', Buffer.from(await pdf.save()), 'docx');
+    const word = await JSZip.loadAsync(doc.bytes);
+    const xml = await word.file('word/document.xml').async('string');
+    assert.match(xml, /Invoice 123/);
+    assert.doesNotMatch(xml, /<w:drawing/);
+    assert.match(doc.warnings.join(' '), /文字.*版式/);
+    assert.deepEqual((await c.convert('invoice.txt', 'Invoice 123', 'docx')).warnings, []);
+  });
+
+  it('checks real photo metadata on normal and target-size sharing paths, including longitude alone', async () => {
+    const photo = await sharp({ create: { width: 320, height: 240, channels: 3, background: '#456' } })
+      .withExif({ IFD0: { Make: 'camera' }, IFD3: { GPSLongitude: '2/1 3/1 4/1', GPSLongitudeRef: 'E' } }).jpeg().toBuffer();
+    assert.ok((await sharp(photo).metadata()).exif);
+    const kept = await c.convert('place.jpg', photo, 'jpg');
+    assert.ok(kept.warnings.some((w) => w.includes('GPS')));
+    assert.ok((await sharp(kept.bytes).metadata()).exif);
+    const editedPdf = await c.convert('place.jpg', photo, 'pdf', { grayscale: true });
+    assert.ok(!editedPdf.bytes.includes('Exif'));
+    assert.ok(!editedPdf.warnings.some((w) => w.includes('GPS')));
+    const share = STARTER_PRESET_TEMPLATES.find((preset) => preset.id === 'starter-share');
+    assert.equal(share.options.stripMetadata, true);
+    for (const targetSizeKB of [undefined, 24]) {
+      const clean = await c.convert('place.jpg', photo, share.targetFormat, { ...share.options, targetSizeKB });
+      const meta = await sharp(clean.bytes).metadata();
+      assert.deepEqual([meta.width, meta.height], [320, 240]);
+      assert.equal(meta.exif, undefined);
+      assert.equal(meta.xmp, undefined);
+      assert.equal(meta.iptc, undefined);
+      assert.deepEqual(clean.warnings, []);
+    }
+  });
+
+  it('refuses to register a share result if the encoder leaves location data on disk', async (t) => {
+    const photo = await sharp({ create: { width: 30, height: 30, channels: 3, background: '#456' } })
+      .withExif({ IFD3: { GPSLatitude: '1/1 2/1 3/1', GPSLatitudeRef: 'N' } }).jpeg().toBuffer();
+    const before = c.manager.outputs.size;
+    const write = sharp.prototype.toFile;
+    t.mock.method(sharp.prototype, 'toFile', async function (file, ...args) {
+      const info = await write.call(this, file, ...args);
+      await fs.writeFile(file, photo);
+      return info;
+    });
+    await assert.rejects(c.convert('place.jpg', photo, 'jpg', { stripMetadata: true }), /拍摄信息/);
+    assert.equal(c.manager.outputs.size, before);
+  });
+
+  it('reports both resizing and overshooting a byte limit when metadata alone exceeds the limit', async () => {
+    const photo = await sharp({ create: { width: 400, height: 300, channels: 3, noise: { type: 'gaussian', mean: 128, sigma: 50 } } })
+      .withExif({ IFD0: { ImageDescription: 'a'.repeat(2500) } }).jpeg().toBuffer();
+    const compressed = await c.convert('large.jpg', photo, 'jpg', { targetSizeKB: 1 });
+    assert.ok(compressed.bytes.length > 1024);
+    assert.ok((await sharp(compressed.bytes).metadata()).width < 400);
+    assert.ok(compressed.warnings.some((w) => w.includes('仍大于目标')));
+    assert.ok(compressed.warnings.some((w) => /从 400×300 缩小为 \d+×\d+/.test(w)));
   });
 
   it('mentions the place in a photo and removes it on request', async () => {

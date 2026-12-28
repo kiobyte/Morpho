@@ -9,7 +9,7 @@ import { soundEngine } from '../utils/soundEngine';
 import type { Converter } from './useConverter';
 
 export type PipelineStore = ReturnType<typeof usePipeline>;
-export type PipelineInput = Pick<ReadFile, 'id' | 'originalName' | 'sourceFormat' | 'category' | 'size' | 'previewUrl' | 'metadata'>;
+export type PipelineInput = Pick<ReadFile, 'id' | 'originalName' | 'sourceFormat' | 'category' | 'size' | 'previewUrl' | 'metadata' | 'sensitive'>;
 
 const newStepId = () => `st-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 const copySteps = (steps: PipelineStep[]) => steps.map((s) => ({ ...s, id: newStepId(), options: s.options && { ...s.options } }));
@@ -196,7 +196,9 @@ export function usePipeline(conv: Converter) {
       const { outputs } = data.run;
       setResult(data.run);
       // One result per file came from that file; otherwise from all of them together
-      recordResults(outputs.length === inputs.length ? inputs : [{ ...inputs[0], originalName: shownName }], outputs);
+      const sources = outputs.length === inputs.length ? inputs : [{ ...inputs[0], originalName: shownName }];
+      // A saved result re-opened by path can be private even when it has a new upload ID.
+      recordResults(sources, inputs.some((input) => input.sensitive) ? outputs.map((r) => ({ ...r, sensitive: true })) : outputs);
       soundEngine.playComplete();
     } catch (err) {
       setError(reasonOf(err, String(err)));

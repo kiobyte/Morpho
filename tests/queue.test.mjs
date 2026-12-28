@@ -47,6 +47,174 @@ describe('Work in the window', () => {
     return state;
   }
 
+  const historyKey = 'mutabo-history-v1';
+  function historyStorage(t, initial) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+    const storage = {
+      raw: initial,
+      writes: 0,
+      getItem(key) {
+        if (key !== historyKey) return null;
+        if (this.unreadable) throw new DOMException('read denied', 'SecurityError');
+        return this.raw ?? null;
+      },
+      setItem(key, data) {
+        if (key !== historyKey) return;
+        this.writes++;
+        if (this.full) throw new DOMException('no room', 'QuotaExceededError');
+        this.raw = data;
+      },
+      removeItem(key) {
+        if (key !== historyKey) return;
+        if (this.blocked) throw new DOMException('cannot remove', 'SecurityError');
+        this.raw = null;
+      },
+    };
+    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+    t.after(() => {
+      if (prior) Object.defineProperty(globalThis, 'localStorage', prior);
+      else delete globalThis.localStorage;
+    });
+    return storage;
+  }
+
+  const resultOf = (jobId) => ({
+    jobId, outputName: `${jobId}.txt`, outputFormat: 'txt', outputCategory: 'document', previewUrl: '/p',
+    sourceSize: 123, outputSize: 42, durationMs: 10, textPreview: 'PRIVATE CONTENT', warnings: ['check this'],
+  });
+  const previous = { id: 'prev', uploadId: 'u', originalName: 'a.pdf', sourceFormat: 'pdf', sourceCategory: 'document',
+    sourceTextSnippet: 'PRIVATE SOURCE', result: resultOf('prev'), completedAt: 5 };
+
+  it('keeps a finished conversion on quota failure, retries in order and never pretends a failed deletion succeeded', async (t) => {
+    const storage = historyStorage(t, JSON.stringify([previous]));
+    const state = await mount(t, (_url, opts) => Response.json({ result: resultOf(JSON.parse(opts.body).jobId) }));
+    assert.equal(storage.writes, 0);
+    storage.full = true;
+    await React.act(() => state.conv.addFiles({ paths: ['a'] }));
+    await React.act(() => state.conv.convertAllPending());
+    assert.equal(state.conv.items[0].status, 'done');
+    assert.equal(state.conv.history.length, 2);
+    assert.match(state.conv.historyError, /空间|quota/i);
+    assert.equal(storage.raw, JSON.stringify([previous]));
+    storage.full = false;
+    await React.act(async () => state.conv.retryHistory());
+    assert.ok(!state.conv.historyError);
+    const { loadHistory } = await vite.ssrLoadModule('/src/hooks/useHistory.ts');
+    assert.deepEqual(loadHistory().records.map((r) => r.id), state.conv.history.map((r) => r.id));
+    storage.full = true;
+    await React.act(async () => state.conv.removeHistory('prev'));
+    assert.ok(state.conv.historyError);
+    assert.equal(state.conv.history.length, 2);
+    storage.blocked = true;
+    await React.act(async () => state.conv.clearHistory());
+    assert.ok(state.conv.historyError);
+    assert.equal(state.conv.history.length, 2);
+    assert.equal(loadHistory().records.length, 2);
+    storage.blocked = false;
+    await React.act(async () => state.conv.clearHistory());
+    assert.ok(!state.conv.historyError);
+    assert.equal(state.conv.history.length, 0);
+    assert.equal(loadHistory().records.length, 0);
+  });
+
+  it('does not overwrite unreadable history and recovers new entries after read access returns', async (t) => {
+    const storage = historyStorage(t, JSON.stringify([previous]));
+    storage.unreadable = true;
+    const state = await mount(t);
+    assert.ok(state.conv.historyError);
+    await React.act(async () => state.conv.recordResults([], [resultOf('now')]));
+    assert.equal(storage.writes, 0);
+    storage.unreadable = false;
+    await React.act(async () => state.conv.retryHistory());
+    assert.ok(!state.conv.historyError);
+    assert.deepEqual(state.conv.history.map((r) => r.id), ['now', 'prev']);
+    assert.ok(storage.raw.includes('now') && storage.raw.includes('prev'));
+  });
+
+  it('lets valid records be read without silently discarding a damaged neighbor', async (t) => {
+    const raw = JSON.stringify([previous, { ...previous, id: 'broken', result: null }]);
+    const storage = historyStorage(t, raw);
+    const state = await mount(t);
+    assert.equal(state.conv.historyUnreadable, true);
+    assert.deepEqual(state.conv.history.map((r) => r.id), ['prev']);
+    await React.act(async () => state.conv.retryHistory());
+    assert.equal(storage.raw, raw);
+    storage.raw = JSON.stringify([previous]);
+    await React.act(async () => state.conv.retryHistory());
+    assert.ok(!state.conv.historyError);
+    assert.deepEqual(state.conv.history.map((r) => r.id), ['prev']);
+  });
+
+  it('reports unreadable and unwritable save preferences without replacing them on startup', async (t) => {
+    const storage = historyStorage(t);
+    const get = storage.getItem.bind(storage);
+    const saved = [];
+    storage.getItem = (key) => key === 'mutabo-prefs-v1' ? '{' : get(key);
+    storage.setItem = (_key, value) => {
+      if (storage.full) throw new DOMException('access denied', 'SecurityError');
+      saved.push(value);
+    };
+    const state = await mount(t);
+    assert.ok(state.conv.prefsError);
+    assert.deepEqual(saved, []);
+    storage.full = true;
+    await React.act(async () => state.conv.setNamingTemplate('{name}_one'));
+    assert.match(state.conv.prefsError, /access denied/);
+    storage.full = false;
+    await React.act(async () => state.conv.setNamingTemplate('{name}_two'));
+    assert.ok(!state.conv.prefsError);
+    assert.equal(JSON.parse(saved[0]).namingTemplate, '{name}_two');
+  });
+
+  it('leaves a damaged history untouched until an explicit clear', async (t) => {
+    const storage = historyStorage(t, '{"partial":');
+    const state = await mount(t);
+    assert.ok(state.conv.historyError);
+    await React.act(async () => state.conv.recordResults([], [resultOf('one')]));
+    await React.act(async () => state.conv.retryHistory());
+    assert.equal(storage.raw, '{"partial":');
+    assert.ok(state.conv.historyError);
+    await React.act(async () => state.conv.clearHistory());
+    assert.ok(!state.conv.historyError);
+    assert.ok(!storage.raw?.includes('partial'));
+  });
+
+  it('scrubs existing and new history atomically, keeps privacy on clear and pauses every shared writer', async (t) => {
+    const storage = historyStorage(t, JSON.stringify([previous]));
+    const state = await mount(t);
+    const { loadHistory } = await vite.ssrLoadModule('/src/hooks/useHistory.ts');
+    assert.equal(state.conv.history[0].sourceTextSnippet, 'PRIVATE SOURCE');
+    await React.act(async () => state.conv.setMetadataOnly(true));
+    assert.equal(loadHistory().metadataOnly, true);
+    assert.ok(!storage.raw.includes('PRIVATE'));
+    const output = { ...resultOf('pipeline'), commandSummary: 'PRIVATE COMMAND', archiveEntries: [{ name: 'PRIVATE' }], warnings: ['PRIVATE warning'] };
+    await React.act(async () => state.conv.recordResults([], [output]));
+    assert.equal(output.textPreview, 'PRIVATE CONTENT');
+    assert.ok(!storage.raw.includes('PRIVATE'));
+    assert.equal(state.conv.history[0].result.textPreview, undefined);
+    await React.act(async () => state.conv.clearHistory());
+    assert.equal(loadHistory().metadataOnly, true);
+    await React.act(async () => state.conv.setHistoryPaused(true));
+    const disk = storage.raw;
+    await React.act(async () => state.conv.recordResults([], [resultOf('paused')]));
+    assert.equal(storage.raw, disk);
+    assert.equal(state.conv.history.length, 0);
+    await React.act(async () => state.conv.setHistoryPaused(false));
+    await React.act(async () => state.conv.setMetadataOnly(false));
+    await React.act(async () => state.conv.recordResults([], [resultOf('new')]));
+    assert.ok(storage.raw.includes('PRIVATE CONTENT'));
+    assert.ok(!storage.raw.includes('paused'));
+  });
+
+  it('does not retain previews from protected results even with previews on', async (t) => {
+    const storage = historyStorage(t);
+    const state = await mount(t);
+    await React.act(async () => state.conv.recordResults([], [{ ...resultOf('open'), sensitive: true, archiveEntries: [{ name: 'PRIVATE' }] }]));
+    assert.equal(state.conv.history.length, 1);
+    assert.equal(state.conv.history[0].result.sensitive, true);
+    assert.ok(!storage.raw.includes('PRIVATE'));
+  });
+
   it('never shares a password by default and keeps the consent limited to the selected IDs', async (t) => {
     const requests = [];
     const state = await mount(t, async (url, opts) => {
