@@ -83,15 +83,36 @@ describe('Preview before conversion', () => {
     assert.equal(layerOpen(), false);
   });
 
+  // Let the mocked response resolve and React commit its update.
+  async function afterResponse() {
+    await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
   it('does not display an old text snippet while the desktop file is checked or after it changed', async (t) => {
     const request = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 409 }));
     const box = open({ sourceFormat: 'txt', nativePath: 'old.txt', textSnippet: 'Old text' });
     assert.ok(!box.textContent.includes('Old text'));
     assert.equal(request.mock.calls[0].arguments[1].method, 'HEAD');
-    await new Promise((resolve) => setImmediate(resolve));
-    await new Promise((resolve) => setImmediate(resolve));
+    await afterResponse();
     assert.match(box.textContent, /has changed/);
     assert.ok(!box.textContent.includes('Old text'));
+  });
+
+  it('checks the file again when the preview is reopened before it finishes fading out', async (t) => {
+    let status = 200;
+    const request = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status }));
+    const first = open({ sourceFormat: 'txt', nativePath: 'plan.txt', textSnippet: 'First version' });
+    await afterResponse();
+    assert.match(first.textContent, /First version/);
+    status = 409;
+    flushSync(() => window.dispatchEvent(Object.assign(new window.Event('keydown'), { key: 'Escape' })));
+    flushSync(() => document.querySelector('main button').click());
+    assert.equal(request.mock.callCount(), 2);
+    const again = document.querySelector('[role=dialog]');
+    assert.doesNotMatch(again.textContent, /First version/);
+    await afterResponse();
+    assert.match(again.textContent, /has changed/);
   });
 
   for (const [file, notice] of [
