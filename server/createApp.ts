@@ -1017,6 +1017,18 @@ export async function startMutaboServer(options: {
     res.json({ filePath: resolved, outputName: out?.outputName });
   });
 
+  // Keep filenames inside archives and processing commands out of persistent history.
+  app.get('/api/results/:jobId/details', (req, res) => {
+    const out = manager.outputs.get(req.params.jobId);
+    res.setHeader('Cache-Control', 'no-store');
+    if (!out || out.result.sensitive || !existsSync(out.outputPath)) {
+      res.status(404).end();
+      return;
+    }
+    const { archiveEntries, commandSummary } = out.result;
+    res.json({ archiveEntries, commandSummary });
+  });
+
   // The history outlives this process, the results it lists may not
   app.post('/api/results/check', (req, res) => {
     const { results } = req.body as { results?: Array<{ jobId?: unknown; savedPath?: unknown }> };

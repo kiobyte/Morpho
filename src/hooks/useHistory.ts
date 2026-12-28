@@ -38,6 +38,8 @@ export interface HistoryRecord {
   result: ConversionResult;
   completedAt: number;
   warningCount?: number;
+  /** May ask a still-running engine for the listing and command, never stored here. */
+  hasDetails?: boolean;
 }
 
 /** Whether a stored entry has everything that the page of the history shows. One that has not would keep the page from opening. */
@@ -79,6 +81,7 @@ function forHistory(record: HistoryRecord, metadataOnly: boolean, index: number)
   const kept = index < HISTORY_WITH_TEXT ? 3000 : 0;
   return {
     ...basic,
+    hasDetails: record.hasDetails === true || Boolean(result.archiveEntries?.length || result.commandSummary) || undefined,
     warningCount: record.warningCount,
     chainFrom: record.chainFrom,
     sourceMetadata: record.sourceMetadata,
@@ -91,6 +94,22 @@ function forHistory(record: HistoryRecord, metadataOnly: boolean, index: number)
       textPreview: result.textPreview?.slice(0, kept) || undefined,
     },
   };
+}
+
+/** Fetch only on inspection. If the job expired the original snapshot is still useful. */
+export async function historyResult(record: HistoryRecord): Promise<ConversionResult> {
+  const { result } = record;
+  if (!record.hasDetails || result.sensitive) return result;
+  try {
+    const response = await fetch(`/api/results/${encodeURIComponent(result.jobId)}/details`, { cache: 'no-store' });
+    if (response.ok) {
+      const { archiveEntries, commandSummary } = await response.json();
+      return { ...result, archiveEntries, commandSummary };
+    }
+  } catch {
+    // The engine may have stopped since the file availability check.
+  }
+  return result;
 }
 
 export function compactHistory(records: HistoryRecord[], metadataOnly = false): HistoryRecord[] {

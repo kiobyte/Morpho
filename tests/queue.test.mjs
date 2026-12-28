@@ -329,6 +329,31 @@ describe('Work in the window', () => {
     assert.ok(!storage.raw.includes('paused'));
   });
 
+  it('fetches details only on inspection of a non-redacted history entry', async (t) => {
+    const storage = historyStorage(t);
+    const { historyResult, loadHistory } = await vite.ssrLoadModule('/src/hooks/useHistory.ts');
+    const details = { archiveEntries: [{ name: 'personal.txt', size: 3, isDir: false }], commandSummary: 'zip personal.txt' };
+    let requests = 0;
+    const state = await mount(t, async (url) => {
+      assert.equal(url, '/api/results/archive/details');
+      requests++;
+      return Response.json(details);
+    });
+    await React.act(() => state.conv.recordResults([], [{ ...resultOf('archive'), ...details }]));
+    await React.act(async () => state.conv.startOver());
+    assert.ok(!storage.raw.includes('personal.txt'));
+    assert.equal(requests, 0);
+    const record = loadHistory().records[0];
+    assert.deepEqual(await historyResult(record), { ...record.result, ...details });
+    assert.ok(!record.result.commandSummary);
+    await React.act(() => state.conv.setMetadataOnly(true));
+    await React.act(() => state.conv.setMetadataOnly(false));
+    assert.ok(!(await historyResult(state.conv.history[0])).archiveEntries);
+    await React.act(() => state.conv.recordResults([], [{ ...resultOf('secret'), ...details, sensitive: true }]));
+    assert.ok(!(await historyResult(state.conv.history[0])).commandSummary);
+    assert.equal(requests, 1);
+  });
+
   it('does not retain previews from protected results even with previews on', async (t) => {
     const storage = historyStorage(t);
     const state = await mount(t);

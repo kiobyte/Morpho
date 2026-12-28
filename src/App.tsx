@@ -4,6 +4,7 @@ import { CheckCircle, Info, WarningCircle, X } from '@phosphor-icons/react';
 import type { FormatCategory, QuickConvertSettings, UploadedFileItem } from '../shared/types';
 import { useTheme } from './hooks/useTheme';
 import { useConverter, type HistoryRecord, type ToastMessage } from './hooks/useConverter';
+import { historyResult } from './hooks/useHistory';
 import { usePipeline } from './hooks/usePipeline';
 import { usePresets } from './hooks/usePresets';
 import { StageCanvas } from './form/StageCanvas';
@@ -104,6 +105,15 @@ export function App() {
         createdAt: record.completedAt,
       },
     });
+    if (record.hasDetails && !conv.metadataOnly) {
+      void historyResult(record).then((full) => {
+        if (full === result || latest.current.conv.metadataOnly) return;
+        // Do not reopen a closed inspector or update a different job.
+        setInspected((current) => current && 'snapshot' in current && current.snapshot.result === result
+          ? { snapshot: { ...current.snapshot, result: full } }
+          : current);
+      });
+    }
   }, []);
 
   // Closing or reloading the window would stop what is running. The app asks in a window of its own, see electron/main.ts

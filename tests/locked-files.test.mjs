@@ -106,6 +106,7 @@ describe('PDFs with a password', () => {
     assert.ok(!(await app.manager.runConversion(clean.id, 'txt')).sensitive);
     const merged = await app.manager.runPdfMerge([clean.id, open.id]);
     assert.equal(merged.sensitive, true);
+    assert.equal((await fetch(`${app.url}/api/results/${merged.jobId}/details`)).status, 404);
     const saved = (await post('/api/pdf/merge', { uploadIds: [clean.id, open.id] })).body.result;
     assert.ok(saved.savedPath);
     const fromPath = (await post('/api/register-paths', {
@@ -133,6 +134,23 @@ describe('PDFs with a password', () => {
     assert.equal(outputs.length, 1);
     assert.equal(outputs[0].sensitive, true);
     assert.match(outputs[0].warnings.join(' '), /文字.*版式/);
+  });
+
+  it('supplies the listing and command for a live ordinary job without caching them', async () => {
+    const zip = new JSZip();
+    zip.file('readme.txt', 'Hello');
+    const source = path.join(work, 'ordinary.zip');
+    await fs.writeFile(source, await zip.generateAsync({ type: 'nodebuffer' }));
+    const [file] = await add(source);
+    const { result } = await convert(file, 'tar');
+    const details = () => fetch(`${app.url}/api/results/${result.jobId}/details`);
+    const response = await details();
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(result.archiveEntries[0].name, 'readme.txt');
+    assert.ok(result.commandSummary);
+    assert.deepEqual(await response.json(), { archiveEntries: result.archiveEntries, commandSummary: result.commandSummary });
+    await app.manager.release(file.id, result.jobId);
+    assert.equal((await details()).status, 404);
   });
 
   it('refuses a changed original before unlocking and blocks direct previews while locked', async () => {
