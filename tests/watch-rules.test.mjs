@@ -6,6 +6,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 
 import { needsReview, withActivity } from '../dist-server/shared/watchActivity.js';
+import { onlyWhatMatters } from '../dist-server/server/engines/mediaStreams.js';
 import { ocrWarnings } from '../dist-server/server/engines/ocrEngine.js';
 import { PresetStore } from '../dist-server/server/engines/presetStore.js';
 import { replaceWithCopy } from '../dist-server/server/engines/safeFiles.js';
@@ -78,7 +79,9 @@ describe('Watch rules', { concurrency: true }, () => {
   });
 
   it('keeps all notices together on the final entry while filtering out failures and stale progress', () => {
-    const notices = ocrWarnings([{ text: 'one' }], 5, ['a track was dropped', 'over the size limit']);
+    const plan = onlyWhatMatters([{ type: 'audio', isDefault: true, label: 'eng' }, { type: 'audio', label: 'zho' }]);
+    assert.match(plan.warnings.join(' '), /zho/);
+    const notices = ocrWarnings([{ text: 'one' }], 5, [...plan.warnings, 'over the size limit']);
     assert.equal(notices.length, 3);
     const item = { ruleId: 'a', sourcePath: 'a.pdf' };
     const activity = withActivity([

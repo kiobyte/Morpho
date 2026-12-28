@@ -117,6 +117,37 @@ describe('Work in the window', () => {
     assert.equal(loadHistory().records.length, 0);
   });
 
+  it('never restores cleared previews when another window changes the policy during a failed write', async (t) => {
+    const storage = historyStorage(t, JSON.stringify([previous]));
+    const state = await mount(t);
+    storage.full = true;
+    await React.act(async () => state.conv.recordResults([], [resultOf('queued')]));
+    assert.equal(state.conv.canRetryHistory, true);
+    storage.full = false;
+    storage.raw = JSON.stringify({ records: [], metadataOnly: true });
+    await React.act(async () => state.conv.retryHistory());
+    assert.ok(!storage.raw.includes('PRIVATE'));
+    assert.equal(state.conv.metadataOnly, true);
+    assert.deepEqual(state.conv.history.map((r) => r.id), ['queued']);
+    storage.raw = JSON.stringify({ records: [], metadataOnly: true });
+    await React.act(async () => state.conv.recordResults([], [resultOf('next')]));
+    assert.deepEqual(JSON.parse(storage.raw).records.map((r) => r.id), ['next']);
+    assert.ok(!storage.raw.includes('PRIVATE'));
+  });
+
+  it('reflects a storage notification even before this window writes again', async (t) => {
+    const storage = historyStorage(t, JSON.stringify([previous]));
+    const state = await mount(t);
+    assert.ok(state.conv.history[0].sourceTextSnippet);
+    storage.raw = JSON.stringify({ records: [], metadataOnly: true });
+    await React.act(async () => {
+      window.dispatchEvent(Object.assign(new window.Event('storage'), { key: historyKey }));
+    });
+    assert.deepEqual(state.conv.history, []);
+    assert.equal(state.conv.metadataOnly, true);
+    assert.equal(storage.writes, 0);
+  });
+
   it('does not overwrite unreadable history and recovers new entries after read access returns', async (t) => {
     const storage = historyStorage(t, JSON.stringify([previous]));
     storage.unreadable = true;
