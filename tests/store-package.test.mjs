@@ -45,6 +45,26 @@ it('distinguishes WACK string matches from new executable names and native launc
   const duplicate = await check('const cmd = 1', [word('cmd')], 'another/app.asar');
   assert.equal(duplicate.status, 1);
   assert.match(duplicate.stderr, /Unexpected WACK source/);
+  const bundle = new JSZip();
+  const pdfium = 'app/resources/app.asar.unpacked/node_modules/%40embedpdf/pdfium/dist/index.cjs';
+  const second = 'app/resources/app.asar.unpacked/node_modules/another/index.cjs';
+  bundle.file(second, 'module.exports = 1').file(pdfium, 'let cmd = 0');
+  await fs.writeFile(messages, word('cmd').replace('app.asar', 'index.cjs'));
+  const trace = async () => {
+    await fs.writeFile(appx, await bundle.generateAsync({ type: 'nodebuffer' }));
+    return spawnSync(process.execPath, ['scripts/trace-store.mjs', appx, messages], { encoding: 'utf8', timeout: 30_000 });
+  };
+  const distinct = await trace();
+  assert.equal(distinct.status, 0, distinct.stderr);
+  assert.ok(distinct.stdout.includes(pdfium));
+  for (const encoding of ['utf8', 'utf16le']) {
+    bundle.file(second, Buffer.from('let cmd = 1', encoding));
+    const collision = await trace();
+    assert.equal(collision.status, 1);
+    assert.ok(collision.stderr.includes(second), collision.stderr);
+  }
+  bundle.remove(pdfium).file(second, 'module.exports = 1');
+  assert.match((await trace()).stderr, /Missing file for WACK result/);
   const shell = await check('const { spawn } = require("child_process"); spawn("PowerShell", args)', [word('PowerShell')]);
   assert.equal(shell.status, 1);
   assert.match(shell.stderr, /command shell/);

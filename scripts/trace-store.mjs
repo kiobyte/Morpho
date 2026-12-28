@@ -121,11 +121,16 @@ if (findings.size) {
     const tokens = findings.get(base);
     if (!tokens || entry.dir) continue;
     const origin = entry.name.replaceAll('\\', '/').replaceAll('%40', '@').toLowerCase();
-    if (seen.has(base) || origin !== (sourcePaths.get(base) ?? 'app/' + base)) {
+    const expected = sourcePaths.get(base) ?? 'app/' + base;
+    const data = await entry.async('nodebuffer');
+    // A basename alone is ambiguous (several packages ship index.cjs). Attribute a finding to
+    // every candidate that contains the reported bytes. Never parse another ASAR as trusted input.
+    if (origin !== expected && ![...tokens].some(token =>
+      ['latin1', 'utf16le'].some(encoding => data.includes(Buffer.from(token, encoding))))) continue;
+    if (seen.has(base) || origin !== expected) {
       review.add('Unexpected WACK source: ' + entry.name);
       continue; // a mismatched entry is a failure and must not be parsed as trusted ASAR input
     }
-    const data = await entry.async('nodebuffer');
     seen.add(base);
     if (base !== 'app.asar') {
       report(entry.name, data, tokens);
