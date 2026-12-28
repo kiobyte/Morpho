@@ -9,6 +9,7 @@ import sharp from 'sharp';
 
 import { detectOcrCapabilities, ocrDetection, writeOcrOutputDocument } from '../dist-server/server/engines/ocrEngine.js';
 import { PdfiumDocument } from '../dist-server/server/engines/pdfiumEngine.js';
+import { ConversionCancelledError } from '../dist-server/server/engines/cancellation.js';
 import { createConverter } from './helpers/convert.mjs';
 
 const TYPED = 'This page was typed on a computer and has real text.';
@@ -78,6 +79,32 @@ describe('Scanned pages', () => {
     const before = c.manager.outputs.size;
     await assert.rejects(c.convert('scan.pdf', pdf, 'txt', { ocrMode: 'force' }), (err) => err === failures[0]);
     assert.deepEqual(pages, [0]);
+    assert.equal(c.manager.outputs.size, before);
+  });
+
+  it('retries busy page cleanup and preserves the OCR error or cancellation on a second failure', async (t) => {
+    const pdf = await pdfOf([{ scan: 'TEST PAGE' }]);
+    const before = c.manager.outputs.size;
+    const remove = fs.rm;
+    let tries = 0;
+    let failure = new Error('recognizer failed');
+    t.mock.method(ocrDetection, 'get', async () => { throw failure; });
+    const log = t.mock.method(console, 'warn', () => {});
+    t.mock.method(fs, 'rm', async (file, options) => {
+      if (path.basename(file).startsWith('pdf-ocr-p') && ++tries !== 2) {
+        throw Object.assign(new Error('busy page'), { code: 'EBUSY' });
+      }
+      return remove(file, options);
+    });
+    const run = () => c.convert('scan.pdf', pdf, 'txt', { ocrMode: 'force' });
+    await assert.rejects(run(), (err) => err === failure);
+    assert.equal(tries, 2);
+    assert.equal(log.mock.callCount(), 0);
+    await assert.rejects(run(), (err) => err === failure);
+    failure = new ConversionCancelledError();
+    await assert.rejects(run(), (err) => err === failure);
+    assert.equal(tries, 10);
+    assert.equal(log.mock.callCount(), 2);
     assert.equal(c.manager.outputs.size, before);
   });
 

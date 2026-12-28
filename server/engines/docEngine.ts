@@ -39,6 +39,7 @@ import { formatSubtitles, parseSubtitles, stripSubtitleMarkup } from './subtitle
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 import { assertSoundZip } from './zipCheck.js';
+import { removeFileWhenFree } from './safeFiles.js';
 
 export interface DocConvertResult {
   outputPath: string;
@@ -679,9 +680,15 @@ async function recognizePdfPages(
         for (const warning of last.warnings) warnings.add(warning);
         texts.set(index, last.text);
         if (!last.text && (await isBlankPage(doc, index))) blank.add(index);
-      } finally {
-        await fs.rm(picture, { force: true, maxRetries: 3 });
+      } catch (error) {
+        // Never replace a page error or cancellation with a secondary cleanup failure.
+        // The engine also sweeps stale temporary files.
+        await removeFileWhenFree(picture).catch((cleanup: NodeJS.ErrnoException) => {
+          console.warn('[Mutabo] Could not remove temporary OCR page', cleanup.code);
+        });
+        throw error;
       }
+      await removeFileWhenFree(picture);
     }
   });
   if (!last) throw new Error('源 PDF 不包含任何有效页面');
