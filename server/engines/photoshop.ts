@@ -239,7 +239,7 @@ export async function photoshopSize(filePath: string): Promise<{ width: number; 
   }
 }
 
-export async function photoshopToTiff(inputPath: string, outputPath: string): Promise<void> {
+export async function photoshopToTiff(inputPath: string, outputPath: string, limitInputPixels?: number): Promise<void> {
   const file = await fs.open(inputPath, 'r');
   try {
     const psd = await readStructure(file);
@@ -247,6 +247,7 @@ export async function photoshopToTiff(inputPath: string, outputPath: string): Pr
     const kind = KINDS[mode];
     if (!kind || psd.channels < kind.colours) throw new Error('这个 Photoshop 文件用的是多通道颜色，请先在 Photoshop 里改成 RGB 再转换');
     if (width === 0 || height === 0 || ![1, 8, 16, 32].includes(depth)) throw new Error(DAMAGED_FILE);
+    if (limitInputPixels && width * height > limitInputPixels) throw new Error('Input image exceeds pixel limit');
     if (width * height > MOST_PIXELS) throw new Error('图片太大，超过 2.6 亿像素，没法转换');
     if (resources.get(VERSION_INFO)?.[4] === 0) {
       throw new Error('这个 Photoshop 文件保存时没有带上合并后的画面。请在 Photoshop 里另存一次，并选上“最大兼容”');

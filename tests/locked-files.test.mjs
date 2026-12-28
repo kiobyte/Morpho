@@ -89,6 +89,37 @@ describe('PDFs with a password', () => {
     assert.ok(await withPdfDocument(bytes, (doc) => doc.pageCount), 'the result opens without a password');
   });
 
+  it('refuses a changed original before unlocking and blocks direct previews while locked', async () => {
+    const file = path.join(work, 'changed.pdf');
+    await fs.copyFile(FIXTURE, file);
+    const [locked] = await add(file);
+    for (const kind of ['preview', 'picture']) {
+      assert.equal((await fetch(`${app.url}/api/${kind}/upload/${locked.id}`)).status, 404);
+    }
+    await fs.appendFile(file, '\n% changed');
+    const response = await post('/api/unlock', { uploadId: locked.id, password: 'open' });
+    assert.equal(response.status, 409);
+    assert.match(response.body.error, /原文件已更改/);
+    assert.equal(app.manager.uploads.get(locked.id).locked, true);
+    await fs.access(file);
+  });
+
+  it('keeps a native PDF separate from its decrypted snapshot even inside the temp directory', async () => {
+    const file = path.join(app.manager.uploadsDir, 'my-original.pdf');
+    await fs.copyFile(FIXTURE, file);
+    await fs.utimes(file, 1, 1);
+    const [locked] = await add(file);
+    const [opened] = await unlock('open', locked);
+    const snapshot = app.manager.uploads.get(opened.id).filePath;
+    assert.notEqual(snapshot, file);
+    assert.equal(opened.nativePath, file);
+    assert.equal((await fetch(app.url + opened.previewUrl)).status, 200);
+    await app.manager.release(opened.id);
+    await app.manager.cleanupStaleTempFiles(86_400_000);
+    await assert.rejects(fs.access(snapshot), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readFile(file), await fs.readFile(FIXTURE));
+  });
+
   it('take a password in any script, and one password for several of them', async () => {
     const [a, b, c] = await add(
       await pdfWithPassword('a.pdf', PASSWORD, ['First of A', 'Second of A']),

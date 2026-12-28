@@ -145,8 +145,10 @@ export function App() {
       if (!(e.ctrlKey || e.metaKey) || isComposing(e)) return;
       if (e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setSearching((v) => !v);
-      } else if (e.key.toLowerCase() === 'z' && !e.shiftKey && !isTyping(e.target) && latest.current.conv.takeBack()) {
+        // Ctrl+K may close the palette, but must never open it behind a dialog.
+        const blocked = layerOpen();
+        setSearching((v) => !blocked && !v);
+      } else if (e.key.toLowerCase() === 'z' && !e.shiftKey && !layerOpen() && !isTyping(e.target) && latest.current.conv.takeBack()) {
         e.preventDefault();
       } else if (e.key === 'Enter' && latest.current.page === 'convert' && !layerOpen()) {
         e.preventDefault();

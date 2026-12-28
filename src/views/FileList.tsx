@@ -3,6 +3,7 @@ import { flushSync } from 'react-dom';
 import { AnimatePresence, Reorder, motion, useIsPresent, usePresenceData } from 'motion/react';
 import { FilePdf, LockSimple, Plus, StackPlus, Trash, Warning, X } from '@phosphor-icons/react';
 import { MERGE_TARGETS } from '../../shared/mediaLimits';
+import { pictureTooLarge } from '../../shared/preview';
 import type { PdfImagePageSize, UploadedFileItem } from '../../shared/types';
 import { isLocked, type Converter, type HistoryRecord } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
@@ -30,6 +31,14 @@ export const isBusy = (item: UploadedFileItem) => item.status === 'converting' |
 /** Where to get what a file looks like, if it looks like anything. The address differs from its preview only in one word. */
 export const pictureOf = (format: string, category: string, previewUrl: string | undefined): string | null =>
   previewUrl && (category === 'image' || category === 'video' || format === 'pdf') ? previewUrl.replace('/api/preview/', '/api/picture/') : null;
+
+/** Skip the same oversized originals in the list and on the wing as in the preview. */
+export function sourcePicture({ sourceFormat, category, previewUrl, size, metadata }: Pick<
+  UploadedFileItem, 'sourceFormat' | 'category' | 'previewUrl' | 'size' | 'metadata'
+>) {
+  if (category !== 'video' && pictureTooLarge(size, metadata)) return null;
+  return pictureOf(sourceFormat, category, previewUrl);
+}
 
 /** What the rows show. It changes with every step of a conversion, the rows themselves do not. */
 const Items = createContext<UploadedFileItem[]>([]);
@@ -252,7 +261,7 @@ const RowContent = memo(function RowContent({ item, onRemove }: { item: Uploaded
   const done = item.status === 'done' && !item.paramsDirty;
   const share = done ? 100 : item.status === 'converting' ? item.progress : 0;
   const change = done && item.result ? describeChange(item.result.sourceSize, item.result.outputSize) : null;
-  const picture = pictureOf(item.sourceFormat, item.category, item.previewUrl);
+  const picture = sourcePicture(item);
   const reason = item.status === 'error' ? (item.error ? said(item.error) : tr('没成功', 'Failed')) : '';
 
   return (

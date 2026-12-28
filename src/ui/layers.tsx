@@ -180,24 +180,29 @@ export function Dialog({
     <AnimatePresence>
       {shown && (
         <motion.div
-          className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-[var(--veil)] p-6"
+          className="fixed inset-0 z-50 grid grid-cols-1 place-items-center overflow-y-auto bg-[var(--veil)] p-6"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0, transition: { duration: 0.12 } }}
           transition={{ duration: 0.16 }}
-          onPointerDown={(e) => e.target === e.currentTarget && onClose()}
+          onPointerDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            e.preventDefault(); // otherwise the backdrop takes focus back from the opener
+            onClose();
+          }}
         >
           <motion.div
             ref={box}
             role="dialog"
             aria-modal="true"
             aria-label={title}
+            tabIndex={-1}
             initial={{ scale: 0.94, y: 22 }}
             animate={{ scale: 1, y: 0 }}
             exit={{ scale: 0.97, y: 8, transition: { duration: 0.12 } }}
             transition={SETTLE}
             style={{ width: `min(${width}px, 100%)` }}
-            className="float rounded-[28px] p-7"
+            className="float min-w-0 rounded-[28px] p-7"
             onKeyDown={keepFocusInside}
           >
             <div className="mb-4 flex items-start justify-between gap-4">

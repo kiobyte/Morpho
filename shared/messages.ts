@@ -62,6 +62,7 @@ const ENGLISH: Record<string, string> = {
   '程序正在关闭，更改未保存': 'The app is closing. Changes were not saved',
   '接口不存在': 'No such address',
   '找不到对应的转换产物': 'The result can no longer be found',
+  '原文件已更改，请重新添加': 'The original file has changed. Add it again',
   '源文件已失效，请重新添加': 'The original file is no longer there. Add it again',
   '未知目标格式: {}': 'Unknown target format: {}',
   '{} 格式不支持转换为 {}': '{} cannot be converted to {}',

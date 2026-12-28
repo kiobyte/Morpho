@@ -12,6 +12,7 @@ import { soundOf, wordsOf } from '../form/looks';
 import { calm, stage } from '../form/stage';
 import { groupTargets, type TargetGroup } from '../form/targets';
 import { plural, said, tr } from '../i18n/lang';
+import { SourcePreview } from '../inspect/SourcePreview';
 import { useAccent } from '../ui/accent';
 import { IconButton } from '../ui/controls';
 import { InstallTool, TOOL_NAMES } from '../ui/InstallTool';
@@ -20,7 +21,7 @@ import { Digits, Swap } from '../ui/motion';
 import { useWindowSize } from '../ui/useWindowSize';
 import { describeChange, describeFile, formatBytes, seconds } from '../utils/formatUtils';
 import { reasonOf } from '../utils/reason';
-import { FileList, isBusy, pictureOf } from './FileList';
+import { FileList, isBusy, pictureOf, sourcePicture } from './FileList';
 import { FormatWheel } from './FormatWheel';
 import { OptionsPanel } from './OptionsPanel';
 import { PresetMenu } from './PresetMenu';
@@ -103,7 +104,7 @@ function useKeepFocus(page: RefObject<HTMLElement | null>, land: string) {
 
 /** What lies on the wing for a file: its picture, its sound, or how it begins. */
 const lookOf = (item: UploadedFileItem): string =>
-  wide(pictureOf(item.sourceFormat, item.category, item.previewUrl)) ??
+  wide(sourcePicture(item)) ??
   (item.category === 'audio' ? soundOf(item.sourceFormat, item.previewUrl, item.size) : wordsOf(item.sourceFormat, item.textSnippet));
 
 function lookOfResult(item: UploadedFileItem): string {
@@ -116,7 +117,7 @@ function lookOfResult(item: UploadedFileItem): string {
     );
   }
   // Until it is there: a picture stays what it was, anything else shows what it is going to be
-  const from = pictureOf(item.sourceFormat, item.category, item.previewUrl);
+  const from = sourcePicture(item);
   return from && ['image', 'video'].includes(categoryOf(item.targetFormat)) ? wide(from)! : wordsOf(item.targetFormat);
 }
 
@@ -208,7 +209,7 @@ function Choose({
   const formats = useMemo(() => groups.flatMap((g) => g.formats), [groups]);
   const target = formats.find((f) => f.id === item.targetFormat);
   const similar = conv.items.filter((i) => i.category === item.category);
-  const facts = [labelOf(item.sourceFormat), formatBytes(item.size), ...describeFile(item.metadata)];
+  const facts = [labelOf(item.sourceFormat), formatBytes(item.size), ...describeFile(item.metadata)].join(tr('，', ', '));
   const mismatch = item.detection?.extensionMismatch;
   const estimates = useEstimates(item, formats);
   const notes = useMemo(() => Object.fromEntries(Object.entries(estimates).map(([format, size]) => [format, tr(`约 ${roughly(size)}`, `about ${roughly(size)}`)])), [estimates]);
@@ -221,7 +222,7 @@ function Choose({
             {item.originalName}
           </h1>
           <p className="truncate text-[13px] text-soft" title={item.detection && tr(item.detection.detailZh, item.detection.detailEn)}>
-            {facts.join(tr('，', ', '))}
+            {facts}
           </p>
           {item.inspectionError && <p className="text-[13px] text-warn">{said(item.inspectionError)}</p>}
           {mismatch && (
@@ -234,6 +235,7 @@ function Choose({
           )}
           {item.chainFrom && <p className="truncate text-[13px] text-soft">{tr(`由 ${item.chainFrom.parentName} 转换而来`, `Made from ${item.chainFrom.parentName}`)}</p>}
         </div>
+        {!item.locked && <SourcePreview item={item} details={facts} />}
         {done && (
           <IconButton label={tr('回到结果', 'Back to the result')} onClick={onBack}>
             <ArrowUUpLeft size={17} />

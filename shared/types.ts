@@ -139,6 +139,7 @@ export interface FileMetadata {
   pages?: number;
   lines?: number;
   chars?: number;
+  snippetTruncated?: boolean;
   entries?: number;
   records?: number;
 }
