@@ -519,6 +519,10 @@ test('Standalone mutabo-cli: formats, info, image convert (crop+target-kb+waterm
     const mergedPdf = path.join(tmpDir, 'merged.pdf');
     await fs.writeFile(p1, await makeSimplePdfBuffer(1));
     await fs.writeFile(p2, await makeSimplePdfBuffer(2));
+    const pdfInfo = JSON.parse((await execFileAsync(process.execPath, [cliScript, 'info', p1, '--json'])).stdout);
+    assert.deepEqual(pdfInfo.requirements.bmp, ['ffmpeg']);
+    assert.deepEqual(pdfInfo.requirements.png, []);
+    assert.match(pdfInfo.limitations.docx, /文字.*版式/);
 
     const mergeOut = await execFileAsync(
       process.execPath,

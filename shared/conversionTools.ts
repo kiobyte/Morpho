@@ -21,9 +21,8 @@ export function requiredTools(source: FormatDefinition, target: string): Convers
   if (source.category === 'video' || source.category === 'audio') return ['ffmpeg'];
   if (['pptx', 'doc', 'odt'].includes(source.id)) return ['libreoffice'];
   const tools: ConversionTool[] = [];
-  if (source.category === 'image') {
-    if (usesImageProgram(source.id, target)) tools.push('ffmpeg');
-    if (['txt', 'md', 'docx'].includes(target)) tools.push('ocr');
-  }
+  // A PDF page and an ordinary image both pass through FFmpeg when encoded as BMP.
+  if ((source.category === 'image' || source.id === 'pdf') && usesImageProgram(source.id, target)) tools.push('ffmpeg');
+  if (source.category === 'image' && ['txt', 'md', 'docx'].includes(target)) tools.push('ocr');
   return tools;
 }

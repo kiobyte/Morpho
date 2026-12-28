@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ConversionResult, UploadedFileItem } from '../../shared/types';
 import { tr } from '../i18n/lang';
 
@@ -86,8 +86,7 @@ interface Snapshot {
 }
 
 /** Older versions stored a bare array. The policy and all redacted records must change in one write. */
-export function loadHistory(): Snapshot {
-  const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+export function loadHistory(raw = localStorage.getItem(HISTORY_STORAGE_KEY)): Snapshot {
   if (raw === null) return { records: [], metadataOnly: false };
   const parsed = JSON.parse(raw);
   const { records, metadataOnly } = Array.isArray(parsed) ? { records: parsed, metadataOnly: false } : parsed;
@@ -98,7 +97,10 @@ export function loadHistory(): Snapshot {
 
 interface State extends Snapshot {
   paused: boolean;
-  unsaved?: boolean;
+  /** Disk snapshot and IDs changed by this window since its last successful write. */
+  raw?: string | null;
+  pending?: Set<string>;
+  replaced?: Set<string>;
   issue?: 'read' | 'save' | 'remove' | 'policy';
   reason?: string;
 }
@@ -109,19 +111,35 @@ function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function initial(): State {
+/** Never replay an old window's copy of the whole list after a clear or privacy change. */
+function readCurrent(previous?: State): State {
+  const paused = previous?.paused ?? false;
+  const pending = previous?.pending;
+  const replaced = previous?.replaced;
   try {
-    const history = loadHistory();
-    if (history.damaged) return { ...history, paused: false, issue: 'read', reason: reason(new SyntaxError()) };
-    return { ...history, paused: false };
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (previous && raw === previous.raw) return previous;
+    const disk = loadHistory(raw);
+    const local = previous?.records.filter((r) => pending?.has(r.id)) ?? [];
+    const kept = disk.records.filter((r) => !pending?.has(r.id) && !replaced?.has(r.id));
+    const current: State = {
+      raw, paused, pending, replaced, metadataOnly: disk.metadataOnly,
+      records: compactHistory([...local, ...kept], disk.metadataOnly),
+    };
+    if (disk.damaged) return { ...current, issue: 'read', reason: reason(new SyntaxError()) };
+    if (pending?.size) return { ...current, issue: 'save', reason: previous?.reason };
+    return current;
   } catch (error) {
-    // Until the old policy is known, keep only basic information about new results in memory.
-    return { records: [], metadataOnly: true, paused: false, issue: 'read', reason: reason(error) };
+    // Until the policy can be read, no preview may be added or old record overwritten.
+    return {
+      records: compactHistory(previous?.records ?? [], true), metadataOnly: true,
+      paused, pending, replaced, issue: 'read', reason: reason(error),
+    };
   }
 }
 
 export function useHistory() {
-  const [state, setState] = useState(initial);
+  const [state, setState] = useState(() => readCurrent());
   // Several workers can finish before React renders. Commit once, outside React's replayable updaters.
   const latest = useRef(state);
   const update = useCallback((next: State) => {
@@ -129,77 +147,85 @@ export function useHistory() {
     setState(next);
   }, []);
 
-  const commit = useCallback((records: HistoryRecord[], metadataOnly: boolean, operation: 'save' | 'remove' | 'policy') => {
-    const current = latest.current;
-    const next = { records: compactHistory(records, metadataOnly), metadataOnly, paused: current.paused };
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === HISTORY_STORAGE_KEY || event.key === null) update(readCurrent(latest.current));
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, [update]);
+
+  const commit = useCallback((current: State, records: HistoryRecord[], metadataOnly: boolean, operation: 'save' | 'remove' | 'policy') => {
+    const next = {
+      records: operation === 'policy' ? compactHistory(records, metadataOnly) : records,
+      metadataOnly, paused: current.paused,
+    };
+    let raw: string | null;
     try {
-      if (!next.records.length && !metadataOnly) localStorage.removeItem(HISTORY_STORAGE_KEY);
-      else localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify({ records: next.records, metadataOnly }));
+      raw = !next.records.length && !metadataOnly ? null : JSON.stringify({ records: next.records, metadataOnly });
+      if (raw === null) localStorage.removeItem(HISTORY_STORAGE_KEY);
+      else localStorage.setItem(HISTORY_STORAGE_KEY, raw);
     } catch (error) {
-      // An output still exists if recording it fails. A deletion or a change of privacy mode did not happen.
-      const keep = operation === 'save' ? next : current;
-      const issue = operation !== 'save' && current.issue === 'read' ? 'read' : operation;
+      // Keep completed jobs in memory. Only commit deletion and policy changes after they reach disk.
       update({
-        ...keep, issue, reason: reason(error),
-        unsaved: operation === 'save' || current.unsaved,
-        paused: keep.paused || (operation === 'policy' && metadataOnly),
+        ...current,
+        issue: current.issue === 'read' ? 'read' : operation,
+        reason: reason(error),
+        paused: current.paused || (operation === 'policy' && metadataOnly),
       });
       return;
     }
-    update(next);
+    update({ ...next, raw });
   }, [update]);
 
   const addHistory = useCallback((added: HistoryRecord[], replaces?: string) => {
-    const current = latest.current;
-    if (!added.length || current.paused) return;
-    const records = [...added, ...current.records.filter((r) => r.id !== replaces)];
-    if (current.issue === 'read') update({ ...current, records: compactHistory(records, true) });
-    else commit(records, current.metadataOnly, 'save');
+    if (!added.length || latest.current.paused) return;
+    const current = readCurrent(latest.current);
+    const records = compactHistory([...added, ...current.records.filter((r) => r.id !== replaces)], current.metadataOnly);
+    const pending = new Set(records.filter((r, i) => i < added.length || current.pending?.has(r.id)).map((r) => r.id));
+    const replaced = new Set(current.replaced);
+    if (replaces) {
+      if (!current.pending?.has(replaces)) replaced.add(replaces);
+    }
+    const staged = { ...current, records, pending, replaced };
+    if (current.issue === 'read') update(staged);
+    else commit(staged, records, current.metadataOnly, 'save');
   }, [commit, update]);
 
   const retryHistory = useCallback(() => {
-    const current = latest.current;
-    if (current.issue === 'read') {
-      let old: Snapshot;
-      try {
-        old = loadHistory();
-      } catch (error) {
-        update({ ...current, reason: reason(error) });
-        return;
-      }
-      if (old.damaged) {
-        update({ ...current, reason: reason(new SyntaxError()) });
-        return;
-      }
-      const restored = new Set(old.records.map((r) => r.id));
-      const added = current.records.filter((r) => !restored.has(r.id));
-      if (!added.length) update({ ...old, paused: current.paused });
-      else commit([...added, ...old.records], old.metadataOnly, 'save');
-    } else if (current.unsaved) commit(current.records, current.metadataOnly, 'save');
+    const current = readCurrent(latest.current);
+    if (current.issue === 'read' || !current.pending?.size) update(current);
+    else commit(current, current.records, current.metadataOnly, 'save');
   }, [commit, update]);
 
   const setHistoryPaused = useCallback((paused: boolean) => update({ ...latest.current, paused }), [update]);
   const setMetadataOnly = useCallback((metadataOnly: boolean) => {
-    const current = latest.current;
-    if (current.issue !== 'read') commit(current.records, metadataOnly, 'policy');
-  }, [commit]);
-  const clearHistory = useCallback(() => commit([], latest.current.metadataOnly, 'remove'), [commit]);
+    const current = readCurrent(latest.current);
+    if (current.issue === 'read') update(current);
+    else commit(current, current.records, metadataOnly, 'policy');
+  }, [commit, update]);
+  const clearHistory = useCallback(() => {
+    const current = readCurrent(latest.current);
+    if (current.issue === 'read' && latest.current.issue !== 'read') update(current);
+    else commit(current, [], current.metadataOnly, 'remove');
+  }, [commit, update]);
   const removeHistory = useCallback((id: string) => {
-    const current = latest.current;
-    if (current.issue !== 'read') commit(current.records.filter((r) => r.id !== id), current.metadataOnly, 'remove');
-  }, [commit]);
+    const current = readCurrent(latest.current);
+    if (current.issue === 'read') update(current);
+    else commit(current, current.records.filter((r) => r.id !== id), current.metadataOnly, 'remove');
+  }, [commit, update]);
 
   const messages = {
-    read: tr('无法读取原记录。新记录仅暂存于本次会话。', 'Cannot read history. New entries are held in memory only.'),
+    read: tr('无法完整读取原记录。新记录仅暂存于本次会话。', 'Cannot read all of the history. New entries are held in memory only.'),
     save: tr('转换记录未保存，关闭后可能丢失。', 'History was not saved. New entries may be lost on exit.'),
     remove: tr('未能删除记录，请重新操作。', 'Could not delete history. Try deleting again.'),
     policy: tr('隐私设置未保存，原记录未更改。请在设置中重试。', 'Privacy setting was not saved. Existing records are unchanged. Retry in Settings.'),
   };
-  const message = state.issue && [messages[state.issue], state.unsaved && state.issue !== 'save' && messages.save, state.reason].filter(Boolean).join(' ');
+  const message = state.issue && [messages[state.issue], state.pending?.size && state.issue !== 'save' && state.issue !== 'read' && messages.save, state.reason].filter(Boolean).join(' ');
   return {
     history: state.records, historyPaused: state.paused, metadataOnly: state.metadataOnly,
     historyError: message,
-    historyUnreadable: state.issue === 'read', canRetryHistory: state.issue === 'read' || Boolean(state.unsaved),
+    historyUnreadable: state.issue === 'read', canRetryHistory: state.issue === 'read' || Boolean(state.pending?.size),
     addHistory, clearHistory, removeHistory, retryHistory, setMetadataOnly, setHistoryPaused,
   };
 }
