@@ -52,7 +52,7 @@ export function App() {
   const [pasting, setPasting] = useState(false);
   const [searching, setSearching] = useState(false);
   const [inspected, setInspected] = useState<{ id: string } | { snapshot: UploadedFileItem } | null>(null);
-  const [quick, setQuick] = useState<QuickConvertSettings>({ enabled: true, shortcut: 'Alt+Q', holdMode: 'smart', registered: false });
+  const [quick, setQuick] = useState<QuickConvertSettings>({ enabled: false, shortcut: 'Alt+Q', holdMode: 'smart', registered: false });
   const [sound, setSoundState] = useState(soundEngine.enabled);
 
   const conv = useConverter();
@@ -188,15 +188,17 @@ export function App() {
       .catch(() => {});
   }, []);
 
-  // What the quick-convert window did
+  // What the quick-convert window did, and files from the menu of File Explorer
   useEffect(() => {
     const desktop = window.mutaboDesktop;
     if (!desktop) return;
-    desktop.getQuickSettings().then(setQuick).catch(() => {});
+    desktop.getQuickSettings().then(setQuick).catch(() => {
+      latest.current.conv.showToast(tr('读不到快转盘设置，请检查权限', 'Could not read quick wheel settings. Check permissions.'), 'error');
+    });
     const stopPaths = desktop.onLoadNativePaths((paths) => {
       if (paths.length === 0) return;
       setPage('convert');
-      void latest.current.conv.addFiles({ paths });
+      void latest.current.conv.addFiles({ paths, mayBeFolders: true });
     });
     const stopConverted = desktop.onQuickConverted(({ files, results }) => latest.current.conv.recordResults(files, results));
     return () => {
@@ -263,7 +265,9 @@ export function App() {
             onSound={changeSound}
             quick={quick}
             onQuick={async (patch) => {
-              const updated = await window.mutaboDesktop?.updateQuickSettings(patch);
+              const updated = await window.mutaboDesktop?.updateQuickSettings(patch).catch(() => {
+                conv.showToast(tr('无法保存快转盘设置，请检查权限后重试', 'Could not save quick wheel settings. Check permissions and retry.'), 'error');
+              });
               if (!updated) return;
               setQuick(updated);
               if (updated.enabled && updated.registered === false) {

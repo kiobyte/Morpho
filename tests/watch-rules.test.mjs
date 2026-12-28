@@ -19,6 +19,17 @@ const list = (dir) => fs.readdir(dir).catch(() => []);
 const count = async (dir) => (await list(dir)).length;
 const exists = (file) => fs.access(file).then(() => true, () => false);
 
+// Simulate a crash without flushing the watcher. A live save can rename a .tmp between readdir and
+// copyFile. Only committed files survive a restart. Read the journal before a snapshot can replace it.
+async function copyWatchState(store, target) {
+  await fs.mkdir(target, { recursive: true });
+  for (const suffix of ['.jsonl', '.json']) {
+    for (const name of await fs.readdir(store)) {
+      if (name.endsWith(suffix)) await fs.copyFile(path.join(store, name), path.join(target, name));
+    }
+  }
+}
+
 /** Watches the watcher: `calls` holds every file or folder below `dir` it asks about, and `answer` lets it have to wait. */
 const observed = new Map();
 for (const name of ['stat', 'readdir']) {
@@ -199,7 +210,7 @@ describe('Watch rules', { concurrency: true }, () => {
       fs.rename(at('mine.png'), at('yours.png')),
       fs.rename(at('taken.png'), at('free.png')),
       fs.rename(at('trip', 'day1'), at('trip', 'day2')),
-      fs.writeFile(at('edited.png'), await color('#f00')).then(() => fs.rename(at('edited.png'), at('edited2.png'))),
+      color('#f00').then((red) => fs.writeFile(at('edited.png'), red)).then(() => fs.rename(at('edited.png'), at('edited2.png'))),
       fs.copyFile(at('both.png'), at('copy.png')),
     ]);
     const after = ['both.webp', 'copy.webp', 'edited2.webp', 'free (1).webp', 'free.webp', 'late.webp', 'mine.webp', 'trip/b.webp', 'trip/day2/x.webp', 'trip/day2/y.webp', '假期.webp'];
@@ -366,7 +377,7 @@ describe('Watch rules', { concurrency: true }, () => {
     await Promise.all(Array.from({ length: 20 }, (_, i) => fs.writeFile(path.join(watchDir, `${i}.png`), png)));
     let done = 0;
     await new Promise((resolve) => watcher.events.on('activity', (e) => e.status === 'done' && ++done === 20 && resolve()));
-    await fs.cp(store, path.join(path.dirname(store), 'sudden-later'), { recursive: true }); // the disk as it is at this moment
+    await copyWatchState(store, path.join(path.dirname(store), 'sudden-later'));
     await watcher.dispose();
     const { watcher: next } = await openManager('sudden-later');
     await sleep(5000);
@@ -462,7 +473,7 @@ describe('Watch rules', { concurrency: true }, () => {
     assert.ok(await until(async () => (await list(out)).includes('last.webp')));
     await sleep(700);
     const copy = await folder('store', 'same-name-killed');
-    await fs.cp(store, copy, { recursive: true });
+    await copyWatchState(store, copy);
     const memory = JSON.parse(await fs.readFile(path.join(copy, 'watch-files.json'), 'utf8'));
     memory[0].files = memory[0].files.filter(([name]) => name !== 'last.png');
     await fs.writeFile(path.join(copy, 'watch-files.json'), JSON.stringify(memory));

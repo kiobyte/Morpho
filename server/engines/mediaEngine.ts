@@ -1,3 +1,5 @@
+import { ConversionCancelledError } from './cancellation.js';
+import { readProbe, type ProbeResult } from './probe.js';
 import { MissingToolError } from './missingTool.js';
 import { startProgram, versionOf } from './startProgram.js';
 import fs from 'node:fs/promises';
@@ -9,11 +11,13 @@ import { Detection } from './detection.js';
 import {
   resolveBinaryWithSource,
   resolveFfmpegCommand,
-  resolveFfprobeCommand,
   type FfmpegSourceKind,
 } from './ffmpegLocator.js';
 import { REMUX_TARGETS, fitAudioBitrate, fitSampleRate, videoCodecsFor } from '../../shared/mediaLimits.js';
-import { canCopyVideo, hevcContainerArgs, planStreams, probeStreams } from './mediaStreams.js';
+import { editedSize, pictureFilters, volumeFilters } from './mediaEdits.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, onlyWhatMatters, planStreams, streamsOf } from './mediaStreams.js';
+import { chooseVideoEncoder, efficiencyOf, type VideoEncoder, type VideoRate } from './videoEncoder.js';
+import { leastMegabytes, lowerRate, planSize } from './videoSize.js';
 
 export interface MediaConvertResult {
   outputPath: string;
@@ -23,12 +27,7 @@ export interface MediaConvertResult {
   commandSummary?: string;
 }
 
-export class ConversionCancelledError extends Error {
-  constructor(message = '转换任务已由用户取消') {
-    super(message);
-    this.name = 'ConversionCancelledError';
-  }
-}
+export { ConversionCancelledError };
 
 interface FfmpegDetection {
   available: boolean;
@@ -41,7 +40,7 @@ export const ffmpegDetection = new Detection<FfmpegDetection>(findFfmpeg, { avai
 export const hwEncoderDetection = new Detection<HardwareEncoderInfo[]>(findHardwareEncoders, [], () => true);
 
 /** Not every FFmpeg can convert the colors of HDR videos; the one that the app installs can. */
-const toneMappingDetection = new Detection<boolean>(findToneMapping, false, () => true);
+export const toneMappingDetection = new Detection<boolean>(findToneMapping, false, () => true);
 
 export function resetFfmpegCache(): void {
   ffmpegDetection.reset();
@@ -60,11 +59,11 @@ async function findFfmpeg(): Promise<FfmpegDetection> {
 
 function findToneMapping(): Promise<boolean> {
   return new Promise((resolve) => {
-    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-filters'], { timeout: 30_000 });
+    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-filters'], { timeout: 30_000, killSignal: 'SIGKILL' });
     let out = '';
     proc.stdout.on('data', (d) => (out += d.toString()));
     proc.on('error', () => resolve(false));
-    proc.on('close', () => resolve(/ zscale /.test(out) && / tonemap /.test(out)));
+    proc.on('close', (code) => resolve(code === 0 && !proc.killed && / zscale /.test(out) && / tonemap /.test(out)));
   });
 }
 
@@ -94,22 +93,10 @@ async function probeHardwareEncoderUsable(encoderName: string): Promise<boolean>
         'null',
         '-',
       ],
-      { windowsHide: true }
+      { timeout: 3500, killSignal: 'SIGKILL' }
     );
-    const timer = setTimeout(() => {
-      try {
-        proc.kill();
-      } catch {}
-      resolve(false);
-    }, 3500);
-    proc.on('error', () => {
-      clearTimeout(timer);
-      resolve(false);
-    });
-    proc.on('close', (code) => {
-      clearTimeout(timer);
-      resolve(code === 0);
-    });
+    proc.on('error', () => resolve(false));
+    proc.on('close', (code) => resolve(code === 0 && !proc.killed));
   });
 }
 
@@ -119,11 +106,11 @@ async function findHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
 
   // First inspect ffmpeg -encoders list so we only probe encoders compiled into this binary
   const encoderListText = await new Promise<string>((resolve) => {
-    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-encoders'], { windowsHide: true });
+    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-encoders'], { timeout: 30_000, killSignal: 'SIGKILL' });
     let out = '';
     proc.stdout.on('data', (d) => (out += d.toString()));
     proc.on('error', () => resolve(''));
-    proc.on('close', () => resolve(out));
+    proc.on('close', (code) => resolve(code === 0 && !proc.killed ? out : ''));
   });
 
   const specs: Array<{
@@ -183,51 +170,35 @@ async function findHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
   return found;
 }
 
-/** A file on a slow share takes its time, but a program that never ends must not hold up everything. */
-export const PROBE_TIME_LIMIT_MS = 20_000;
+export async function probeMediaMetadata(filePath: string, signal?: AbortSignal): Promise<FileMetadata | undefined> {
+  const parsed = await readProbe(filePath, 'metadata', signal);
+  return parsed && metadataOf(parsed);
+}
 
-export async function probeMediaMetadata(filePath: string): Promise<FileMetadata | undefined> {
-  return new Promise((resolve) => {
-    const proc = startProgram(
-      resolveFfprobeCommand(),
-      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
-      { windowsHide: true, timeout: PROBE_TIME_LIMIT_MS }
-    );
-    let out = '';
-    proc.stdout.on('data', (d) => (out += d.toString()));
-    proc.on('error', () => resolve(undefined));
-    proc.on('close', (code) => {
-      if (code !== 0 || !out.trim()) return resolve(undefined);
-      try {
-        const parsed = JSON.parse(out);
-        const streams: Array<Record<string, unknown>> = parsed.streams || [];
-        const vStream = streams.find((s) => s.codec_type === 'video');
-        const aStream = streams.find((s) => s.codec_type === 'audio');
-        const fmt = parsed.format || {};
+export function metadataOf(parsed: ProbeResult): FileMetadata {
+  const { streams } = parsed;
+  const vStream = streams.find((s) => s.codec_type === 'video');
+  const aStream = streams.find((s) => s.codec_type === 'audio');
+  const fmt = parsed.format || {};
 
-        let fps: number | undefined;
-        if (typeof vStream?.avg_frame_rate === 'string' && vStream.avg_frame_rate.includes('/')) {
-          const [n, d] = vStream.avg_frame_rate.split('/').map(Number);
-          if (d > 0) fps = Math.round((n / d) * 100) / 100;
-        }
+  let fps: number | undefined;
+  if (typeof vStream?.avg_frame_rate === 'string' && vStream.avg_frame_rate.includes('/')) {
+    const [n, d] = vStream.avg_frame_rate.split('/').map(Number);
+    if (d > 0) fps = Math.round((n / d) * 100) / 100;
+  }
 
-        resolve({
-          width: vStream?.width ? Number(vStream.width) : undefined,
-          height: vStream?.height ? Number(vStream.height) : undefined,
-          duration: fmt.duration ? Math.round(Number(fmt.duration) * 100) / 100 : undefined,
-          fps,
-          videoCodec: typeof vStream?.codec_name === 'string' ? vStream.codec_name.toUpperCase() : undefined,
-          audioCodec: typeof aStream?.codec_name === 'string' ? aStream.codec_name.toUpperCase() : undefined,
-          bitrate: fmt.bit_rate ? Math.round(Number(fmt.bit_rate) / 1000) : undefined,
-          sampleRate: aStream?.sample_rate ? Number(aStream.sample_rate) : undefined,
-          channels: aStream?.channels ? Number(aStream.channels) : undefined,
-          format: typeof fmt.format_name === 'string' ? fmt.format_name.split(',')[0].toUpperCase() : undefined,
-        });
-      } catch {
-        resolve(undefined);
-      }
-    });
-  });
+  return {
+    width: vStream?.width ? Number(vStream.width) : undefined,
+    height: vStream?.height ? Number(vStream.height) : undefined,
+    duration: fmt.duration ? Math.round(Number(fmt.duration) * 100) / 100 : undefined,
+    fps,
+    videoCodec: typeof vStream?.codec_name === 'string' ? vStream.codec_name.toUpperCase() : undefined,
+    audioCodec: typeof aStream?.codec_name === 'string' ? aStream.codec_name.toUpperCase() : undefined,
+    bitrate: fmt.bit_rate ? Math.round(Number(fmt.bit_rate) / 1000) : undefined,
+    sampleRate: aStream?.sample_rate ? Number(aStream.sample_rate) : undefined,
+    channels: aStream?.channels ? Number(aStream.channels) : undefined,
+    format: typeof fmt.format_name === 'string' ? fmt.format_name.split(',')[0].toUpperCase() : undefined,
+  };
 }
 
 function parseTimeSeconds(str: string): number {
@@ -240,24 +211,26 @@ export async function runFfmpeg(
   args: string[],
   durationSec?: number,
   onProgress?: (pct: number, msg: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cwd?: string
 ): Promise<void> {
   if (signal?.aborted) {
     throw new ConversionCancelledError();
   }
 
   return new Promise((resolve, reject) => {
-    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', ...args], { windowsHide: true });
+    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', ...args], { windowsHide: true, cwd });
     let stderrTail = '';
-    let aborted = false;
-
+    // This process owns only a temporary output. A graceful quit can wait forever on a blocked input.
     const onAbort = () => {
-      aborted = true;
       try {
-        proc.kill();
-      } catch {}
+        proc.kill('SIGKILL');
+      } catch (err) {
+        reject(err);
+      }
     };
     signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
 
     proc.stderr.on('data', (chunk) => {
       const str = chunk.toString();
@@ -266,20 +239,21 @@ export async function runFfmpeg(
         const cur = parseTimeSeconds(str);
         if (cur > 0) {
           const pct = Math.min(96, Math.max(8, Math.round((cur / durationSec) * 100)));
-          onProgress(pct, `FFmpeg 转码中 ${cur.toFixed(1)}s / ${durationSec.toFixed(1)}s`);
+          const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+          onProgress(pct, `已处理 ${clock(cur)}，共 ${clock(durationSec)}`);
         }
       }
     });
 
     proc.on('error', (err) => {
       signal?.removeEventListener('abort', onAbort);
-      if (aborted) reject(new ConversionCancelledError());
+      if (proc.pid !== undefined) reject(err);
       else if ((err as NodeJS.ErrnoException).code === 'ENOENT') reject(new MissingToolError('ffmpeg'));
       else reject(new MissingToolError('ffmpeg', true)); // there, but Windows cannot start it
     });
     proc.on('close', (code) => {
       signal?.removeEventListener('abort', onAbort);
-      if (aborted || signal?.aborted) {
+      if (signal?.aborted) {
         reject(new ConversionCancelledError());
       } else if (code === 0) {
         resolve();
@@ -294,7 +268,7 @@ export async function runFfmpeg(
 }
 
 /** FFmpeg converts as much of half a file as there is, and calls that a success. */
-function cutShort(expected: number | undefined, actual: number | undefined): string[] {
+export function cutShort(expected: number | undefined, actual: number | undefined): string[] {
   if (!expected || !actual || expected - actual < Math.max(1, expected * 0.05)) return [];
   return [`结果只有 ${Math.round(actual)} 秒，原文件标明有 ${Math.round(expected)} 秒：它可能没有下载完整，或者中间有损坏`];
 }
@@ -330,50 +304,15 @@ function scaleTo(size: number): string {
  * Brings the bright colors of an HDR video down to what an ordinary screen shows. Without it the numbers are taken for
  * ordinary ones, and the picture turns grey and pale.
  */
-const toneMapping = (transfer: string): string =>
+export const toneMapping = (transfer: string): string =>
   `zscale=tin=${transfer}:pin=bt2020:min=bt2020nc:t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,` +
   'tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p';
 
+const sizeText = (bytes: number): string =>
+  bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${Math.round((bytes / 1024 / 1024) * 10) / 10} MB`;
+
 /** Formats that can hold a cover picture, in the form FFmpeg writes it. */
 const COVER_FORMATS = new Set(['mp3', 'm4a', 'flac', 'aiff']);
-
-function selectHardwareEncoder(
-  requestedAccel: ConversionOptions['hardwareAccel'],
-  desiredCodec: 'h264' | 'h265' | 'av1',
-  available: HardwareEncoderInfo[]
-): { vendor: 'nvenc' | 'qsv' | 'amf'; encoder: string; label: string } | null {
-  if (!requestedAccel || requestedAccel === 'cpu') return null;
-
-  const matchingVendors =
-    requestedAccel === 'auto'
-      ? available
-      : available.filter((hw) => hw.vendor === requestedAccel);
-
-  for (const hw of matchingVendors) {
-    if (!hw.codecs.includes(desiredCodec)) continue;
-    const prefix = desiredCodec === 'h265' ? 'hevc' : desiredCodec;
-    return {
-      vendor: hw.vendor,
-      encoder: `${prefix}_${hw.vendor}`,
-      label: hw.label,
-    };
-  }
-  return null;
-}
-
-function buildHwEncoderArgs(
-  hw: { vendor: 'nvenc' | 'qsv' | 'amf'; encoder: string },
-  crf: number
-): string[] {
-  if (hw.vendor === 'nvenc') {
-    return ['-c:v', hw.encoder, '-preset', 'p4', '-rc', 'vbr', '-cq', String(crf), '-b:v', '0', '-pix_fmt', 'yuv420p'];
-  }
-  if (hw.vendor === 'qsv') {
-    return ['-c:v', hw.encoder, '-global_quality', String(crf), '-pix_fmt', 'nv12'];
-  }
-  // AMD AMF
-  return ['-c:v', hw.encoder, '-rc', 'cqp', '-qp_i', String(crf), '-qp_p', String(crf + 2), '-pix_fmt', 'yuv420p'];
-}
 
 const LOSSY_48K_FORMATS = new Set(['mp3', 'mp2', 'ac3', 'wma', 'ogg']);
 const STEREO_FORMATS = new Set(['mp3', 'mp2', 'wma']);
@@ -381,25 +320,43 @@ const STEREO_FORMATS = new Set(['mp3', 'mp2', 'wma']);
 /** libopus refuses the "5.1(side)" layout that AC-3 and DTS tracks use. */
 const OPUS_LAYOUTS = 'aformat=channel_layouts=7.1|5.1|stereo|mono';
 
-/** Audio encoder settings of each video container, for one track or, without a number, for whatever FFmpeg picks. */
-function videoAudioArgs(target: string, track?: number): string[] {
+/** Below this a single channel sounds better than two poor ones. */
+const LEAST_STEREO_KBPS = 64;
+
+interface SoundWish {
+  /** Of which track; without it, of whatever FFmpeg picks. */
+  track?: number;
+  /** Instead of the usual bit rate. */
+  kbps?: number;
+  filters?: string[];
+}
+
+/** Audio encoder settings of each video container. */
+function videoAudioArgs(target: string, { track, kbps, filters = [] }: SoundWish = {}): string[] {
   const at = track === undefined ? '' : `:${track}`;
-  const encode = (codec: string, bitrate: string) => [`-c:a${at}`, codec, `-b:a${at}`, bitrate];
+  const encode = (codec: string, usual: number, more: string[] = []) => {
+    const chain = [...filters, ...(target === 'webm' ? [OPUS_LAYOUTS] : [])];
+    return [
+      ...[`-c:a${at}`, codec, `-b:a${at}`, `${kbps ?? usual}k`, ...more],
+      ...(kbps && kbps < LEAST_STEREO_KBPS ? ['-ac', '1'] : []),
+      ...(chain.length > 0 ? [`-filter:a${at}`, chain.join(',')] : []),
+    ];
+  };
   switch (target) {
     case 'webm':
-      return [...encode('libopus', '128k'), `-filter:a${at}`, OPUS_LAYOUTS];
+      return encode('libopus', 128);
     case 'avi':
-      return encode('libmp3lame', '192k');
+      return encode('libmp3lame', 192);
     case 'flv':
-      return [...encode('aac', '128k'), '-ar', '44100'];
+      return encode('aac', 128, ['-ar', '44100']);
     case 'wmv':
-      return [...encode('wmav2', '128k'), '-ac', '2'];
+      return encode('wmav2', 128, ['-ac', '2']);
     case 'ogv':
-      return [`-c:a${at}`, 'libvorbis', `-q:a${at}`, '4'];
+      return kbps ? encode('libvorbis', kbps) : [`-c:a${at}`, 'libvorbis', `-q:a${at}`, '4', ...(filters.length > 0 ? [`-filter:a${at}`, filters.join(',')] : [])];
     case '3gp':
-      return [...encode('aac', '96k'), '-ar', '44100', '-ac', '2'];
+      return encode('aac', 96, ['-ar', '44100', '-ac', '2']);
     default:
-      return encode('aac', '160k');
+      return encode('aac', 160);
   }
 }
 
@@ -415,7 +372,9 @@ export async function convertMedia(
 ): Promise<MediaConvertResult> {
   if (signal?.aborted) throw new ConversionCancelledError();
 
-  const [meta, streams] = await Promise.all([probeMediaMetadata(inputPath), probeStreams(inputPath)]);
+  const probe = await readProbe(inputPath, 'streams', signal);
+  const meta = metadataOf(probe);
+  const streams = streamsOf(probe);
   const duration = meta?.duration;
   const audioTracks = streams.filter((st) => st.type === 'audio').length;
   const hdr = streams.find((st) => st.type === 'video' && !st.isCover)?.hdr;
@@ -427,7 +386,7 @@ export async function convertMedia(
       ? ['这是 HDR 视频，颜色已转换成普通屏幕能正常显示的样子']
       : ['这是 HDR 视频，电脑上的 FFmpeg 不能转换它的颜色，画面可能偏灰。到“设置”里装上转换用的组件再转一次就好了'];
 
-  onProgress?.(10, `正在初始化 FFmpeg (${sourceFormat.toUpperCase()} -> ${targetFormat.toUpperCase()})`);
+  onProgress?.(10, '正在准备');
 
   const inputTrimArgs: string[] = [];
   if (
@@ -449,6 +408,8 @@ export async function convertMedia(
   }
   /** What the progress is measured against. */
   const outputDuration = duration && Math.min(options.trimEnd || duration, duration) - (options.trimStart || 0);
+  const edits = pictureFilters(options);
+  const volume = volumeFilters(options);
 
   // Case 1: Video / APNG -> Keyframe Image (PNG / JPG / BMP / TIFF / AVIF / ICO)
   if (['png', 'jpg', 'bmp', 'tiff', 'avif', 'ico'].includes(targetFormat)) {
@@ -472,7 +433,8 @@ export async function convertMedia(
       }
       const { convertImage } = await import('./imageEngine.js');
       const short = resolutionHeight(options.resolution);
-      const { width, height } = await sharp(frame).metadata();
+      const taken = await sharp(frame).metadata();
+      const { width, height } = editedSize(taken.width, taken.height, options);
       const isLarger = short !== null && Math.min(width, height) > short;
       const sized = !isLarger || options.width || options.height ? options : { ...options, [width < height ? 'width' : 'height']: short };
       const res = await convertImage(frame, 'png', targetFormat, outputPath, sized, tempDir, onProgress, signal);
@@ -494,12 +456,12 @@ export async function convertMedia(
     const fps = options.fps && options.fps > 0 ? options.fps : 15;
     const targetH = animationHeight(options.resolution);
     const palettePath = path.join(tempDir, `palette-${Date.now()}-${nanoid(6)}.png`);
-    const vf = [`fps=${fps}`, `${scaleTo(targetH)}:flags=lanczos`, ...sdr].join(',');
+    const vf = [`fps=${fps}`, ...edits, `${scaleTo(targetH)}:flags=lanczos`, ...sdr].join(',');
 
     try {
-      onProgress?.(25, '第 1 阶段: 生成最佳色彩调色板 (palettegen)');
+      onProgress?.(25, '正在挑选颜色');
       await runFfmpeg(['-y', ...inputTrimArgs, '-i', inputPath, '-vf', `${vf},palettegen`, palettePath], undefined, undefined, signal);
-      onProgress?.(55, '第 2 阶段: 应用调色板合成高清动图 (paletteuse)');
+      onProgress?.(55, '正在画成动图');
       await runFfmpeg(
         [
           '-y',
@@ -521,7 +483,7 @@ export async function convertMedia(
     }
 
     onProgress?.(100, '高清调色板 GIF 生成完成');
-    const outMeta = await probeMediaMetadata(outputPath);
+    const outMeta = await probeMediaMetadata(outputPath, signal);
     return {
       outputPath,
       engineUsed: 'FFmpeg (2-Pass PaletteGen)',
@@ -535,7 +497,7 @@ export async function convertMedia(
   if (targetFormat === 'webp' || targetFormat === 'apng') {
     const fps = options.fps && options.fps > 0 ? options.fps : 15;
     const targetH = animationHeight(options.resolution);
-    const vf = [`fps=${fps}`, `${scaleTo(targetH)}:flags=lanczos`, ...sdr].join(',');
+    const vf = [`fps=${fps}`, ...edits, `${scaleTo(targetH)}:flags=lanczos`, ...sdr].join(',');
     const args =
       targetFormat === 'webp'
         ? [
@@ -558,7 +520,7 @@ export async function convertMedia(
 
     await runFfmpeg(args, outputDuration, onProgress, signal);
     onProgress?.(100, `${targetFormat.toUpperCase()} 动图编码完成`);
-    const outMeta = await probeMediaMetadata(outputPath);
+    const outMeta = await probeMediaMetadata(outputPath, signal);
     return {
       outputPath,
       engineUsed: `FFmpeg (${targetFormat === 'webp' ? 'libwebp_anim' : 'apng'})`,
@@ -575,7 +537,8 @@ export async function convertMedia(
     const source = streams.find((st) => st.type === 'audio');
     if (!source) throw new Error(streams.length > 0 ? '这个文件里没有声音，无法提取音频' : '文件已损坏或不完整，读不出内容。可能是没有下载完');
 
-    const filters: string[] = [];
+    // Evening out sets the loudness by itself
+    const filters: string[] = options.normalizeAudio ? [] : [...volume];
     if (options.normalizeAudio) filters.push('loudnorm=I=-16:TP=-1.5:LRA=11');
     if (options.tempo && options.tempo !== 1 && options.tempo >= 0.5 && options.tempo <= 2.0) {
       filters.push(`atempo=${options.tempo}`);
@@ -598,6 +561,7 @@ export async function convertMedia(
       const sourceRate = meta?.sampleRate ?? 44100;
       if (targetFormat === 'opus') rate = 48000;
       else if (!rate && sourceRate > 48000 && LOSSY_48K_FORMATS.has(targetFormat)) rate = 48000;
+      else if (!rate && isDsd(source.codec)) rate = DSD_SAMPLE_RATE;
       else if (!rate && options.normalizeAudio) rate = sourceRate; // loudnorm works at 192 kHz and would leave it at that
       if (rate) args.push('-ar', String(rate));
 
@@ -630,7 +594,7 @@ export async function convertMedia(
         break;
       case 'flac':
         // FLAC has no floating point; its 24 bits are more than any recording holds
-        args.push('-c:a', 'flac', '-sample_fmt', depth > 16 ? 's32' : 's16', '-compression_level', '6');
+        args.push(...flacEncoder(depth), '-compression_level', '6');
         break;
       case 'aac':
         args.push('-c:a', 'aac', '-b:a', bitrate);
@@ -684,7 +648,7 @@ export async function convertMedia(
       await run([]);
     }
     onProgress?.(100, `${targetFormat.toUpperCase()} 音频转码完成`);
-    const outMeta = await probeMediaMetadata(outputPath);
+    const outMeta = await probeMediaMetadata(outputPath, signal);
     const trackDuration = outputDuration && Math.min(outputDuration, (source.duration ?? Infinity) - (options.trimStart || 0));
     warnings.push(...cutShort(trackDuration && trackDuration / (options.tempo || 1), outMeta?.duration));
     return {
@@ -703,16 +667,23 @@ export async function convertMedia(
     ...(isAppleContainer ? ['-movflags', '+faststart'] : []),
     ...(targetFormat === 'mpegts' ? ['-f', 'mpegts'] : []),
   ];
+  const video = streams.find((st) => st.type === 'video' && !st.isCover);
+  const limitBytes = options.targetSizeKB && options.targetSizeKB > 0 ? options.targetSizeKB * 1024 : Infinity;
+  const isTooLarge = async (file: string, share = 1) => limitBytes < Infinity && (await fs.stat(file)).size * share > limitBytes;
+  /** What is left of a file that keeps to the limit already need not be squeezed. */
+  const mustShrink = await isTooLarge(inputPath, duration && outputDuration ? outputDuration / duration : 1);
   const hasVideoFilters =
-    Boolean(resolutionHeight(options.resolution)) || Boolean(options.fps && options.fps > 0);
+    Boolean(resolutionHeight(options.resolution)) || Boolean(options.fps && options.fps > 0) || edits.length > 0 || mustShrink;
   if (options.remuxCopy && REMUX_TARGETS.has(targetFormat) && !hasVideoFilters) {
-    const { codec: videoCodec, isTurned } = streams.find((st) => st.type === 'video' && !st.isCover) ?? {};
+    const { codec: videoCodec, isTurned } = video ?? {};
+    let copied = false;
     if (canCopyVideo(streams, targetFormat)) {
-      onProgress?.(35, `正在执行无损直转 Remux (-c:v copy -> ${targetFormat.toUpperCase()})`);
+      onProgress?.(35, `正在装进 ${targetFormat.toUpperCase()}，画面不重新压缩`);
       const plan = planStreams(streams, targetFormat, {
         mute: options.muteAudio,
         copy: true,
-        audioArgs: (track) => videoAudioArgs(targetFormat, track),
+        editsSound: volume.length > 0,
+        audioArgs: (track) => videoAudioArgs(targetFormat, { track, filters: volume }),
       });
       try {
         await runFfmpeg(
@@ -732,8 +703,13 @@ export async function convertMedia(
           onProgress,
           signal
         );
+        copied = true;
+      } catch (remuxErr) {
+        if (remuxErr instanceof ConversionCancelledError) throw remuxErr;
+      }
+      if (copied && !(await isTooLarge(outputPath))) {
         onProgress?.(100, `无损换封装完成 (${targetFormat.toUpperCase()})`);
-        const outMeta = await probeMediaMetadata(outputPath);
+        const outMeta = await probeMediaMetadata(outputPath, signal);
         return {
           outputPath,
           engineUsed: 'FFmpeg Remux (Stream Copy)',
@@ -745,134 +721,137 @@ export async function convertMedia(
           ],
           commandSummary: `ffmpeg -c:v copy ${plan.args.join(' ')} -> ${targetFormat}`,
         };
-      } catch (remuxErr) {
-        if (remuxErr instanceof ConversionCancelledError) throw remuxErr;
       }
     }
-    onProgress?.(20, '源编码与目标容器不兼容，已自动切换重编码模式');
-    warnings.push(
-      isTurned && (targetFormat === 'mpegts' || targetFormat === 'flv')
-        ? `这是竖着拍的视频，直接放进 ${targetFormat.toUpperCase()} 会躺倒，已重新编码，不是无损换封装`
-        : `${videoCodec ? `${videoCodec.toUpperCase()} 视频` : '源视频'}不能直接放进 ${targetFormat.toUpperCase()}，已重新编码，不是无损换封装`
-    );
+    onProgress?.(20, '原来的画面放不进这种格式，正在重新压缩');
+    if (!copied) {
+      warnings.push(
+        isTurned && (targetFormat === 'mpegts' || targetFormat === 'flv')
+          ? `这是竖着拍的视频，直接放进 ${targetFormat.toUpperCase()} 会躺倒，已重新编码，不是无损换封装`
+          : `${videoCodec ? `${videoCodec.toUpperCase()} 视频` : '源视频'}不能直接放进 ${targetFormat.toUpperCase()}，已重新编码，不是无损换封装`
+      );
+    }
   }
 
   // Case 5b: Video -> Video transcoding (with optional GPU Hardware Acceleration + automatic CPU fallback)
   warnings.push(...hdrNotice);
-  const vFilters: string[] = [];
-  const targetH = resolutionHeight(options.resolution);
-  vFilters.push(targetH ? scaleTo(targetH) : 'scale=trunc(iw/2)*2:trunc(ih/2)*2', ...sdr);
-  if (options.fps && options.fps > 0) {
-    vFilters.push(`fps=${options.fps}`);
-  }
-
+  const chosenShort = resolutionHeight(options.resolution);
   const crf = Math.min(35, Math.max(16, options.crf ?? 23));
   let videoCodec = options.videoCodec ?? 'auto';
   if (videoCodec !== 'auto' && videoCodecsFor(targetFormat).length > 0 && !videoCodecsFor(targetFormat).includes(videoCodec)) {
     warnings.push(`${targetFormat.toUpperCase()} 不支持 ${videoCodec.toUpperCase()} 编码，已改用默认编码`);
     videoCodec = 'auto';
   }
-  const tracks = planStreams(streams, targetFormat, {
-    mute: options.muteAudio,
-    copy: false,
-    audioArgs: (track) => videoAudioArgs(targetFormat, track),
-  });
-  const defaultTracks = options.muteAudio ? ['-an'] : videoAudioArgs(targetFormat);
-  const hwAvailable =
-    options.hardwareAccel && options.hardwareAccel !== 'cpu'
-      ? await detectHardwareEncoders()
-      : [];
+  const wantsGpu = Boolean(options.hardwareAccel && options.hardwareAccel !== 'cpu');
+  const gpus = wantsGpu ? await detectHardwareEncoders() : [];
 
-  const videoEncoder = (useHw: boolean): { args: string[]; engineTag: string } => {
-    const plainTag = `FFmpeg (${targetFormat.toUpperCase()})`;
-    const hardware = (codec: 'h264' | 'h265' | 'av1') =>
-      useHw ? selectHardwareEncoder(options.hardwareAccel, codec, hwAvailable) : null;
-    const av1 = () => {
-      const hw = hardware('av1');
-      return hw
-        ? { args: buildHwEncoderArgs(hw, crf), engineTag: `FFmpeg (${hw.label} AV1)` }
-        : {
-            args: ['-c:v', 'libaom-av1', '-crf', String(crf + 6), '-b:v', '0', '-cpu-used', '6', '-pix_fmt', 'yuv420p'],
-            engineTag: 'FFmpeg (AV1)',
-          };
-    };
-    const vp9 = {
-      // Other pixel formats make a profile that browsers and phones do not play
-      args: [
-        ...['-c:v', 'libvpx-vp9', '-crf', String(crf + 4), '-b:v', '0', '-deadline', 'realtime', '-cpu-used', '4'],
-        ...['-pix_fmt', targetFormat === 'webm' && streams.some((s) => s.isTransparent) ? 'yuva420p' : 'yuv420p'],
-      ],
-      engineTag: plainTag,
-    };
+  const encode = async (encoder: VideoEncoder, trackArgs: string[], short: number | null): Promise<void> => {
+    const filters = [...edits, short ? scaleTo(short) : 'scale=trunc(iw/2)*2:trunc(ih/2)*2', ...sdr, ...(options.fps && options.fps > 0 ? [`fps=${options.fps}`] : [])];
+    const source = ['-y', ...inputTrimArgs, '-i', path.resolve(inputPath)];
+    const result = [...trackArgs, '-vf', filters.join(','), ...encoder.args, ...muxerArgs, path.resolve(outputPath)];
+    if (!encoder.firstPass) return runFfmpeg([...source, ...result], outputDuration, onProgress, signal);
 
-    switch (targetFormat) {
-      case 'webm':
-        return videoCodec === 'av1' ? av1() : vp9;
-      case 'avi':
-        return { args: ['-c:v', 'mpeg4', '-q:v', '5'], engineTag: plainTag };
-      case 'wmv':
-        return { args: ['-c:v', 'wmv2', '-q:v', '5'], engineTag: plainTag };
-      case 'ogv':
-        return { args: ['-c:v', 'libtheora', '-q:v', '6'], engineTag: plainTag };
-      case '3gp':
-        return { args: ['-c:v', 'libx264', '-preset', 'fast', '-crf', String(crf + 2), '-pix_fmt', 'yuv420p'], engineTag: plainTag };
+    // The notes of the first round have fixed names, and one of the encoders takes no path with a colon in it
+    const notes = await fs.mkdtemp(path.join(path.resolve(tempDir), 'passes-'));
+    const half = (from: number) => onProgress && ((pct: number, msg: string) => onProgress(Math.round(from + pct / 2), msg));
+    try {
+      const look = ['-map', video ? `0:${video.index}` : '0:v:0', '-vf', filters.join(','), ...encoder.firstPass, '-an', '-f', 'null', '-'];
+      await runFfmpeg([...source, ...look], outputDuration, half(0), signal, notes);
+      await runFfmpeg([...source, ...result], outputDuration, half(48), signal, notes);
+    } finally {
+      await fs.rm(notes, { recursive: true, force: true }).catch(() => {});
     }
-    if (videoCodec === 'vp9') return vp9;
-    if (videoCodec === 'av1') return av1();
-    const codec = videoCodec === 'h265' ? 'h265' : 'h264';
-    const label = codec === 'h265' ? hevcContainerArgs(targetFormat) : [];
-    const hw = hardware(codec);
-    if (hw) return { args: [...buildHwEncoderArgs(hw, crf), ...label], engineTag: `FFmpeg (${hw.label} ${codec.toUpperCase()})` };
-    const software = codec === 'h265' ? 'libx265' : 'libx264';
-    return {
-      args: ['-c:v', software, '-preset', 'fast', '-crf', String(crf), '-pix_fmt', 'yuv420p', ...label],
-      engineTag: plainTag,
-    };
   };
 
-  const encode = (encoder: { args: string[] }, trackArgs: string[]) =>
-    runFfmpeg(
-      ['-y', ...inputTrimArgs, '-i', inputPath, ...trackArgs, '-vf', vFilters.join(','), ...encoder.args, ...muxerArgs, outputPath],
-      outputDuration,
-      onProgress,
-      signal
-    );
-
-  const wantHw = Boolean(options.hardwareAccel && options.hardwareAccel !== 'cpu' && hwAvailable.length > 0);
-  const trackArgs = tracks.args.length > 0 ? tracks.args : defaultTracks;
-  let plan = videoEncoder(wantHw);
-  let done = false;
-  if (wantHw) {
-    try {
-      await encode(plan, trackArgs);
-      done = true;
-    } catch (err) {
-      if (err instanceof ConversionCancelledError) throw err;
-      onProgress?.(20, 'GPU 硬件编码不可用，正在无缝回退 CPU 软编码...');
-      plan = videoEncoder(false);
+  /** With the graphics card if it can, and with every track if they all go along. Says what did not. */
+  const encodeAnyhow = async (rate: VideoRate, short: number | null, kept: typeof streams, kbps?: number) => {
+    const sound = { kbps, filters: volume };
+    const tracks = planStreams(kept, targetFormat, {
+      mute: options.muteAudio,
+      copy: false,
+      audioArgs: (track) => videoAudioArgs(targetFormat, { ...sound, track }),
+    });
+    const mainTracks = options.muteAudio ? ['-an'] : videoAudioArgs(targetFormat, sound);
+    const trackArgs = tracks.args.length > 0 ? tracks.args : mainTracks;
+    const encoder = (withGpu: boolean) =>
+      chooseVideoEncoder({
+        target: targetFormat,
+        codec: videoCodec,
+        rate,
+        gpus: withGpu ? gpus : [],
+        accel: options.hardwareAccel,
+        isTransparent: streams.some((st) => st.isTransparent),
+      });
+    if (gpus.length > 0) {
+      try {
+        const { engineTag } = encoder(true);
+        await encode(encoder(true), trackArgs, short);
+        return { engineTag, warnings: tracks.warnings };
+      } catch (err) {
+        if (err instanceof ConversionCancelledError) throw err;
+        onProgress?.(20, '显卡这次用不上，改用处理器');
+      }
     }
-  }
-  if (!done) {
+    const { engineTag } = encoder(false);
     try {
-      await encode(plan, trackArgs);
-      done = true;
+      await encode(encoder(false), trackArgs, short);
+      return { engineTag, warnings: tracks.warnings };
     } catch (err) {
       // An odd extra track must not cost the user the whole video
-      if (err instanceof ConversionCancelledError || audioTracks + streams.filter((st) => st.type === 'subtitle').length < 2) throw err;
-      await encode(plan, defaultTracks);
+      if (err instanceof ConversionCancelledError || kept.filter((st) => st.type === 'audio' || st.type === 'subtitle').length < 2) throw err;
+      await encode(encoder(false), mainTracks, short);
+      return { engineTag, warnings: ['部分音轨或字幕无法转换，只保留了主要的视频和音频'] };
     }
+  };
+
+  /** Encodes so that the file stays within the limit; `seconds` is how long the result is. */
+  const encodeToSize = async (seconds: number) => {
+    const limit = sizeText(limitBytes);
+    const light = onlyWhatMatters(streams);
+    const hasSound = !options.muteAudio && audioTracks > 0;
+    const upright = video?.isTurned ? { width: meta?.height, height: meta?.width } : { width: meta?.width, height: meta?.height };
+    let { width, height } = editedSize(upright.width || 1280, upright.height || 720, options);
+    const shrink = chosenShort ? Math.min(1, chosenShort / Math.min(width, height)) : 1;
+    [width, height] = [width * shrink, height * shrink];
+    const plan = planSize({ limitBytes, seconds, width, height, fps: options.fps || meta?.fps || 30, hasSound, efficiency: efficiencyOf(targetFormat, videoCodec) });
+    if (!plan) {
+      const length = `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+      throw new Error(`这段视频长 ${length}，压到 ${limit} 就糊得看不清了。至少要 ${leastMegabytes(seconds, hasSound)} MB，也可以只转其中一段`);
+    }
+    const short = plan.shortSide ?? chosenShort;
+    let kbps = plan.videoKbps;
+    let result = await encodeAnyhow({ kbps }, short, light.streams, plan.audioKbps || undefined);
+    for (let retries = 0; retries < 3 && (await isTooLarge(outputPath)); retries++) {
+      kbps = lowerRate(kbps, plan.audioKbps, seconds, (await fs.stat(outputPath)).size, limitBytes);
+      result = await encodeAnyhow({ kbps }, short, light.streams, plan.audioKbps || undefined);
+    }
+    const notes = [...light.warnings];
+    if (plan.shortSide) notes.push(`为了放进 ${limit}，画面缩小到了 ${plan.shortSide}p`);
+    if (await isTooLarge(outputPath)) {
+      notes.push(`已尽力压缩到 ${sizeText((await fs.stat(outputPath)).size)}，仍大于目标 ${limit}；请放宽目标，或只转其中一段`);
+    }
+    return { engineTag: result.engineTag, warnings: [...notes, ...result.warnings], kbps };
+  };
+
+  let done: { engineTag: string; warnings: string[]; kbps?: number } | undefined;
+  if (!mustShrink || !outputDuration) done = await encodeAnyhow({ crf }, chosenShort, streams);
+  if (!done || (await isTooLarge(outputPath))) {
+    const seconds = outputDuration || (await probeMediaMetadata(outputPath, signal))?.duration;
+    if (seconds) done = await encodeToSize(seconds);
+    else done!.warnings.push('读不出这段视频有多长，没法压到指定的大小');
   }
-  warnings.push(...(done ? tracks.warnings : ['部分音轨或字幕无法转换，只保留了主要的视频和音频']));
+  const { engineTag, kbps } = done!;
+  warnings.push(...done!.warnings);
 
   onProgress?.(100, `${targetFormat.toUpperCase()} 视频封装完成`);
-  const outMeta = await probeMediaMetadata(outputPath);
+  const outMeta = await probeMediaMetadata(outputPath, signal);
   warnings.push(...cutShort(outputDuration, outMeta?.duration));
 
   return {
     outputPath,
-    engineUsed: plan.engineTag,
+    engineUsed: engineTag,
     metadata: outMeta,
     warnings,
-    commandSummary: `ffmpeg crf=${crf}${targetH ? ` ${targetH}p` : ''}${videoCodec !== 'auto' ? ` codec=${videoCodec}` : ''}${wantHw ? ` hw=${options.hardwareAccel}` : ''}${options.muteAudio ? ' muted' : ''}`,
+    commandSummary: `ffmpeg ${kbps ? `b:v=${kbps}k` : `crf=${crf}`}${chosenShort ? ` ${chosenShort}p` : ''}${videoCodec !== 'auto' ? ` codec=${videoCodec}` : ''}${gpus.length > 0 ? ` hw=${options.hardwareAccel}` : ''}${options.muteAudio ? ' muted' : ''}`,
   };
 }

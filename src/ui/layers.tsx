@@ -106,24 +106,25 @@ export function Popover({
   }, [shown, anchor, width, side, align, height]);
 
   // How high it wants to be shows only once it is there, and can change while it is open
+  const placed = at !== null;
   useLayoutEffect(() => {
     const { current } = box;
-    if (!shown || !at || !current) return;
+    if (!shown || !placed || !current) return;
     const measure = () => setHeight(current.scrollHeight + 2); // and its border
     measure();
     const observer = new ResizeObserver(measure);
     for (const child of current.children) observer.observe(child);
     return () => observer.disconnect();
-  }, [shown, Boolean(at), children]);
+  }, [shown, placed, children]);
 
   useEffect(() => {
-    if (!shown || !at) return;
+    if (!shown || !placed) return;
     const button = anchor.current;
     const layer = box.current;
     if (!box.current?.contains(document.activeElement)) box.current?.querySelector<HTMLElement>(focusable)?.focus({ preventScroll: true });
     return () => giveFocusBack(button, layer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only when it opens
-  }, [shown, Boolean(at)]);
+  }, [shown, placed]);
 
   return createPortal(
     <AnimatePresence>

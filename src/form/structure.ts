@@ -4,7 +4,7 @@ import type { FormatCategory } from '../../shared/types';
  * The colours of a Morpho wing come from its structure, not from pigment: layers a few hundred nanometres apart reflect one
  * wavelength and swallow the others. Every family of formats gets a wavelength of its own.
  */
-export const WAVELENGTH: Record<FormatCategory, number> = {
+const WAVELENGTH: Record<FormatCategory, number> = {
   code: 430,
   image: 468,
   data: 498,

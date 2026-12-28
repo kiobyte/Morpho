@@ -6,13 +6,17 @@ import { PDFDocument } from 'pdf-lib';
 import { optimize as optimizeSvg } from 'svgo';
 import type {
   ConversionOptions,
-  CropAspectPreset,
-  CropGravity,
   FileMetadata,
   WatermarkPosition,
 } from '../../shared/types.js';
+import { FFMPEG_IMAGES, FFMPEG_OUTPUTS, ANIMATION_OUTPUTS } from './imagePrograms.js';
+import { cameraPhoto } from './cameraRaw.js';
+import { computeCropRect, parseCropAspectRatio } from './cropRatio.js';
 import { ConversionCancelledError, probeMediaMetadata, runFfmpeg } from './mediaEngine.js';
 import { addOriginalJpegPage, pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
+import { MissingToolError } from './missingTool.js';
+import { ProbeError } from './probe.js';
+import { photoshopSize, photoshopToTiff } from './photoshop.js';
 import { readTextFile, startOf } from './textDecoding.js';
 
 // The cache goes by the name of a file: one that has been edited would give the old picture. On Windows it also keeps files locked
@@ -25,64 +29,6 @@ export interface ImageConvertResult {
   textPreview?: string;
   warnings?: string[];
   commandSummary?: string;
-}
-
-const ASPECT_RATIO_PRESETS: Record<Exclude<CropAspectPreset, 'none' | 'custom'>, number> = {
-  '1:1': 1,
-  '4:3': 4 / 3,
-  '3:2': 3 / 2,
-  '16:9': 16 / 9,
-  '9:16': 9 / 16,
-  '3:4': 3 / 4,
-  '4:5': 4 / 5,
-};
-
-export function parseCropAspectRatio(
-  aspect?: CropAspectPreset,
-  customRatio?: string
-): number | null {
-  if (!aspect || aspect === 'none') return null;
-  if (aspect !== 'custom') {
-    return ASPECT_RATIO_PRESETS[aspect] ?? null;
-  }
-  const raw = (customRatio ?? '').trim();
-  const match = raw.match(/^(\d+(?:\.\d+)?)\s*[:/xX×]\s*(\d+(?:\.\d+)?)$/);
-  if (!match) return null;
-  const w = Number.parseFloat(match[1]);
-  const h = Number.parseFloat(match[2]);
-  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return null;
-  const ratio = w / h;
-  if (ratio < 0.1 || ratio > 10) return null;
-  return ratio;
-}
-
-export function computeCropRect(
-  width: number,
-  height: number,
-  targetRatio: number,
-  gravity: CropGravity = 'center'
-): { left: number; top: number; width: number; height: number } {
-  const currentRatio = width / height;
-  let cropW = width;
-  let cropH = height;
-
-  if (currentRatio > targetRatio) {
-    cropH = height;
-    cropW = Math.max(1, Math.min(width, Math.round(height * targetRatio)));
-  } else {
-    cropW = width;
-    cropH = Math.max(1, Math.min(height, Math.round(width / targetRatio)));
-  }
-
-  let left = Math.floor((width - cropW) / 2);
-  let top = Math.floor((height - cropH) / 2);
-
-  if (gravity === 'top') top = 0;
-  else if (gravity === 'bottom') top = Math.max(0, height - cropH);
-  else if (gravity === 'left') left = 0;
-  else if (gravity === 'right') left = Math.max(0, width - cropW);
-
-  return { left, top, width: cropW, height: cropH };
 }
 
 function escapeXml(text: string): string {
@@ -198,7 +144,7 @@ function buildWatermarkSvg(
 const LOSSLESS_PNG = 100;
 
 /** Pictures from these are photos nearly always. */
-export const PHOTO_FORMATS = new Set(['jpg', 'webp', 'avif', 'heif']);
+export const PHOTO_FORMATS = new Set(['jpg', 'webp', 'avif', 'heif', 'raw']);
 
 /**
  * PNG is lossless true colour unless a quality below 100 asks for a palette of at most 256 colours. Photos get almost half
@@ -374,7 +320,7 @@ async function compressImageToTargetSize(
 
   const encode = async (from: Picture, quality: number): Promise<SizedPicture> => {
     throwIfCancelled(signal);
-    onProgress?.(50 + Math.min(35, ++iterations * 4), `目标体积寻优 (${iterations} · Q${quality} · 目标 ≤ ${targetSizeKB} KB)`);
+    onProgress?.(50 + Math.min(35, ++iterations * 4), `正在试着压到 ${targetSizeKB} KB 以内`);
     const buffer = await encodeRasterBufferAtQuality(from, targetFormat, quality, options);
     return { buffer, quality, width: from.width, height: from.height, iterations, downscaled: from !== picture };
   };
@@ -458,7 +404,24 @@ function buildIcoBuffer(pngEntries: Array<{ size: number; data: Buffer }>): Buff
   return Buffer.concat([header, ...dirEntries, ...pngEntries.map((e) => e.data)]);
 }
 
-const FFMPEG_IMAGES = ['bmp', 'ico', 'tga', 'ppm', 'heif', 'qoi', 'jp2'];
+/** Below this, a photo in a camera original is only meant for the list of photos on the camera. */
+const SMALL_PHOTO_PIXELS = 1_000_000;
+
+interface ReadablePicture {
+  path: string;
+  /** To be deleted afterwards. */
+  cleanup?: string;
+  /** A camera original that has nothing but a small photo in it; how large that is. */
+  smallPhoto?: string;
+}
+
+async function takeCameraPhoto(inputPath: string, outputPath: string): Promise<ReadablePicture> {
+  const photo = await cameraPhoto(inputPath);
+  if (!photo) throw new Error('这张相机原片里没有相机存好的照片，转不了。请先用相机厂家的软件导出 JPG');
+  await fs.writeFile(outputPath, photo.jpeg);
+  const isSmall = photo.width * photo.height < Math.max(SMALL_PHOTO_PIXELS, (photo.originalPixels ?? 0) * 0.5);
+  return { path: outputPath, cleanup: outputPath, ...(isSmall ? { smallPhoto: `${photo.width} × ${photo.height}` } : {}) };
+}
 
 /** Limit the decoder itself, before it allocates a frame or writes a temporary PNG. */
 export async function normalizeInputForSharp(
@@ -467,7 +430,18 @@ export async function normalizeInputForSharp(
   tempDir: string,
   signal?: AbortSignal,
   limitInputPixels?: number
-): Promise<{ path: string; cleanup?: string }> {
+): Promise<ReadablePicture> {
+  if (sourceFormat === 'psd' || sourceFormat === 'raw') {
+    const decodedPath = path.join(tempDir, `decoded-${Date.now()}-${nanoid(6)}.${sourceFormat === 'psd' ? 'tif' : 'jpg'}`);
+    try {
+      if (sourceFormat === 'raw') return await takeCameraPhoto(inputPath, decodedPath);
+      await photoshopToTiff(inputPath, decodedPath, limitInputPixels);
+      return { path: decodedPath, cleanup: decodedPath };
+    } catch (err) {
+      await fs.rm(decodedPath, { force: true });
+      throw err;
+    }
+  }
   if (FFMPEG_IMAGES.includes(sourceFormat)) {
     const decodedPath = path.join(tempDir, `decoded-${Date.now()}-${nanoid(6)}.png`);
     const limit = limitInputPixels ? ['-max_pixels', String(limitInputPixels)] : [];
@@ -475,7 +449,7 @@ export async function normalizeInputForSharp(
       await runFfmpeg(['-y', ...limit, '-i', inputPath, '-frames:v', '1', decodedPath], undefined, undefined, signal);
       return { path: decodedPath, cleanup: decodedPath };
     } catch (err) {
-      await fs.rm(decodedPath, { force: true }).catch(() => {});
+      await fs.rm(decodedPath, { force: true });
       throw err;
     }
   }
@@ -505,6 +479,13 @@ export async function probeImageMetadata(
       const meta = await probeMediaMetadata(filePath);
       return { format: sourceFormat.toUpperCase(), width: meta?.width, height: meta?.height };
     }
+    if (sourceFormat === 'psd') return { ...(await photoshopSize(filePath)), format: 'PSD' };
+    if (sourceFormat === 'raw') {
+      const photo = await cameraPhoto(filePath);
+      if (!photo) return { format: 'RAW' };
+      const { autoOrient } = await sharp(photo.jpeg).metadata();
+      return { ...autoOrient, format: 'RAW' };
+    }
     const meta = await sharp(filePath, { animated: sourceFormat === 'gif' || sourceFormat === 'webp' }).metadata();
     return {
       width: meta.autoOrient.width ?? meta.width,
@@ -514,7 +495,8 @@ export async function probeImageMetadata(
       hasAlpha: meta.hasAlpha,
       pages: meta.pages,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof ProbeError || err instanceof MissingToolError) throw err;
     return { format: sourceFormat.toUpperCase() };
   }
 }
@@ -545,7 +527,7 @@ export async function convertImage(
 
   // Special case: SVG -> SVG optimization via SVGO
   if (sourceFormat === 'svg' && targetFormat === 'svg') {
-    onProgress?.(30, 'SVGO 正在解析并精简矢量路径');
+    onProgress?.(30, '正在精简 SVG');
     const rawSvg = await readTextFile(inputPath);
     const result = optimizeSvg(rawSvg, {
       multipass: true,
@@ -562,8 +544,8 @@ export async function convertImage(
   }
 
   // Special case: GIF -> MP4 / WEBM / MOV / MKV / APNG via FFmpeg
-  if (sourceFormat === 'gif' && ['mp4', 'webm', 'mov', 'mkv', 'apng'].includes(targetFormat)) {
-    onProgress?.(20, `FFmpeg 正在将动图转为 ${targetFormat.toUpperCase()}`);
+  if (sourceFormat === 'gif' && ANIMATION_OUTPUTS.includes(targetFormat)) {
+    onProgress?.(20, `正在把动图变成 ${targetFormat.toUpperCase()}`);
     if (targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'mkv') {
       const args = [
         '-y',
@@ -605,7 +587,7 @@ export async function convertImage(
     };
   }
 
-  onProgress?.(15, '读取源图像并初始化像素管线');
+  onProgress?.(15, '正在读取图片');
   const norm = await normalizeInputForSharp(inputPath, sourceFormat, tempDir, signal);
 
   try {
@@ -615,6 +597,9 @@ export async function convertImage(
       Boolean(options.targetSizeKB && options.targetSizeKB > 0) &&
       ['jpg', 'webp', 'avif', 'png'].includes(targetFormat);
     const warnings: string[] = [];
+    if (norm.smallPhoto) {
+      warnings.push(`相机在原片里只存了一张小照片（${norm.smallPhoto}），结果就是这个大小。要原片的全部细节，请用相机厂家的软件导出`);
+    }
 
     // Vector pictures have the size they declare; asking for a larger one draws them larger instead of blowing up pixels
     const oversampling = sourceFormat === 'svg' ? svgOversampling(await sharp(norm.path).metadata(), targetFormat, options) : 1;
@@ -771,7 +756,7 @@ export async function convertImage(
     }
 
     throwIfCancelled(signal);
-    onProgress?.(45, `正在渲染 ${targetFormat.toUpperCase()} 目标编码`);
+    onProgress?.(45, `正在写成 ${targetFormat.toUpperCase()}`);
 
     // Output targets
     if (targetFormat === 'ico') {
@@ -852,7 +837,7 @@ export async function convertImage(
       };
     }
 
-    if (['bmp', 'tga', 'ppm', 'qoi', 'jp2'].includes(targetFormat)) {
+    if (FFMPEG_OUTPUTS.includes(targetFormat)) {
       const tmpPng = path.join(tempDir, `tmp-${Date.now()}-${nanoid(6)}.png`);
       // PPM has no transparency, and hardly any program looks at that of BMP: they would show the black behind it
       if (targetFormat === 'bmp' || targetFormat === 'ppm') pipeline = pipeline.flatten({ background: options.background || '#ffffff' });

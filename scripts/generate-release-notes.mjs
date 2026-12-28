@@ -1,20 +1,29 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const [tag = 'v2.5.0', releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
+const [releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
 
 const resolvedReleaseDir = path.resolve(releaseDir);
-const entries = await fs.readdir(resolvedReleaseDir);
-const releaseFiles = entries
-  .filter((name) => /^Mutabo-.*\.(exe|zip)$/i.test(name))
-  .sort((a, b) => {
-    const rank = (n) => (/Setup.*\.exe$/i.test(n) ? 0 : /Portable.*\.exe$/i.test(n) ? 1 : 2);
-    return rank(a) - rank(b) || a.localeCompare(b);
-  });
-
+const { version } = JSON.parse(await fs.readFile('package.json', 'utf8'));
+const releaseFiles = [
+  `Mutabo-Setup-${version}-win-x64.exe`,
+  `Mutabo-Portable-${version}-win-x64.exe`,
+  `Mutabo-Portable-${version}-win-x64.zip`,
+];
+const entries = (await fs.readdir(resolvedReleaseDir)).filter(name => /^Mutabo-.*\.(exe|zip)$/i.test(name));
+assert.deepEqual(entries.sort(), [...releaseFiles].sort(), 'Expected exactly the Setup EXE, Portable EXE and Portable ZIP for ' + version);
+const hashes = [];
 const fileRows = [];
 for (const name of releaseFiles) {
-  const stat = await fs.stat(path.join(resolvedReleaseDir, name));
+  const file = path.join(resolvedReleaseDir, name);
+  const stat = await fs.lstat(file);
+  assert.ok(stat.isFile() && stat.size > 0, 'Missing or empty release file: ' + name);
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  hashes.push(`${hash.digest('hex')}  ${name}`);
   const sizeMB = (stat.size / (1024 * 1024)).toFixed(1);
   const label = /Setup.*\.exe$/i.test(name)
     ? '安装版（推荐），可以自选安装位置，带桌面和开始菜单快捷方式'
@@ -26,14 +35,10 @@ for (const name of releaseFiles) {
   fileRows.push(`- **\`${name}\`**（${sizeMB} MB）：${label}`);
 }
 
-let checksums = '';
-try {
-  checksums = (await fs.readFile(path.join(resolvedReleaseDir, 'SHA256SUMS.txt'), 'utf-8')).trim();
-} catch {
-  checksums = '(checksums unavailable)';
-}
+const checksums = hashes.join('\n');
+await fs.writeFile(path.join(resolvedReleaseDir, 'SHA256SUMS.txt'), checksums + '\n', 'utf8');
 
-const markdown = `在自己的电脑上转换文件：图片、视频、音频、文档、表格、压缩包，74 种格式。文件不上传，没有账号，没有广告。
+const markdown = `在自己的电脑上转换文件：图片、视频、音频、文档、表格、压缩包，90 种格式。文件不上传，没有账号，没有广告。
 
 ### 下载（Windows 10 / 11，64 位）
 ${fileRows.join('\n')}
@@ -41,6 +46,12 @@ ${fileRows.join('\n')}
 安装包没有数字签名，第一次运行时 Windows 可能提示“Windows 已保护你的电脑”，点“更多信息”，再点“仍要运行”。转换视频和音频要用 FFmpeg，电脑上没有的话，Mutabo 会在用到时给出安装按钮。
 
 ### 这一版的变化
+**新功能**
+- 在资源管理器里右键点一个或多个文件，就能选“用 Mutabo 转换”。不想要的话，在“设置”的“后台和右键菜单”里关掉
+- 视频可以压到指定大小，比如 25 MB 以内；还能旋转、裁剪画面、调音量，几段视频或音频可以合成一段
+- PDF 和压缩包有密码时，输入密码就能转。密码不会保存
+- 认识更多文件：PSD、相机原片、EPUB 电子书、MPG、VOB、RMVB、M4B、APE、XZ、ISO 等，一共 90 种格式
+
 **修好的问题**
 - 很大的表格不会再让整个软件卡住，超过一张工作表的行数会自动分到下一张
 - 中文、日文、韩文、俄文等旧编码的文本和表格，不会再转成乱码

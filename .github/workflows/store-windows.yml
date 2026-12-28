@@ -30,16 +30,22 @@ jobs:
       npm_config_node_linker: hoisted
 
     steps:
+      - name: Identify the disposable Windows account
+        shell: pwsh
+        run: |
+          if ('${{ runner.environment }}' -ne 'github-hosted') { throw 'A disposable Windows runner is required' }
+          Add-Content -Path $env:GITHUB_ENV -Value 'MUTABO_RUNNER=github-hosted'
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: 'pnpm'
@@ -54,10 +60,9 @@ jobs:
         shell: pwsh
         run: node scripts/test-store-package.mjs (Get-Item 'release\Mutabo-Store-*.appx').FullName
 
-      # The Store runs the same kit. Its verdict is printed for a person to read, as it also reports things the Store accepts
+      # Only reviewed findings in the optional S mode check can be warnings.
       - name: Windows App Certification Kit
         shell: pwsh
-        continue-on-error: true
         timeout-minutes: 20
         run: |
           $kit = "${env:ProgramFiles(x86)}\Windows Kits\10\App Certification Kit\appcert.exe"
@@ -65,16 +70,52 @@ jobs:
           $report = Join-Path (Resolve-Path 'release').Path 'certification-report.xml'
           & $kit reset | Out-Null
           & $kit test -appxpackagepath $package -reportoutputpath $report
+          $exitCode = $LASTEXITCODE
           [xml]$xml = Get-Content $report
           Write-Host "Overall: $($xml.REPORT.OVERALL_RESULT)"
+          $failures = @()
           foreach ($test in $xml.SelectNodes('//TEST')) {
-            Write-Host "$($test.RESULT.InnerText)  $($test.NAME)"
-            if ($test.RESULT.InnerText -notmatch 'PASS') { $test.SelectNodes('MESSAGES/MESSAGE') | ForEach-Object { Write-Host "    $($_.TEXT)" } }
+            $result = $test.SelectSingleNode('RESULT').InnerText
+            Write-Host "$result  $($test.NAME)"
+            if ($result -ne 'PASS') { $test.SelectNodes('MESSAGES/MESSAGE') | ForEach-Object { Write-Host "    $($_.TEXT)" } }
+            if ($result -eq 'FAIL') { $failures += $test.NAME }
           }
+          $blocked = @($xml.SelectNodes('//TEST') | Where-Object { $_.NAME -eq 'Blocked executables' })
+          if ($blocked.Count -ne 1) { throw 'Missing or ambiguous Blocked executables result' }
+          $blockedResult = $blocked[0].SelectSingleNode('RESULT').InnerText
+          if ($blockedResult -notin 'PASS', 'FAIL') { throw 'Invalid Blocked executables result' }
+          $references = @($blocked[0].SelectNodes('MESSAGES/MESSAGE') | ForEach-Object {
+            if ([string]::IsNullOrWhiteSpace($_.TEXT)) { throw 'Empty WACK reference' }
+            $_.TEXT
+          })
+          $messages = Join-Path $env:RUNNER_TEMP 'wack-messages.txt'
+          if ($references.Count) {
+            Write-Host "::warning::WACK reported $($references.Count) executable references. See the certification report and docs/STORE-CERTIFICATION.md."
+            $references | Set-Content -Encoding utf8 $messages
+            node scripts/trace-store.mjs $package $messages
+            if ($LASTEXITCODE) { throw 'WACK executable references require review' }
+            if ($blocked[0].OPTIONAL -eq 'TRUE' -and $blockedResult -eq 'FAIL') {
+              $failures = @($failures | Where-Object { $_ -ne 'Blocked executables' })
+            }
+          } elseif ($blockedResult -ne 'PASS') { throw 'Missing WACK reference details' }
+          if ($exitCode -ne 0 -or $xml.REPORT.OVERALL_RESULT -ne 'PASS' -or $failures.Count) {
+            throw "Certification failed (exit $exitCode). Failed tests: $failures"
+          }
+
+      - name: Preserve the installed manifest and raw WACK report separately for review
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mutabo-certification-evidence
+          path: |
+            release/installed-AppxManifest.xml
+            release/certification-report.xml
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Upload the package for Partner Center
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mutabo-store-package
           path: |

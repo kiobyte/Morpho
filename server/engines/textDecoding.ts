@@ -29,6 +29,7 @@ function guessBomlessUtf16(buf: Buffer): 'utf-16le' | 'utf-16be' | null {
 }
 
 /** Letters outside today's alphabets, and accents without a letter. */
+// oxlint-disable-next-line no-misleading-character-class -- accents on their own are what it looks for
 const ODD_LETTER = /[\u013f\u0140\u0180-\u02ba\u02bd-\u0373\u03cf-\u03ff\u0460-\u052f\u0591-\u05c7]/;
 
 /** True when a few broken bytes (a truncated tail, one corrupt character) sit in otherwise sound text. */
@@ -111,12 +112,17 @@ export function decodeText(buf: Buffer, home = homeCharset()): string {
   return new TextDecoder(charsetOf(buf, home)).decode(buf);
 }
 
-/** Decodes the names of files in one archive. Each alone is too short to tell its encoding, but all have the same. */
-export function decodeNames(names: Buffer[], home = homeCharset()): string[] {
-  // Some programs write UTF-8 without saying so, and three bytes that belong together are hardly a coincidence
-  const isUnicode = (name: Buffer): boolean => isUtf8(name) && name.some((byte) => byte >= 0xe0);
+// Some programs write UTF-8 without saying so, and three bytes that belong together are hardly a coincidence
+const isUnicode = (name: Buffer): boolean => isUtf8(name) && name.some((byte) => byte >= 0xe0);
+
+/** The encoding of the names of files in one archive. Each alone is too short to tell, but all have the same. */
+export function charsetOfNames(names: Buffer[], home = homeCharset()): string {
   const others = names.filter((name) => !isUnicode(name));
-  const charset = charsetOf(Buffer.concat(others.flatMap((name) => [name, Buffer.from('\n')])), home);
+  return names.length > 0 && others.length === 0 ? 'utf-8' : charsetOf(Buffer.concat(others.flatMap((name) => [name, Buffer.from('\n')])), home);
+}
+
+export function decodeNames(names: Buffer[], home = homeCharset()): string[] {
+  const charset = charsetOfNames(names, home);
   return names.map((name) => new TextDecoder(isUnicode(name) ? 'utf-8' : charset).decode(name));
 }
 

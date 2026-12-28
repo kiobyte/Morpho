@@ -13,7 +13,7 @@ import * as tar from 'tar';
 import * as XLSX from 'xlsx';
 
 import { detectSevenZip } from '../dist-server/server/engines/sevenZipLocator.js';
-import { inspectArchiveWithSevenZip } from '../dist-server/server/engines/archiveEngine.js';
+import { listWithSevenZip } from '../dist-server/server/engines/archiveEngine.js';
 import { detectOcrCapabilities } from '../dist-server/server/engines/ocrEngine.js';
 import { chooseOcrLanguage, joinEastAsianText } from '../dist-server/server/engines/ocrLanguage.js';
 import { prepareOcrTiles } from '../dist-server/server/engines/ocrTiles.js';
@@ -69,6 +69,16 @@ describe('Tables and structured data', () => {
     assert.deepEqual(JSON.parse(text).map((row) => row['交期']), ['2024-01-01', '待定', true, -5, 99999999]);
   });
 
+  it('retains worksheets and numeric cell formats when upgrading legacy Excel files', async () => {
+    const book = XLSX.read(workbook, { cellNF: true });
+    const old = XLSX.write(book, { type: 'buffer', bookType: 'xls' });
+    const { bytes } = await convert('legacy.xls', old, 'xlsx');
+    const upgraded = XLSX.read(bytes, { cellNF: true });
+    assert.deepEqual(upgraded.SheetNames, book.SheetNames);
+    assert.equal(upgraded.Sheets['订单'].D2.w, '19.90');
+    assert.equal(upgraded.Sheets['订单'].B2.w, '2024-01-01');
+  });
+
   it('reads Chinese text in Excel 95 files', async () => {
     const book = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['AAAA'], ['BBBB']]), 'S');
@@ -96,6 +106,12 @@ describe('Tables and structured data', () => {
     for (const target of ['json', 'yaml', 'toml', 'xml', 'csv', 'xlsx', 'ndjson', 'html', 'md', 'sql', 'env']) {
       assert.ok((await convert('n.json', '[{"a":1}, null, {"b":"x"}, 5]', target)).bytes.length > 0, target);
     }
+  });
+
+  it('writes CSV columns that first appear after the first row', async () => {
+    const { text } = await convert('items.json', '[{"id":1},{"id":2,"extra":"later"}]', 'csv');
+    const rows = XLSX.utils.sheet_to_json(XLSX.read(text, { type: 'string' }).Sheets.Sheet1);
+    assert.deepEqual(rows, [{ id: 1 }, { id: 2, extra: 'later' }]);
   });
 
   it('keeps every variable in ENV files, whatever its script', async () => {
@@ -133,17 +149,38 @@ describe('Archives', () => {
   after(() => converter.dispose());
 
   async function names(file, format) {
-    if (format === '7z') return (await inspectArchiveWithSevenZip(file)).filter((e) => !e.isDir).map((e) => e.name);
+    if (format === '7z') return (await listWithSevenZip(file)).entries.filter((e) => !e.isDir).map((e) => e.name);
     if (format === 'zip') return Object.values((await JSZip.loadAsync(await fs.readFile(file))).files).filter((e) => !e.dir).map((e) => e.name);
     const found = [];
     await tar.list({ file, onEntry: (entry) => entry.type === 'File' && found.push(entry.path.replace(/^\.\//, '')) });
     return found;
   }
 
+  it('packs every top-level name even when their list exceeds the Windows command line', async (t) => {
+    if (!sevenZip) return t.skip('7-Zip is unavailable');
+    const zip = new JSZip();
+    const files = Array.from({ length: 420 }, (_, i) => `${i}-${'a'.repeat(80)}.txt`);
+    assert.ok(files.join(' ').length > 32767);
+    for (const file of files) zip.file(file, file);
+    const { outputPath } = await convert('many.zip', await zip.generateAsync({ type: 'nodebuffer' }), '7z');
+    assert.deepEqual((await names(outputPath, '7z')).sort(), files.sort());
+  });
+
+  it('reads long Chinese name lists with the real 7-Zip without corrupting split UTF-8 characters', async () => {
+    assert.ok(sevenZip, '7-Zip is required for this integration test');
+    const zip = new JSZip();
+    const files = Array.from({ length: 1800 }, (_, i) => `第${i}份-中文文件名称-读取测试.txt`);
+    for (const file of files) zip.file(file, file);
+    const archive = path.join(converter.work, '中文.zip');
+    await fs.writeFile(archive, await zip.generateAsync({ type: 'nodebuffer' }));
+    assert.deepEqual((await names(archive, '7z')).sort(), files.sort());
+  });
+
   it('packs folders named like @scope or -dash, and leaves links out with a notice', async (t) => {
     const dir = path.join(converter.work, 'tree');
     await fs.mkdir(path.join(dir, '@scope', 'pkg'), { recursive: true });
     await fs.mkdir(path.join(dir, '-dash'));
+    await fs.mkdir(path.join(dir, 'empty'));
     await fs.writeFile(path.join(dir, '@scope', 'pkg', 'i.js'), 'x');
     await fs.writeFile(path.join(dir, '-dash', 'a.txt'), '1');
     // Creating links needs special rights on Windows
@@ -153,6 +190,12 @@ describe('Archives', () => {
     for (const target of ['zip', 'targz', ...(sevenZip ? ['7z'] : [])]) {
       const { outputPath, warnings } = await convert('tree.tar', source, target);
       assert.deepEqual((await names(outputPath, target)).sort(), ['-dash/a.txt', '@scope/pkg/i.js'], target);
+      if (target === '7z') {
+        const { entries } = await listWithSevenZip(outputPath);
+        assert.ok(entries.some((entry) => entry.isDir && entry.name.replace(/\/$/, '') === 'empty'));
+      } else if (target === 'zip') {
+        assert.equal((await JSZip.loadAsync(await fs.readFile(outputPath))).files['empty/']?.dir, true);
+      }
       assert.equal(warnings.length, linked ? 1 : 0, target);
     }
     if (!sevenZip) t.diagnostic('7-Zip is not installed, 7Z was not checked');
@@ -293,5 +336,10 @@ describe('Text recognition', () => {
     }
     const blank = await sharp({ create: { width: 800, height: 400, channels: 3, background: '#fff' } }).png().toBuffer();
     assert.match((await converter.convert('blank.png', blank, 'txt', { ocrLanguage: 'en' })).warnings.join(), /没有识别到任何文字/);
+    const page = await sharp(data, { raw: info }).png().toBuffer();
+    const empty = await sharp(blank).resize(info.width, info.height).png().toBuffer();
+    const tiff = await sharp([empty, page], { join: { animated: true } }).tiff().toBuffer();
+    const { text } = await converter.convert('second-page.tiff', tiff, 'txt', { ocrLanguage: 'en' });
+    assert.match(text, /Page 1[^\w]*Page 2[\s\S]*MUTABO/);
   });
 });

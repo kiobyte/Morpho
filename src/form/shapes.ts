@@ -81,6 +81,8 @@ const BY_FORMAT: Record<string, Shape> = {
   qoi: [petals(3, 0.16, UP), 0],
   tga: [petals(5, 0.13, -UP), 0],
   ppm: [petals(12, 0.05, UP), 0],
+  psd: [petals(5, 0.13, 0), 0],
+  raw: [petals(11, 0.06, UP), 0],
   ascii: [ring(6, 0.66, 0.42, 0), 1],
   // Films point forward
   mp4: [polygon(3, 0), 9],
@@ -88,6 +90,9 @@ const BY_FORMAT: Record<string, Shape> = {
   webm: [polygon(3, UP), 9],
   mkv: [polygon(5, 0), 7],
   avi: [polygon(3, 0), 13],
+  mpg: [polygon(4, 0), 8],
+  rmvb: [polygon(3, UP), 12],
+  mxf: [polygon(5, UP), 7],
   // Sound has teeth
   mp3: [petals(14, 0.05, UP), 0],
   wav: [petals(18, 0.045, UP), 0],
@@ -96,6 +101,9 @@ const BY_FORMAT: Record<string, Shape> = {
   opus: [petals(9, 0.08, UP), 0],
   aac: [petals(16, 0.045, UP), 0],
   m4a: [petals(12, 0.06, UP), 0],
+  ape: [petals(20, 0.04, UP), 0],
+  wv: [petals(24, 0.03, UP), 0],
+  dsf: [petals(26, 0.03, UP), 0],
   // Tables and trees are made of cells
   json: [ring(4, 0.62, 0.52, UP / 2), 2],
   yaml: [ring(3, 0.58, 0.56, UP), 2],
@@ -110,6 +118,7 @@ const BY_FORMAT: Record<string, Shape> = {
   pptx: [box(1, 0.7), 4],
   html: [box(1, 0.8), 7],
   md: [box(0.86, 0.94), 8],
+  epub: [box(0.74, 1), 7],
   txt: [box(0.72, 1), 10],
   srt: [box(1.1, 0.5), 5],
   vtt: [box(1.1, 0.5), 8],
@@ -121,6 +130,11 @@ const BY_FORMAT: Record<string, Shape> = {
   tar: [polygon(8, UP / 4), 4],
   targz: [polygon(8, 0), 4],
   gz: [polygon(6, 0), 5],
+  xz: [polygon(7, 0), 4],
+  bz2: [polygon(5, 0), 5],
+  zst: [polygon(6, UP / 2), 4],
+  iso: [polygon(12, UP), 6],
+  cab: [superellipse(1, 1, 4), 2],
   // Brackets
   ts: [superellipse(1.1, 1, 1.25), 3],
   css: [superellipse(1.15, 0.95, 1.1), 3],

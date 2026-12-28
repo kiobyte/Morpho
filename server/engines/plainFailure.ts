@@ -1,5 +1,5 @@
 import { FORMAT_BY_ID } from '../registry/formats.js';
-import { ConversionCancelledError } from './mediaEngine.js';
+import { ConversionCancelledError } from './cancellation.js';
 
 const DISK_FULL = '磁盘空间不足';
 const DAMAGED_ARCHIVE = '压缩包已损坏或不完整，无法完整解压';
@@ -12,8 +12,8 @@ const MEANINGS: Array<[RegExp, string]> = [
     /Invalid string length|string longer than|Array buffer allocation failed|Too many properties|maximum size exceeded|Invalid (typed )?array length|allocation failed/i,
     '文件太大，内存不够，没法一次转换。可以把它分成几份再转',
   ],
-  [/encrypted zip/i, '该压缩包已设置密码加密，暂不支持无密码直接解包'],
-  [/corrupted zip|end of central directory|unexpected end of (file|data)|incorrect (header|data) check|invalid (block|stored|distance|code|bit)|TAR_BAD_ARCHIVE/i, DAMAGED_ARCHIVE],
+  [/encrypted zip/i, '这个文件设了密码，打不开'],
+  [/ZIP 目录缺失|corrupted zip|end of central directory|unexpected end of (file|data)|incorrect (header|data) check|invalid (block|stored|distance|code|bit)|TAR_BAD_ARCHIVE|data corruption detected|unknown frame descriptor/i, DAMAGED_ARCHIVE],
   [/moov atom not found|Invalid data found when processing input|EBML header parsing failed|End of file$/i, DAMAGED_FILE],
   [/Unknown encoder|Encoder not found/i, '这台电脑上的 FFmpeg 做不出这种格式。到“设置”里的“转换用的组件”重新装一次就能用'],
   [/^FFmpeg 退出码/, '这个文件转换不了：它的内容不符合这种格式，或者用了少见的编码'],

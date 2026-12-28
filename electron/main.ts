@@ -20,6 +20,9 @@ import {
   acceleratorToVKeys,
   isOfficeProgram,
 } from './explorerBridge';
+import { probeProfile } from './profile';
+import { clearExpiredSelections, filesToOpen } from './explorerMenu';
+import { setMenu, storeMenu, type Menu as ExplorerMenu } from './menuSettings';
 import { startupTask } from './startupTask';
 import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
 import { placeWheel, type Box } from './wheelPlacement';
@@ -49,6 +52,8 @@ const WINDOW_SETTINGS_FILE = 'window-settings.json';
  * would be forgotten each time. Below the range Windows hands out by itself.
  */
 const ENGINE_PORT = 38471;
+/** Where the page comes from while working on it, see `pnpm dev`. A finished program only shows its own. */
+const DEV_URL = app.isPackaged ? undefined : process.env.MUTABO_DEV_URL;
 const PROJECT_PAGES = 'https://github.com/kiobyte/Morpho/';
 
 /**
@@ -56,7 +61,7 @@ const PROJECT_PAGES = 'https://github.com/kiobyte/Morpho/';
  * name: up to 2.2.0 it was Morpho, and up to 2.0.1 the folder had the name of the package. While an older version is still
  * running, its folder stays where it is.
  */
-function useNamedDataFolder(): void {
+function settleDataFolder(): void {
   const named = (name: string) => path.join(app.getPath('appData'), name);
   const folder = named('Mutabo');
   const old = ['Morpho', 'morpho-converter-factory'].map(named).find((dir) => existsSync(dir));
@@ -75,7 +80,7 @@ function useNamedDataFolder(): void {
   }
   app.setPath('userData', folder);
 }
-useNamedDataFolder();
+settleDataFolder();
 
 /** Follows the language chosen in the window; until that is known, the language of the system. */
 let language: 'zh' | 'en' = 'en';
@@ -108,7 +113,7 @@ let baseLoadUrl = '';
 const explorerBridge = new WindowsExplorerBridge();
 
 let quickSettings: QuickConvertSettings = {
-  enabled: true,
+  enabled: false,
   shortcut: 'Alt+Q',
   holdMode: 'smart',
   registered: false,
@@ -159,6 +164,7 @@ let isQuitting = false;
 let isSessionEnding = false;
 let keepsInBackground = true;
 let explainedBackgroundMode = false;
+let wantsExplorerMenu = true;
 
 function toUnpackedPath(p: string): string {
   return p.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
@@ -219,6 +225,28 @@ function showAndFocusMainWindow(): void {
   if (mainWindow.isMinimized()) mainWindow.restore();
   if (!mainWindow.isVisible()) mainWindow.show();
   mainWindow.focus();
+}
+
+/** Files that Mutabo was started with, one list for each start. The page gets them once it is there. */
+let filesToAdd: string[][] = [];
+let pageTakesFiles = false;
+let addTimer: NodeJS.Timeout | undefined;
+
+function handOverFiles(): void {
+  if (!pageTakesFiles || filesToAdd.length === 0 || !mainWindow || mainWindow.isDestroyed()) return;
+  const files = filesToAdd.flat();
+  // Windows does not start them in any order
+  if (filesToAdd.length > 1) files.sort(new Intl.Collator(undefined, { numeric: true }).compare);
+  filesToAdd = [];
+  mainWindow.webContents.send('mutabo:load-native-paths', files);
+}
+
+/** The installed version is started once for each file that was selected, so this waits until no more are coming. */
+function addFilesTogether(files: string[]): void {
+  if (files.length === 0) return;
+  filesToAdd.push(files);
+  clearTimeout(addTimer);
+  addTimer = setTimeout(handOverFiles, 300);
 }
 
 function refreshTrayMenu(): void {
@@ -306,30 +334,21 @@ async function loadQuickSettings(): Promise<void> {
     if (raw.holdMode === 'smart' || raw.holdMode === 'hold' || raw.holdMode === 'toggle') {
       quickSettings.holdMode = raw.holdMode;
     }
-  } catch {
-    // Keep defaults
+  } catch (error) {
+    quickSettings.enabled = false;
+    logStartup(`Cannot read quick wheel settings: ${(error as Error).message}`);
+    dialog.showErrorBox('Mutabo', say('快转盘设置无法读取，快捷键已停用。', 'Could not read quick wheel settings. The shortcut is disabled.'));
   }
 }
 
-async function saveQuickSettings(): Promise<void> {
+async function writeSettings(file: string, value: object): Promise<void> {
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
   try {
-    const p = getQuickSettingsPath();
-    await fs.mkdir(path.dirname(p), { recursive: true });
-    await fs.writeFile(
-      p,
-      JSON.stringify(
-        {
-          enabled: quickSettings.enabled,
-          shortcut: quickSettings.shortcut,
-          holdMode: quickSettings.holdMode,
-        },
-        null,
-        2
-      ),
-      'utf-8'
-    );
-  } catch {
-    // Ignore write failure
+    await fs.writeFile(temporary, JSON.stringify(value, null, 2), { flag: 'wx', mode: 0o600 });
+    await fs.rename(temporary, file);
+  } finally {
+    await fs.rm(temporary, { force: true });
   }
 }
 
@@ -342,19 +361,17 @@ async function loadBackgroundSettings(): Promise<void> {
     const raw = JSON.parse(await fs.readFile(getBackgroundSettingsPath(), 'utf-8')) as Record<string, unknown>;
     if (typeof raw.keepWatching === 'boolean') keepsInBackground = raw.keepWatching;
     explainedBackgroundMode = raw.explained === true;
-  } catch {
-    // Keep defaults
+    if (typeof raw.explorerMenu === 'boolean') wantsExplorerMenu = raw.explorerMenu;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      wantsExplorerMenu = false;
+      logStartup(`Cannot read background settings: ${(err as Error).message}`);
+    }
   }
 }
 
-async function saveBackgroundSettings(): Promise<void> {
-  await fs
-    .writeFile(
-      getBackgroundSettingsPath(),
-      JSON.stringify({ keepWatching: keepsInBackground, explained: explainedBackgroundMode }, null, 2),
-      'utf-8'
-    )
-    .catch(() => {});
+async function saveBackgroundSettings(explorerMenu = wantsExplorerMenu, keepWatching = keepsInBackground): Promise<void> {
+  await writeSettings(getBackgroundSettingsPath(), { keepWatching, explained: explainedBackgroundMode, explorerMenu });
 }
 
 /** The portable build unpacks to a temporary folder, so login has to start the original .exe. */
@@ -371,17 +388,56 @@ function renewLoginItem(): void {
 
 const startupTaskProgram = () => path.join(toUnpackedPath(__dirname), 'startup-task.exe');
 
+/** Other copies may be deleted or moved at any time, and would leave an entry behind that does nothing. */
+const wasInstalled = () => app.isPackaged && process.platform === 'win32' && existsSync(path.join(path.dirname(process.execPath), 'Uninstall Mutabo.exe'));
+
+async function explorerMenuControl(): Promise<ExplorerMenu | undefined> {
+  if (process.windowsStore) return storeMenu(path.join(app.getPath('userData'), 'no-explorer-menu'));
+  if (!wasInstalled()) return undefined;
+  const { addToMenu, isInMenu, removeFromMenu } = await import('./installedMenu');
+  return {
+    read: isInMenu,
+    write: (enabled) => enabled ? addToMenu(process.execPath, say('用 Mutabo 转换', 'Convert with Mutabo')) : removeFromMenu(),
+  };
+}
+
+let explorerMenuChange: Promise<void> = Promise.resolve();
+function changeExplorerMenu(desired?: boolean): Promise<void> {
+  const apply = async () => {
+    const menu = await explorerMenuControl();
+    if (!menu) return;
+    const enabled = desired ?? wantsExplorerMenu;
+    const before = await menu.read();
+    if (enabled || before !== enabled) await setMenu(menu, enabled);
+    if (desired !== undefined) {
+      try {
+        await saveBackgroundSettings(enabled);
+        wantsExplorerMenu = enabled;
+      } catch (error) {
+        if (before !== enabled) await setMenu(menu, before);
+        throw error;
+      }
+    }
+  };
+  explorerMenuChange = explorerMenuChange.then(apply, apply);
+  return explorerMenuChange;
+}
+
 async function readBackgroundSettings(change?: 'on' | 'off'): Promise<BackgroundSettings> {
+  const explorerMenu = await (await explorerMenuControl())?.read();
   if (process.windowsStore) {
     const task = await startupTask(startupTaskProgram(), change ?? 'read');
-    return { keepWatching: keepsInBackground, canOpenAtLogin: task !== null, openAtLogin: task?.on ?? false, loginLocked: task?.locked ?? false };
+    return { explorerMenu, keepWatching: keepsInBackground, canOpenAtLogin: true, openAtLogin: task.on, loginLocked: task.locked };
   }
   const canOpenAtLogin = app.isPackaged && (process.platform === 'win32' || process.platform === 'darwin');
   if (change && canOpenAtLogin) app.setLoginItemSettings({ ...loginItemQuery(), openAtLogin: change === 'on' });
+  const openAtLogin = canOpenAtLogin && app.getLoginItemSettings(loginItemQuery()).openAtLogin;
+  if (change && (!canOpenAtLogin || openAtLogin !== (change === 'on'))) throw new Error('Could not apply login item setting');
   return {
+    explorerMenu,
     keepWatching: keepsInBackground,
     canOpenAtLogin,
-    openAtLogin: canOpenAtLogin && app.getLoginItemSettings(loginItemQuery()).openAtLogin,
+    openAtLogin,
   };
 }
 
@@ -398,7 +454,7 @@ function hideToTray(): void {
   logStartup('main window hidden to tray');
   if (explainedBackgroundMode || !Notification.isSupported()) return;
   explainedBackgroundMode = true;
-  void saveBackgroundSettings();
+  void saveBackgroundSettings().catch((error) => logStartup(`Background settings: ${error.message}`));
   const { enabled, registered, shortcut } = quickSettings;
   new Notification({
     title: watchManager?.hasEnabledRules()
@@ -449,9 +505,17 @@ function onShortcutReleased(then: () => void): void {
   const timer = setInterval(async () => {
     if (polling) return;
     polling = true;
-    const { down } = await explorerBridge.getKeysState([...vkeys, VK_ESCAPE]);
+    const { ok, down, error } = await explorerBridge.getKeysState([...vkeys, VK_ESCAPE]);
     polling = false;
     if (keyPollTimer !== timer) return;
+    if (!ok) {
+      stopKeyHoldWatcher();
+      logStartup(`Quick wheel key check failed: ${error}`);
+      shortcutSpent = false;
+      if (overlayVisible) pinOverlay(); // leave the decision to an explicit click
+      else if (quickSettings.enabled) registerQuickShortcut();
+      return;
+    }
     // With Alt still held it is Alt+Esc, which never arrives as Esc
     if (overlayVisible && down.includes(VK_ESCAPE)) return hideOverlay(true);
     if (vkeys.some((key) => down.includes(key))) return;
@@ -494,7 +558,8 @@ function placeOverlay(rects: number[], pointer = screen.getCursorScreenPoint()):
 function presentOverlay(
   payload: QuickOverlayPayload,
   { window: bounds }: Placement,
-  closesOnRelease: boolean
+  closesOnRelease: boolean,
+  preview = false
 ): void {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
 
@@ -518,6 +583,7 @@ function presentOverlay(
   overlayWindow.showInactive();
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
 
+  if (preview) return pinOverlay();
   // The window has no focus yet, so Esc would go to Explorer
   if (!globalShortcut.isRegistered('Escape')) globalShortcut.register('Escape', () => hideOverlay(true));
   followShortcutKeys(closesOnRelease);
@@ -616,6 +682,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
     }
 
     const inspected = await explorerBridge.inspectSelection();
+    if (!quickSettings.enabled) return;
     const placement = placeOverlay(inspected.rects);
     const sessionId = ++overlaySessionId;
 
@@ -694,6 +761,7 @@ async function handleQuickShortcutTriggered(): Promise<void> {
       placement.place,
       sessionId
     );
+    if (!quickSettings.enabled || sessionId !== overlaySessionId) return;
     presentOverlay(payload, placement, payload.status === 'ready');
   } catch (err) {
     console.error('[Mutabo QuickConvert] trigger error:', err);
@@ -705,7 +773,12 @@ async function handleQuickShortcutTriggered(): Promise<void> {
 /** There are no files to select in Word, so there the shortcut does what it does without Mutabo. */
 async function passShortcutOn(): Promise<void> {
   globalShortcut.unregister(quickSettings.shortcut);
-  await explorerBridge.typeKeys(acceleratorToVKeys(quickSettings.shortcut)).catch(() => {});
+  try {
+    await explorerBridge.typeKeys(acceleratorToVKeys(quickSettings.shortcut));
+  } catch (error) {
+    logStartup(`Could not hand the shortcut back: ${(error as Error).message}`);
+  }
+  if (!quickSettings.enabled) return;
   // Held keys repeat, and would come back here
   onShortcutReleased(() => void registerQuickShortcut());
 }
@@ -724,7 +797,8 @@ function registerQuickShortcut(): boolean {
     });
     quickSettings.registered = ok;
     return ok;
-  } catch {
+  } catch (error) {
+    logStartup(`Quick wheel shortcut registration failed: ${(error as Error).message}`);
     quickSettings.registered = false;
     return false;
   }
@@ -732,7 +806,7 @@ function registerQuickShortcut(): boolean {
 
 async function bootLocalEngine(): Promise<{ url: string; port: number }> {
   const projectRoot = resolveProjectRoot();
-  const isDev = Boolean(process.env.MUTABO_DEV_URL);
+  const isDev = Boolean(DEV_URL);
   const serverModulePath = path.join(projectRoot, 'dist-server', 'server', 'createApp.js');
   const mod = await nativeImport(pathToFileURL(serverModulePath).href);
   internalAuthToken = crypto.randomBytes(24).toString('hex');
@@ -930,7 +1004,7 @@ async function createMainWindow() {
   logStartup('bootLocalEngine() starting');
   const engine = await bootLocalEngine();
   logStartup(`bootLocalEngine() ready at ${engine.url}`);
-  baseLoadUrl = process.env.MUTABO_DEV_URL || engine.url;
+  baseLoadUrl = DEV_URL || engine.url;
 
   const appIconPath = resolveAppIconPath();
   const areas = screen.getAllDisplays().map((display) => display.workArea);
@@ -977,6 +1051,7 @@ async function createMainWindow() {
     revealMainWindow('fallback-timer');
   }, 3500);
 
+  mainWindow.webContents.on('did-start-loading', () => (pageTakesFiles = false));
   mainWindow.webContents.on('did-change-theme-color', (_event, color) => {
     if (color && mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(color);
   });
@@ -1057,84 +1132,6 @@ async function createMainWindow() {
 
   await mainWindow.loadURL(baseLoadUrl);
   revealMainWindow('post-loadURL');
-
-  // Optional CI packaged-GUI smoke hook (only active when MUTABO_SMOKE_PING_FILE env var is explicitly set)
-  const smokePingFile = process.env.MUTABO_SMOKE_PING_FILE;
-  if (smokePingFile && mainWindow && !mainWindow.isDestroyed()) {
-    try {
-      const probe = (await mainWindow.webContents.executeJavaScript(`
-        (async () => {
-          for (let i = 0; i < 40; i++) {
-            const root = document.getElementById('root');
-            if (root && root.childElementCount > 0) break;
-            await new Promise((r) => setTimeout(r, 100));
-          }
-          const capResp = await fetch('/api/capabilities');
-          const caps = capResp.ok ? await capResp.json() : null;
-          const smpResp = await fetch('/api/sample/sample-poster-png', { method: 'POST' });
-          const smp = smpResp.ok ? await smpResp.json() : null;
-          let webpSize = 0;
-          let pdfSize = 0;
-          if (smp && smp.file && smp.file.id) {
-            const outDir = ${JSON.stringify(path.join(os.tmpdir(), 'mutabo-gui-smoke-out'))};
-            const convResp = await fetch('/api/convert', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uploadId: smp.file.id,
-                targetFormat: 'webp',
-                outputMode: 'custom',
-                customOutputDir: outDir,
-              }),
-            });
-            if (convResp.ok) {
-              const conv = await convResp.json();
-              webpSize = conv?.result?.outputSize || 0;
-            }
-            const pdfResp = await fetch('/api/convert', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uploadId: smp.file.id,
-                targetFormat: 'pdf',
-                outputMode: 'custom',
-                customOutputDir: outDir,
-              }),
-            });
-            if (pdfResp.ok) {
-              const pdfConv = await pdfResp.json();
-              pdfSize = pdfConv?.result?.outputSize || 0;
-            }
-          }
-          return {
-            title: document.title,
-            rootChildren: document.getElementById('root')?.childElementCount || 0,
-            totalFormats: caps?.totalFormats || 0,
-            webpSize,
-            pdfSize,
-          };
-        })()
-      `)) as { title: string; rootChildren: number; totalFormats: number; webpSize: number; pdfSize: number };
-      const payload = {
-        pid: process.pid,
-        appVersion: app.getVersion(),
-        visible: mainWindow.isVisible(),
-        url: engine.url,
-        port: engine.port,
-        ...probe,
-      };
-      await fs.writeFile(smokePingFile, JSON.stringify(payload, null, 2), 'utf-8');
-      logStartup(`smoke ping written to ${smokePingFile}: ${JSON.stringify(payload)}`);
-      if (process.env.MUTABO_SMOKE_AUTO_QUIT === '1') {
-        setTimeout(() => {
-          app.quit();
-        }, 250);
-        return;
-      }
-    } catch (err) {
-      logStartup(`smoke probe error: ${err instanceof Error ? err.stack || err.message : String(err)}`);
-    }
-  }
 
   readyWheel();
 }
@@ -1286,17 +1283,23 @@ handleFromApp('mutabo:save-as', async (_ev, jobId: string, suggestedName: string
 });
 
 listenToApp('mutabo:set-language', (_ev, next: unknown) => {
-  if ((next !== 'zh' && next !== 'en') || next === language) return;
-  language = next;
-  refreshTrayMenu();
+  if (next !== 'zh' && next !== 'en') return;
+  if (next !== language) {
+    language = next;
+    refreshTrayMenu();
+  }
+  void changeExplorerMenu().catch((error) => logStartup(`Explorer menu: ${error.message}`));
 });
 
 handleFromApp('mutabo:background-get-settings', () => readBackgroundSettings());
 
 handleFromApp('mutabo:background-update-settings', async (_ev, patch: Partial<BackgroundSettings>) => {
   if (typeof patch?.keepWatching === 'boolean') {
+    await saveBackgroundSettings(wantsExplorerMenu, patch.keepWatching);
     keepsInBackground = patch.keepWatching;
-    await saveBackgroundSettings();
+  }
+  if (typeof patch?.explorerMenu === 'boolean') {
+    await changeExplorerMenu(patch.explorerMenu);
   }
   return readBackgroundSettings(typeof patch?.openAtLogin === 'boolean' ? (patch.openAtLogin ? 'on' : 'off') : undefined);
 });
@@ -1306,17 +1309,25 @@ handleFromApp('mutabo:background-update-settings', async (_ev, patch: Partial<Ba
 handleFromApp('mutabo:quick-get-settings', () => ({ ...quickSettings }));
 
 handleFromApp('mutabo:quick-update-settings', async (_ev, patch: Partial<QuickConvertSettings>) => {
-  if (typeof patch.enabled === 'boolean') quickSettings.enabled = patch.enabled;
+  const next = { ...quickSettings };
+  if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
   if (typeof patch.shortcut === 'string' && patch.shortcut.trim()) {
-    quickSettings.shortcut = patch.shortcut.trim();
+    next.shortcut = patch.shortcut.trim();
   }
   if (patch.holdMode === 'smart' || patch.holdMode === 'hold' || patch.holdMode === 'toggle') {
-    quickSettings.holdMode = patch.holdMode;
+    next.holdMode = patch.holdMode;
+  }
+  await writeSettings(getQuickSettingsPath(), { enabled: next.enabled, shortcut: next.shortcut, holdMode: next.holdMode });
+  quickSettings = next;
+  if (!next.enabled) {
+    ++overlaySessionId;
+    shortcutSpent = false;
+    stopKeyHoldWatcher();
+    hideOverlay();
   }
   registerQuickShortcut();
   readyWheel();
   refreshTrayMenu();
-  await saveQuickSettings();
   return { ...quickSettings };
 });
 
@@ -1358,7 +1369,7 @@ async function triggerPreviewQuickOverlay(customPaths?: string[]): Promise<boole
 
   // Last, because with the wheel turned off its window goes away a moment after it was closed
   await createOverlayWindow();
-  presentOverlay(payload, placement, false);
+  presentOverlay(payload, placement, false, true);
   return true;
 }
 
@@ -1388,15 +1399,18 @@ listenToApp('mutabo:quick-overlay-works', (_ev, works: boolean) => {
   if (!overlayWorks) setTimeout(() => !quickSettings.enabled && readyWheel(), 10_000);
 });
 
+listenToApp('mutabo:takes-files', (ev) => {
+  if (ev.sender !== mainWindow?.webContents) return;
+  pageTakesFiles = true;
+  handOverFiles();
+});
+
 listenToApp('mutabo:quick-overlay-open-in-main', (_ev, paths: string[]) => {
   hideOverlay();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-    if (Array.isArray(paths) && paths.length > 0) {
-      mainWindow.webContents.send('mutabo:load-native-paths', paths);
-    }
+  showAndFocusMainWindow();
+  if (Array.isArray(paths) && paths.length > 0) {
+    filesToAdd.push(paths);
+    handOverFiles();
   }
 });
 
@@ -1449,14 +1463,22 @@ function zoomTo(level: number): void {
   mainWindow.webContents.setZoomLevel(Math.max(-3, Math.min(level, largest)));
 }
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
+function startupFiles(): string[] {
+  try {
+    return filesToOpen(process.argv.slice(app.isPackaged ? 1 : 2), process.windowsStore ? app.getPath('userData') : undefined);
+  } catch (error) {
+    logStartup(`Explorer handoff: ${(error as Error).message}`);
+    dialog.showErrorBox('Mutabo', app.getLocale().startsWith('zh') ? '未能读取右键菜单中的文件，请重新选择。' : 'Could not read the selection. Select the files again.');
+    return [];
+  }
+}
+const startedWith = startupFiles();
+const gotSingleInstanceLock = app.requestSingleInstanceLock({ files: startedWith });
 if (!gotSingleInstanceLock) {
   // Mutabo is running already and comes to the front. Or its folder cannot be written to, which would go unnoticed
   const folder = app.getPath('userData');
   try {
-    const probe = path.join(folder, `${process.pid}.tmp`);
-    writeFileSync(probe, '');
-    rmSync(probe);
+    probeProfile(folder);
   } catch (err) {
     language = app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
     dialog.showErrorBox(
@@ -1467,9 +1489,10 @@ if (!gotSingleInstanceLock) {
   }
   app.quit();
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_ev, _args, _folder, data) => {
     logStartup('second-instance activated; focusing existing window');
     showAndFocusMainWindow();
+    addFilesTogether((data as { files?: string[] } | null)?.files ?? []);
   });
 
   app.whenReady()
@@ -1477,11 +1500,16 @@ if (!gotSingleInstanceLock) {
       language = app.getPreferredSystemLanguages()[0]?.toLowerCase().startsWith('zh') ? 'zh' : 'en';
       logStartup(`app ready (v${app.getVersion()}, exec=${process.execPath}, root=${resolveProjectRoot()})`);
       await fs.mkdir(defaultOutputDir, { recursive: true }).catch(() => {});
+      if (process.windowsStore) {
+        try { clearExpiredSelections(app.getPath('userData')); }
+        catch (error) { logStartup(`Explorer inbox cleanup: ${(error as Error).message}`); }
+      }
       await loadQuickSettings();
       await loadBackgroundSettings();
       await loadWindowState();
       renewLoginItem();
       setShortcuts();
+      addFilesTogether(startedWith);
       await createMainWindow();
       registerQuickShortcut();
       createAppTray();
@@ -1504,15 +1532,13 @@ if (!gotSingleInstanceLock) {
       const detail = err instanceof Error ? err.stack || err.message : String(err);
       logStartup(`FATAL startup error: ${detail}`);
       console.error('[Mutabo Main] Fatal startup error:', err);
-      if (!process.env.MUTABO_SMOKE_PING_FILE) {
-        try {
-          dialog.showErrorBox(
-            say('Mutabo 没能启动', 'Mutabo could not start'),
-            `${err instanceof Error ? err.message : String(err)}\n\n${say('日志在这里：', 'The log is here: ')}${startupLogPath()}`
-          );
-        } catch {
-          // Ignore dialog error if Electron GUI is unavailable
-        }
+      try {
+        dialog.showErrorBox(
+          say('Mutabo 没能启动', 'Mutabo could not start'),
+          `${err instanceof Error ? err.message : String(err)}\n\n${say('日志在这里：', 'The log is here: ')}${startupLogPath()}`
+        );
+      } catch {
+        // Ignore dialog error if Electron GUI is unavailable
       }
       app.exit(1);
     });

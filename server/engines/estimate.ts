@@ -2,7 +2,8 @@ import fs from 'node:fs/promises';
 import sharp from 'sharp';
 import { MAX_PREVIEW_PIXELS } from '../../shared/preview.js';
 import type { ConversionOptions } from '../../shared/types.js';
-import { computeCropRect, encodeAs, normalizeInputForSharp, parseCropAspectRatio, PHOTO_FORMATS } from './imageEngine.js';
+import { computeCropRect, parseCropAspectRatio } from './cropRatio.js';
+import { encodeAs, normalizeInputForSharp, PHOTO_FORMATS } from './imageEngine.js';
 
 /** Formats whose size depends on what the picture shows. */
 const ESTIMATED = ['jpg', 'png', 'webp', 'avif'];

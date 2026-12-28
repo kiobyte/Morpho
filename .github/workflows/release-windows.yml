@@ -7,96 +7,69 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.5.0)'
+        description: 'Release tag name (e.g. v2.6.0)'
         required: true
-        default: 'v2.5.0'
+        default: 'v2.6.0'
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: release-windows-${{ github.ref }}
+  group: release-windows-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
-  build-and-release:
-    name: Build & Publish Windows Installer (.exe + .zip)
+  build:
+    name: Build and verify Windows installers
     runs-on: windows-latest
     timeout-minutes: 35
     env:
       CI: true
+      REQUIRE_AUDIO_ENCODERS: '1'
       FORCE_COLOR: '1'
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
       npm_config_node_linker: hoisted
 
     steps:
+      - name: Identify the disposable Windows account
+        shell: pwsh
+        run: |
+          if ('${{ runner.environment }}' -ne 'github-hosted') { throw 'A disposable Windows runner is required' }
+          Add-Content -Path $env:GITHUB_ENV -Value 'MUTABO_RUNNER=github-hosted'
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: 'pnpm'
 
-      - name: Cache Windows FFmpeg binaries (for full test suite)
-        uses: actions/cache@v4
-        with:
-          path: C:\mutabo-ci-ffmpeg
-          key: win-ffmpeg-essentials-9.1
-
-      - name: Install FFmpeg (Gyan essentials) if not cached
-        shell: pwsh
-        run: |
-          $binDir = 'C:\mutabo-ci-ffmpeg'
-          $ffmpegExe = Join-Path $binDir 'ffmpeg.exe'
-          $ffprobeExe = Join-Path $binDir 'ffprobe.exe'
-          if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffprobeExe)) {
-            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-            $zipPath = Join-Path $env:RUNNER_TEMP 'ffmpeg-essentials.zip'
-            $urls = @(
-              'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip',
-              'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip'
-            )
-            $downloaded = $false
-            foreach ($url in $urls) {
-              try {
-                Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -MaximumRedirection 10
-                if ((Get-FileHash $zipPath -Algorithm SHA256).Hash -eq 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd') {
-                  $downloaded = $true
-                  break
-                }
-              } catch {
-                Write-Warning "Failed to download from ${url}: $($_.Exception.Message)"
-              }
-            }
-            if (-not $downloaded) { throw 'Unable to download Windows FFmpeg archive' }
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-            try {
-              foreach ($entry in $zip.Entries) {
-                if ($entry.Name -ieq 'ffmpeg.exe' -or $entry.Name -ieq 'ffprobe.exe') {
-                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $binDir $entry.Name), $true)
-                }
-              }
-            } finally {
-              $zip.Dispose()
-              Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
-            }
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value $binDir
+      - name: Verify version, existing tags and releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: node scripts/check-release.mjs
 
       - name: Install hoisted dependencies (consistent across test & electron-builder)
         shell: pwsh
         run: |
           pnpm install --frozen-lockfile
+
+      - uses: ./.github/actions/windows-tools
+
+      - name: Check production dependency advisories before packaging
+        run: pnpm audit --prod
 
       - name: Run full test suite before packaging
         run: pnpm test
@@ -107,102 +80,23 @@ jobs:
       - name: Inspect unpacked file count & verify ASAR + unpacked native assets
         shell: pwsh
         run: |
-          $unpacked = (Resolve-Path 'release\win-unpacked').Path
-          $totalFiles = (Get-ChildItem -Path $unpacked -Recurse -File).Count
-          $asarFile = Join-Path $unpacked 'resources\app.asar'
-          $unpackedDir = Join-Path $unpacked 'resources\app.asar.unpacked'
-          if (-not (Test-Path $asarFile)) { throw "Missing app.asar at $asarFile" }
-          $asarMB = [Math]::Round((Get-Item $asarFile).Length / 1MB, 2)
-          $unpackedFiles = (Get-ChildItem -Path $unpackedDir -Recurse -File).Count
-          Write-Host "win-unpacked total files: $totalFiles (app.asar=$asarMB MB, app.asar.unpacked files=$unpackedFiles)"
-          if ($totalFiles -gt 400) {
-            throw "Too many loose files ($totalFiles) in win-unpacked — portable extraction would be slow!"
-          }
           $requiredUnpacked = @(
             'assets\icon.ico',
-            'dist-electron\explorer-helper.ps1',
-            'dist-server\server\engines\win-ocr.ps1',
+            'dist-electron\explorer-helper.exe',
+            'dist-electron\installed-menu.exe',
+            'dist-server\server\engines\win-ocr.exe',
             'node_modules\sharp\package.json',
             'node_modules\@embedpdf\pdfium\package.json'
           )
-          foreach ($rel in $requiredUnpacked) {
-            $full = Join-Path $unpackedDir $rel
-            if (-not (Test-Path $full)) { throw "Missing unpacked resource: $full" }
-          }
+          node scripts/check-windows-package.mjs @requiredUnpacked
 
-      - name: E2E GUI Launch Test — Unpacked Mutabo.exe & Portable .exe on real Windows
+      - name: Start the unpacked program and the portable one, and convert with them
         shell: pwsh
         run: |
-          function Test-MutaboExecutable {
-            param(
-              [Parameter(Mandatory=$true)][string]$ExePath,
-              [Parameter(Mandatory=$true)][string]$Label,
-              [int]$TimeoutSeconds = 35
-            )
-            $pingFile = Join-Path $env:RUNNER_TEMP "mutabo-smoke-$Label.json"
-            if (Test-Path $pingFile) { Remove-Item $pingFile -Force }
-
-            $env:MUTABO_SMOKE_PING_FILE = $pingFile
-            $env:MUTABO_SMOKE_AUTO_QUIT = '1'
-            Write-Host "=== Launching $Label`: $ExePath ==="
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            $proc = Start-Process -FilePath $ExePath -PassThru
-
-            $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
-            while (-not (Test-Path $pingFile) -and (Get-Date) -lt $deadline) {
-              Start-Sleep -Milliseconds 300
-              if ($proc.HasExited -and -not (Test-Path $pingFile)) {
-                Start-Sleep -Milliseconds 500
-                if (-not (Test-Path $pingFile)) {
-                  $logPath = Join-Path $env:APPDATA 'Mutabo\startup.log'
-                  if (Test-Path $logPath) {
-                    Write-Host '--- startup.log ---'
-                    Get-Content $logPath | Write-Host
-                  }
-                  throw "$Label exited early (code $($proc.ExitCode)) without opening a visible window!"
-                }
-              }
-            }
-            $sw.Stop()
-
-            if (-not (Test-Path $pingFile)) {
-              Get-Process -Name 'Mutabo*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-              $logPath = Join-Path $env:APPDATA 'Mutabo\startup.log'
-              if (Test-Path $logPath) {
-                Write-Host '--- startup.log ---'
-                Get-Content $logPath | Write-Host
-              }
-              throw "$Label timed out after ${TimeoutSeconds}s without showing a visible window!"
-            }
-
-            $data = Get-Content -Path $pingFile -Raw | ConvertFrom-Json
-            $elapsedSec = [Math]::Round($sw.Elapsed.TotalSeconds, 2)
-            Write-Host "$Label PASSED in ${elapsedSec}s! visible=$($data.visible), title='$($data.title)', rootChildren=$($data.rootChildren), formats=$($data.totalFormats), webp=$($data.webpSize)B, pdf=$($data.pdfSize)B"
-
-            if (-not $data.visible) { throw "$Label main window was NOT visible!" }
-            if ($data.rootChildren -lt 1) { throw "$Label React #root did not render!" }
-            if ($data.totalFormats -lt 74) { throw "$Label expected >=74 formats, got $($data.totalFormats)" }
-            if ($data.webpSize -le 0) { throw "$Label sharp WebP conversion failed inside packaged app!" }
-            if ($data.pdfSize -le 0) { throw "$Label pdf-lib PDF conversion failed inside packaged app!" }
-
-            # Wait cleanly for graceful exit (or terminate leftover helper)
-            if (-not $proc.HasExited) {
-              $proc.WaitForExit(15000) | Out-Null
-            }
-            Get-Process -Name 'Mutabo*' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-            Remove-Item $pingFile -Force -ErrorAction SilentlyContinue
-            Start-Sleep -Milliseconds 600
-          }
-
-          $unpackedExe = (Resolve-Path 'release\win-unpacked\Mutabo.exe').Path
-          Test-MutaboExecutable -ExePath $unpackedExe -Label 'win-unpacked' -TimeoutSeconds 25
-
-          $portableExe = (Get-ChildItem -Path 'release' -Filter 'Mutabo-Portable-*.exe' | Select-Object -First 1).FullName
-          if (-not $portableExe) { throw 'Missing Mutabo-Portable-*.exe in release/' }
-          Test-MutaboExecutable -ExePath $portableExe -Label 'portable-exe' -TimeoutSeconds 35
-
-          Remove-Item Env:MUTABO_SMOKE_PING_FILE -ErrorAction SilentlyContinue
-          Remove-Item Env:MUTABO_SMOKE_AUTO_QUIT -ErrorAction SilentlyContinue
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          node scripts/test-program.mjs release\win-unpacked\Mutabo.exe
+          node scripts/test-program.mjs (Get-Item 'release\Mutabo-Portable-*.exe').FullName
 
       - name: Upgrade test — latest release, then this installer over it
         env:
@@ -210,63 +104,45 @@ jobs:
         shell: pwsh
         run: node scripts/test-upgrade.mjs (Get-Item 'release\Mutabo-Setup-*.exe').FullName
 
-      - name: Compute SHA-256 checksums for release binaries
-        shell: pwsh
-        run: |
-          $files = Get-ChildItem -Path 'release' | Where-Object { $_.Name -match '^Mutabo-.*\.(exe|zip)$' } | Sort-Object Name
-          if ($files.Count -eq 0) {
-            throw 'No Mutabo-*.exe/.zip release artifacts found in release/'
-          }
-          $lines = @()
-          foreach ($f in $files) {
-            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            $sizeMB = [Math]::Round($f.Length / 1MB, 2)
-            Write-Host "Artifact: $($f.Name) ($sizeMB MB) SHA256=$hash"
-            $lines += "$hash  $($f.Name)"
-          }
-          $lines -join "`n" | Set-Content -Path 'release\SHA256SUMS.txt' -Encoding UTF8
+      - name: Verify all three artifacts, compute SHA-256 checksums and prepare the release notes
+        run: node scripts/generate-release-notes.mjs
 
       - name: Upload installer artifacts to workflow run
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mutabo-windows-installers
           path: |
             release/Mutabo-*.exe
             release/Mutabo-*.zip
             release/SHA256SUMS.txt
+            release/release-notes.md
+          if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release with direct downloads
-        shell: pwsh
+  # No checkout, package scripts, installers or third-party tools run with repository write access.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mutabo-windows-installers
+          path: release
+
+      - name: Recheck the artifacts and create a new release
+        shell: bash
+        working-directory: release
         env:
           GH_TOKEN: ${{ github.token }}
-          EVENT_NAME: ${{ github.event_name }}
-          INPUT_TAG: ${{ inputs.tag }}
-          REF_NAME: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          $tag = if ($env:EVENT_NAME -eq 'workflow_dispatch') { $env:INPUT_TAG } else { $env:REF_NAME }
-          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          node scripts/generate-release-notes.mjs $tag release $notesFile
-
-          $assets = @(Get-ChildItem -Path 'release' | Where-Object { $_.Name -match '^Mutabo-.*\.(exe|zip)$' } | Sort-Object Name | ForEach-Object { $_.FullName })
-          $assets += (Resolve-Path 'release\SHA256SUMS.txt').Path
-          if ($assets.Count -lt 3) {
-            throw "Expected Setup .exe + Portable .exe + Portable .zip + SHA256SUMS.txt, got $($assets.Count)"
-          }
-
-          $ErrorActionPreference = 'Continue'
-          gh release view $tag *> $null
-          $releaseExists = ($LASTEXITCODE -eq 0)
-          $ErrorActionPreference = 'Stop'
-
-          if ($releaseExists) {
-            Write-Host "Updating existing GitHub Release $tag..."
-            gh release edit $tag --title "Mutabo $tag (Windows x64)" --notes-file $notesFile
-            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with exit code $LASTEXITCODE" }
-            gh release upload $tag @assets --clobber
-            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with exit code $LASTEXITCODE" }
-          } else {
-            Write-Host "Creating new GitHub Release $tag..."
-            gh release create $tag @assets --title "Mutabo $tag (Windows x64)" --notes-file $notesFile
-            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
-          }
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([+-][a-zA-Z0-9.-]+)?$ ]]
+          version="${TAG#v}"
+          assets=("Mutabo-Setup-$version-win-x64.exe" "Mutabo-Portable-$version-win-x64.exe" "Mutabo-Portable-$version-win-x64.zip")
+          test -s release-notes.md
+          sha256sum "${assets[@]}" | diff -u SHA256SUMS.txt -
+          gh release create "$TAG" "${assets[@]}" SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Mutabo $TAG (Windows x64)" --notes-file release-notes.md

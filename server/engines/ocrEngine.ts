@@ -22,6 +22,7 @@ export interface OcrCapabilities {
   languages: string[];
   /** The recognizer Windows itself would pick for this user. */
   defaultLanguage?: string;
+  nativeIssue?: string;
   /** Longest side of a picture the engine accepts, in pixels. */
   maxDimension: number;
 }
@@ -57,16 +58,7 @@ let probedAt = 0;
 /** How soon a missing language is worth looking for again. Looking starts a process, and documents have many pages. */
 const REPROBE_AFTER_MS = 30_000;
 
-function resolveWinOcrScriptPath(): string {
-  const unpackedDir = __dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
-  const candidates = [
-    path.join(unpackedDir, 'win-ocr.ps1'),
-    path.join(__dirname, 'win-ocr.ps1'),
-    path.resolve(process.cwd(), 'server', 'engines', 'win-ocr.ps1'),
-    path.resolve(process.cwd(), 'dist-server', 'server', 'engines', 'win-ocr.ps1'),
-  ];
-  return candidates.find((p) => existsSync(p)) || candidates[0];
-}
+const winOcrProgram = path.join(__dirname.replace(/app\.asar([\\/])/, 'app.asar.unpacked$1'), 'win-ocr.exe');
 
 function runSubprocess(
   command: string,
@@ -83,53 +75,31 @@ function runSubprocess(
     const proc = spawn(command, args, { windowsHide: true });
     let stdout = '';
     let stderr = '';
-    let settled = false;
-
-    const cleanup = () => {
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
+    let error: Error | undefined;
+    let expired = false;
+    let force: NodeJS.Timeout | undefined;
+    const stop = () => {
+      if (force) return;
+      if (proc.kill('SIGTERM')) force = setTimeout(() => proc.kill('SIGKILL'), 300);
     };
-
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try {
-        proc.kill('SIGTERM');
-      } catch {}
-      setTimeout(() => {
-        try {
-          proc.kill('SIGKILL');
-        } catch {}
-      }, 300);
-      reject(new ConversionCancelledError());
-    };
-
     const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try {
-        proc.kill();
-      } catch {}
-      resolve({ code: -1, stdout, stderr: `${stderr}\nOCR timeout (${timeoutMs}ms)` });
+      expired = true;
+      stop();
     }, timeoutMs);
+    signal?.addEventListener('abort', stop, { once: true });
 
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-
-    proc.stdout.on('data', (d) => (stdout += d.toString('utf-8')));
-    proc.stderr.on('data', (d) => (stderr += d.toString('utf-8')));
-    proc.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    });
-    proc.on('close', (code) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve({ code, stdout, stderr });
+    // One JSON line can span multiple pipe reads, including in the middle of a UTF-8 character.
+    proc.stdout.setEncoding('utf8').on('data', (d) => (stdout += d));
+    proc.stderr.setEncoding('utf8').on('data', (d) => (stderr += d));
+    proc.on('error', (err) => { error = err; });
+    proc.once('close', (code) => {
+      clearTimeout(timer);
+      clearTimeout(force);
+      signal?.removeEventListener('abort', stop);
+      if (signal?.aborted) reject(new ConversionCancelledError());
+      else if (error) reject(error);
+      else if (expired) resolve({ code: -1, stdout: '', stderr: `OCR timeout (${timeoutMs}ms)` });
+      else resolve({ code, stdout, stderr });
     });
   });
 }
@@ -144,39 +114,43 @@ interface WinOcrReply {
   lines?: string[];
 }
 
-/** The script answers with one line of JSON. */
-async function runWinOcr(args: string[], signal?: AbortSignal, timeoutMs?: number): Promise<WinOcrReply> {
-  const res = await runSubprocess(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', resolveWinOcrScriptPath(), ...args],
-    signal,
-    timeoutMs
-  );
-  const line = res.stdout
-    .trim()
-    .split(/\r?\n/)
-    .reverse()
-    .find((l) => l.trim().startsWith('{'));
-  if (!line) throw new Error(res.stderr.trim() || 'Windows 原生 OCR 未返回有效结果');
-  return JSON.parse(line) as WinOcrReply;
+class NativeOcrError extends Error {}
+
+/** A single UTF-8 JSON reply and a successful process exit are both part of the protocol. */
+export function decodeNativeOcr(code: number | null, stdout: string, probe: boolean): WinOcrReply {
+  if (code === -1) throw new NativeOcrError('Windows 文字识别超时');
+  if (code !== 0) throw new NativeOcrError(`Windows 文字识别程序异常退出 (exit ${code})`);
+  let reply: WinOcrReply;
+  try {
+    reply = JSON.parse(stdout.trim());
+  } catch (error) {
+    throw new NativeOcrError('Windows 原生 OCR 未返回有效结果', { cause: error });
+  }
+  if (reply?.ok !== true || (probe
+    ? !Array.isArray(reply.languages) || !reply.languages.every(l => typeof l === 'string' && l.length > 0)
+    : typeof reply.text !== 'string' && !(Array.isArray(reply.lines) && reply.lines.every(l => typeof l === 'string')))) {
+    throw new NativeOcrError('Windows 原生 OCR 未返回有效结果');
+  }
+  return reply;
 }
 
-async function probeWindowsNativeOcr(): Promise<OcrCapabilities | null> {
-  if (!existsSync(resolveWinOcrScriptPath())) return null;
-  try {
-    const reply = await runWinOcr(['-Mode', 'probe'], undefined, 12000);
-    const languages = (reply.languages ?? []).filter((s) => typeof s === 'string');
-    if (languages.length === 0) return null;
-    return {
-      available: true,
-      engine: 'windows-ocr',
-      languages,
-      defaultLanguage: reply.defaultLanguage || undefined,
-      maxDimension: reply.maxDimension || WINDOWS_MIN_MAX_DIMENSION,
-    };
-  } catch {
-    return null;
-  }
+async function runWinOcr(args: string[], signal?: AbortSignal, timeoutMs?: number): Promise<WinOcrReply> {
+  const res = await runSubprocess(winOcrProgram, args, signal, timeoutMs);
+  return decodeNativeOcr(res.code, res.stdout, args[0] === 'probe');
+}
+
+async function probeWindowsNativeOcr(): Promise<OcrCapabilities> {
+  if (!existsSync(winOcrProgram)) throw new NativeOcrError('缺少 Windows 文字识别程序，请修复安装');
+  const reply = await runWinOcr(['probe'], undefined, 12000);
+  const languages = reply.languages!;
+  if (languages.length === 0) throw new NativeOcrError('Windows 尚未安装文字识别语言包');
+  return {
+    available: true,
+    engine: 'windows-ocr',
+    languages,
+    defaultLanguage: reply.defaultLanguage || undefined,
+    maxDimension: reply.maxDimension || WINDOWS_MIN_MAX_DIMENSION,
+  };
 }
 
 async function probeTesseractOcr(): Promise<{ available: boolean; languages: string[] }> {
@@ -198,13 +172,17 @@ async function probeTesseractOcr(): Promise<{ available: boolean; languages: str
 async function findOcr(): Promise<OcrCapabilities> {
   probedAt = Date.now();
 
-  // Prefer zero-footprint native Windows 10/11 WinRT OCR on Windows
-  const win = process.platform === 'win32' ? await probeWindowsNativeOcr() : null;
-  if (win) return win;
-
-  // Fallback to locally installed Tesseract CLI (Linux/macOS/Windows Server)
+  let nativeIssue: string | undefined;
+  if (process.platform === 'win32') {
+    try {
+      return await probeWindowsNativeOcr();
+    } catch (error) {
+      nativeIssue = error instanceof NativeOcrError ? error.message : '无法启动 Windows 文字识别程序，请检查权限';
+    }
+  }
   const tess = await probeTesseractOcr();
   return {
+    nativeIssue,
     available: tess.available,
     engine: tess.available ? 'tesseract' : 'none',
     languages: tess.languages,
@@ -216,6 +194,7 @@ async function findOcr(): Promise<OcrCapabilities> {
 async function resolveRecognizer(language: OcrLanguage) {
   const attempt = (caps: OcrCapabilities) => {
     if (!caps.available) {
+      if (caps.nativeIssue) throw new NativeOcrError(caps.nativeIssue);
       throw new Error(
         process.platform === 'win32'
           ? '当前 Windows 系统未安装离线 OCR 语言包（可在 Windows 设置 → 时间和语言 → 语言和区域 中添加中文/英文语言包），也未检测到 Tesseract'
@@ -242,8 +221,7 @@ async function recognizeTile(
   signal?: AbortSignal
 ): Promise<string> {
   if (engine === 'windows-ocr') {
-    const reply = await runWinOcr(['-Mode', 'recognize', '-ImagePath', tilePath, '-Language', code], signal, 60000);
-    if (!reply.ok) throw new Error(`Windows 原生 OCR 识别失败：${reply.error || '未知错误'}`);
+    const reply = await runWinOcr(['recognize', tilePath, code], signal, 60000);
     return reply.text ?? (reply.lines ?? []).join('\n');
   }
   const res = await runSubprocess('tesseract', [tilePath, 'stdout', '-l', code, '--psm', '3'], signal, 60000);
@@ -277,7 +255,7 @@ export async function recognizeImageFile(
         .filter(Boolean),
       engineUsed: caps.engine === 'windows-ocr' ? 'Windows.Media.Ocr (Native Offline)' : `Tesseract OCR (${code})`,
       languageUsed: code,
-      warnings: warning ? [warning] : [],
+      warnings: [caps.nativeIssue, warning].filter((w): w is string => Boolean(w)),
     };
   } finally {
     await Promise.all(tempFiles.map((file) => fs.unlink(file).catch(() => {})));
@@ -350,7 +328,7 @@ export async function ocrImageToDocument(
   onProgress?: (pct: number, msg: string) => void,
   signal?: AbortSignal
 ): Promise<OcrConvertResult> {
-  onProgress?.(20, `正在预处理 ${sourceFormat.toUpperCase()} 图像以提升离线 OCR 精度`);
+  onProgress?.(20, '正在准备图片');
   const source = await normalizeInputForSharp(inputPath, sourceFormat, tempDir);
   try {
     // Scanners and fax machines store whole documents in one TIFF
@@ -359,13 +337,12 @@ export async function ocrImageToDocument(
     const pages: Array<{ pageNumber: number; text: string }> = [];
     let last: OcrRecognizeResult | undefined;
     for (let i = 0; i < pageCount; i++) {
-      const pageNote = pageCount > 1 ? `第 ${i + 1}/${pageCount} 页，` : '';
-      onProgress?.(25 + Math.round((i / pageCount) * 60), `${pageNote}正在调用本地离线 OCR 识别引擎...`);
+      onProgress?.(25 + Math.round((i / pageCount) * 60), pageCount > 1 ? `正在识别第 ${i + 1}/${pageCount} 页的文字` : '正在识别文字');
       last = await recognizeImageFile(source.path, tempDir, options.ocrLanguage || 'auto', signal, i);
       pages.push({ pageNumber: i + 1, text: last.text });
     }
     const chars = pages.reduce((sum, p) => sum + p.text.length, 0);
-    onProgress?.(85, `已识别 ${chars} 个字符，正在生成 ${targetFormat.toUpperCase()} 文档`);
+    onProgress?.(85, `认出 ${chars} 个字，正在写成 ${targetFormat.toUpperCase()}`);
     const result = await writeOcrOutputDocument(pages, targetFormat, outputPath, last!.engineUsed, last!.languageUsed);
     result.warnings = ocrWarnings(pages, totalPages, last!.warnings);
     onProgress?.(100, `离线 OCR 完成 (${chars} 字符)`);

@@ -1,10 +1,11 @@
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { AnimatePresence, Reorder, motion, useIsPresent, usePresenceData } from 'motion/react';
-import { FilePdf, Plus, Trash, Warning, X } from '@phosphor-icons/react';
+import { FilePdf, LockSimple, Plus, StackPlus, Trash, Warning, X } from '@phosphor-icons/react';
+import { MERGE_TARGETS } from '../../shared/mediaLimits';
 import { pictureTooLarge } from '../../shared/preview';
 import type { PdfImagePageSize, UploadedFileItem } from '../../shared/types';
-import type { Converter, HistoryRecord } from '../hooks/useConverter';
+import { isLocked, type Converter, type HistoryRecord } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
 import { categoryOf, labelOf } from '../form/formats';
 import { plural, said, tr } from '../i18n/lang';
@@ -25,7 +26,6 @@ interface FileListProps {
   onMade: (record: HistoryRecord) => void;
 }
 
-export const isPending = (item: UploadedFileItem) => item.status === 'idle' || item.status === 'error' || Boolean(item.paramsDirty);
 export const isBusy = (item: UploadedFileItem) => item.status === 'converting' || item.status === 'queued';
 
 /** Where to get what a file looks like, if it looks like anything. The address differs from its preview only in one word. */
@@ -47,7 +47,7 @@ export function FileList({ conv, selected, height, reaching, onAdd, onMade }: Fi
   const { items, reorderItems } = conv;
   const failed = items.filter((i) => i.status === 'error').length;
   // Until they are done, and nothing changes places while files are being converted. The order of the list itself stays, and
-  // is that of a PDF they are combined into
+  // is that of the file they are combined into
   const front = useRef<ReadonlySet<string>>(new Set());
   if (!items.some(isBusy)) front.current = new Set(items.filter((i) => i.status === 'error' || (front.current.has(i.id) && i.status !== 'done')).map((i) => i.id));
   const shown = useMemo(() => withFirst(items, front.current), [items]);
@@ -297,6 +297,11 @@ const RowContent = memo(function RowContent({ item, onRemove }: { item: Uploaded
                 </span>
               ) : item.status === 'queued' ? (
                 <span className="text-soft">{tr('排队中', 'Waiting')}</span>
+              ) : isLocked(item) ? (
+                <span className="flex items-center gap-1 text-warn">
+                  <LockSimple size={13} weight="fill" />
+                  {tr('要密码', 'Password')}
+                </span>
               ) : change?.text ? (
                 <span className={change.smaller ? 'font-medium text-good' : 'text-soft'}>{change.text}</span>
               ) : (
@@ -321,29 +326,55 @@ const RowContent = memo(function RowContent({ item, onRemove }: { item: Uploaded
   );
 });
 
-/** Several pictures or PDFs can become one PDF. */
+type Kind = 'image' | 'pdf' | 'video' | 'audio';
+
+/** What of the list can become one file, and what the button for it says. */
+function combinable(items: UploadedFileItem[]): Array<{ kind: Kind; files: UploadedFileItem[]; name: string; title: string }> {
+  const files = (kind: Kind) => items.filter((i) => (kind === 'pdf' ? i.sourceFormat === 'pdf' : i.category === kind));
+  const [image, pdf, video, audio] = (['image', 'pdf', 'video', 'audio'] as const).map(files);
+  const [n, p, v, a] = [image.length, pdf.length, video.length, audio.length];
+  return [
+    { kind: 'image' as const, files: image, name: tr(`${n} 张图片`, plural(n, 'picture')), title: tr(`${n} 张图合成一个 PDF`, `${n} pictures into one PDF`) },
+    { kind: 'pdf' as const, files: pdf, name: tr(`${p} 份 PDF`, plural(p, 'PDF')), title: tr(`${p} 份 PDF 合成一份`, `${p} PDFs into one`) },
+    { kind: 'video' as const, files: video, name: tr(`${v} 个视频`, plural(v, 'video')), title: tr(`${v} 个视频接成一个`, `${v} videos into one`) },
+    { kind: 'audio' as const, files: audio, name: tr(`${a} 个音频`, plural(a, 'sound file')), title: tr(`${a} 个音频接成一个`, `${a} sound files into one`) },
+  ].filter((k) => k.files.length >= 2);
+}
+
+/** Several pictures or PDFs can become one PDF, and videos or sound files can follow each other in one. */
 function CombineButton({ conv, onMade }: { conv: Converter; onMade: (record: HistoryRecord) => void }) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [left, setLeft] = useState<Set<string>>(new Set());
-  const [kind, setKind] = useState<'image' | 'pdf'>('image');
+  const [wanted, setWanted] = useState<Kind>('image');
   const [paper, setPaper] = useState<PdfImagePageSize>('A4');
   const [encoding, setEncoding] = useState<'high' | 'compact' | 'lossless'>('high');
-
-  const images = conv.items.filter((i) => i.category === 'image');
-  const pdfs = conv.items.filter((i) => i.sourceFormat === 'pdf');
-  if (images.length < 2 && pdfs.length < 2) return null;
-
-  const both = images.length >= 2 && pdfs.length >= 2;
-  const shown = both ? kind : images.length >= 2 ? 'image' : 'pdf';
-  const files = shown === 'image' ? images : pdfs;
-  const chosen = files.filter((f) => !left.has(f.id));
+  const [sound, setSound] = useState('mp3');
+  const start = useRef<HTMLButtonElement>(null);
   const busy = conv.pdfToolboxBusy !== null;
+  // The button that stops it takes the focus with it when it goes
+  useEffect(() => {
+    if (!busy && document.activeElement === document.body) start.current?.focus();
+  }, [busy]);
+
+  const kinds = combinable(conv.items);
+  if (kinds.length === 0) return null;
+
+  const shown = kinds.find((k) => k.kind === wanted) ?? kinds[0];
+  const { kind, files } = shown;
+  const chosen = files.filter((f) => !left.has(f.id));
+  const share = conv.pdfToolboxBusy === 'media' ? ` ${conv.mergeProgress}%` : '';
+  const isPlayed = kind === 'video' || kind === 'audio';
+  const title = kinds.length > 1 ? tr('合成一个文件', 'Combine into one file') : shown.title;
 
   const combine = async () => {
     const ids = chosen.map((f) => f.id);
     const [quality, imageEncoding] = { high: [88, 'jpeg'], compact: [72, 'jpeg'], lossless: [100, 'png'] }[encoding] as [number, 'jpeg' | 'png'];
-    const record = await (shown === 'pdf' ? conv.mergePdfItems(ids) : conv.combineImagesToPdf(ids, { pageSize: paper, quality, imageEncoding }));
+    const record = await (kind === 'pdf'
+      ? conv.mergePdfItems(ids)
+      : kind === 'image'
+        ? conv.combineImagesToPdf(ids, { pageSize: paper, quality, imageEncoding })
+        : conv.mergeMediaItems(ids, kind === 'video' ? { target: 'mp4', quality: encoding === 'compact' ? 'compact' : 'high' } : { target: sound }));
     if (!record) return;
     setOpen(false);
     onMade(record);
@@ -352,25 +383,13 @@ function CombineButton({ conv, onMade }: { conv: Converter; onMade: (record: His
   return (
     <div className="shrink-0 border-t border-line p-2.5">
       <button ref={button} type="button" aria-expanded={open} className="btn btn-quiet w-full" onClick={() => setOpen(!open)}>
-        <FilePdf size={17} />
-        {both
-          ? tr('合成一个 PDF', 'Combine into one PDF')
-          : shown === 'image'
-            ? tr(`${images.length} 张图合成一个 PDF`, `${images.length} pictures into one PDF`)
-            : tr(`${pdfs.length} 份 PDF 合成一份`, `${pdfs.length} PDFs into one`)}
+        {isPlayed || kinds.length > 1 ? <StackPlus size={17} /> : <FilePdf size={17} />}
+        {share ? tr(`正在合成${share}`, `Combining${share}`) : title}
       </button>
-      <Popover anchor={button} open={open} side="above" width={320} label={tr('合成一个 PDF', 'Combine into one PDF')} onClose={() => setOpen(false)}>
+      <Popover anchor={button} open={open} side="above" width={320} label={title} onClose={() => setOpen(false)}>
         <div className="space-y-4 p-2">
-          {both && (
-            <Choice
-              label={tr('合并哪些', 'What to combine')}
-              value={shown}
-              options={[
-                { value: 'image', label: tr(`${images.length} 张图片`, plural(images.length, 'picture')) },
-                { value: 'pdf', label: tr(`${pdfs.length} 份 PDF`, plural(pdfs.length, 'PDF')) },
-              ]}
-              onChange={setKind}
-            />
+          {kinds.length > 1 && (
+            <Choice label={tr('合并哪些', 'What to combine')} value={kind} disabled={busy} options={kinds.map((k) => ({ value: k.kind, label: k.name }))} onChange={setWanted} />
           )}
           <Parts
             files={files}
@@ -383,37 +402,56 @@ function CombineButton({ conv, onMade }: { conv: Converter; onMade: (record: His
               })
             }
           />
-          {shown === 'image' && (
-            <>
-              <Setting label={tr('页面', 'Page')}>
-                <Choice
-                  label={tr('页面', 'Page')}
-                  value={paper}
-                  options={[
-                    { value: 'A4', label: 'A4' },
-                    { value: 'Letter', label: 'Letter' },
-                    { value: 'original', label: tr('和图片一样大', 'Same as picture') },
-                  ]}
-                  onChange={(v) => setPaper(v as PdfImagePageSize)}
-                />
-              </Setting>
-              <Setting label={tr('画质', 'Quality')}>
-                <Choice
-                  label={tr('画质', 'Quality')}
-                  value={encoding}
-                  options={[
-                    { value: 'high', label: tr('清晰', 'Sharp') },
-                    { value: 'compact', label: tr('小体积', 'Compact') },
-                    { value: 'lossless', label: tr('无损', 'Lossless') },
-                  ]}
-                  onChange={(v) => setEncoding(v as typeof encoding)}
-                />
-              </Setting>
-            </>
+          {kind === 'image' && (
+            <Setting label={tr('页面', 'Page')}>
+              <Choice
+                label={tr('页面', 'Page')}
+                value={paper}
+                options={[
+                  { value: 'A4', label: 'A4' },
+                  { value: 'Letter', label: 'Letter' },
+                  { value: 'original', label: tr('和图片一样大', 'Same as picture') },
+                ]}
+                onChange={(v) => setPaper(v as PdfImagePageSize)}
+              />
+            </Setting>
           )}
-          <button type="button" className="btn btn-main w-full" disabled={busy || chosen.length < 2} onClick={() => void combine()}>
-            {busy ? tr('正在合成', 'Combining') : tr(`按列表顺序合成 ${chosen.length} 个`, `Combine ${chosen.length} in this order`)}
-          </button>
+          {(kind === 'image' || kind === 'video') && (
+            <Setting
+              label={tr('画质', 'Quality')}
+              hint={
+                kind === 'video'
+                  ? tr('规格一样的视频直接接上，不损失画质。不一样的按第一个的画面大小来。', 'Videos of the same kind are joined as they are, without loss. Others get the picture size of the first.')
+                  : undefined
+              }
+            >
+              <Choice
+                label={tr('画质', 'Quality')}
+                value={kind === 'video' && encoding === 'lossless' ? 'high' : encoding}
+                options={[
+                  { value: 'high', label: tr('清晰', 'Sharp') },
+                  { value: 'compact', label: tr('小体积', 'Compact') },
+                  ...(kind === 'image' ? [{ value: 'lossless', label: tr('无损', 'Lossless') }] : []),
+                ]}
+                onChange={(v) => setEncoding(v as typeof encoding)}
+              />
+            </Setting>
+          )}
+          {kind === 'audio' && (
+            <Setting label={tr('存成', 'Save as')}>
+              <Choice label={tr('存成', 'Save as')} value={sound} options={MERGE_TARGETS.audio.map((value) => ({ value, label: labelOf(value) }))} onChange={setSound} />
+            </Setting>
+          )}
+          <div className="flex gap-2">
+            <button ref={start} type="button" className="btn btn-main min-w-0 flex-1" disabled={busy || chosen.length < 2} onClick={() => void combine()}>
+              {busy ? tr(`正在合成${share}`, `Combining${share}`) : tr(`按列表顺序合成 ${chosen.length} 个`, `Combine ${chosen.length} in this order`)}
+            </button>
+            {share && (
+              <button type="button" className="btn btn-raised" onClick={conv.stopMerging}>
+                {tr('停止', 'Stop')}
+              </button>
+            )}
+          </div>
         </div>
       </Popover>
     </div>

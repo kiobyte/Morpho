@@ -25,12 +25,13 @@ function licenseOf(pkg) {
 }
 
 const packages = new Map();
-function collect(name, from) {
+function collect(name, from, optional = false) {
   const dir = resolvePackageDir(name, from);
+  if (!dir && !optional) throw new Error(`Cannot check the license of unresolved dependency ${name}`);
   if (!dir || packages.has(dir)) return;
   const pkg = readJson(path.join(dir, 'package.json'));
   packages.set(dir, { name: pkg.name, version: pkg.version, license: licenseOf(pkg), homepage: pkg.homepage, dir });
-  for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) collect(dep, dir);
+  for (const dep of Object.keys({ ...pkg.dependencies, ...pkg.optionalDependencies })) collect(dep, dir, Object.hasOwn(pkg.optionalDependencies ?? {}, dep));
 }
 for (const name of Object.keys(readJson(path.join(root, 'package.json')).dependencies)) collect(name, root);
 
@@ -115,5 +116,14 @@ const GNU = ['LGPL-3.0', 'GPL-3.0'].map((name) =>
   [rule, `GNU ${name}`, '', fs.readFileSync(path.join(root, 'scripts', 'licenses', `${name}.txt`), 'utf-8').trim(), ''].join('\n')
 );
 
-fs.writeFileSync(path.join(root, 'THIRD_PARTY_NOTICES.txt'), `${header}\n${[...sections, ...GNU].join('\n')}`);
+const noticeFile = path.join(root, 'THIRD_PARTY_NOTICES.txt');
+const contents = `${header}\n${[...sections, ...GNU].join('\n')}`;
+if (process.argv.includes('--check')) {
+  const normalize = (text) => text.replaceAll('\r\n', '\n');
+  if (normalize(fs.readFileSync(noticeFile, 'utf8')) !== normalize(contents)) {
+    throw new Error('THIRD_PARTY_NOTICES.txt is out of date. Regenerate with pnpm run notices.');
+  }
+} else {
+  fs.writeFileSync(noticeFile, contents);
+}
 console.log(`THIRD_PARTY_NOTICES.txt: ${all.length} packages`);

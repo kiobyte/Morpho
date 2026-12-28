@@ -28,7 +28,7 @@ export interface ConversionOptions {
   // Image options
   quality?: number; // 1-100
   pngPalette?: boolean; // Reduce PNG to at most 256 colours (smaller, lossy); default is lossless true colour
-  targetSizeKB?: number; // Binary-search quality to fit <= target KB (e.g. 500, 200)
+  targetSizeKB?: number; // The file may not become larger; for pictures and videos
   width?: number;
   height?: number;
   resizePercent?: number; // 25 | 50 | 75 | 100 | 150 | 200
@@ -61,6 +61,7 @@ export interface ConversionOptions {
   trimStart?: number;
   trimEnd?: number;
   frameTime?: number; // timestamp seconds for frame extract
+  volume?: number; // percent, 100 = as it is; for videos and audio
 
   // Audio options
   audioBitrate?: '64k' | '128k' | '160k' | '192k' | '256k' | '320k';
@@ -156,6 +157,9 @@ export interface UploadedFileItem {
   metadata?: FileMetadata;
   previewUrl?: string;
   textSnippet?: string;
+  inspectionError?: string;
+  /** Has a password that has not been typed yet. */
+  locked?: boolean;
   nativePath?: string;
   targetFormat: string;
   options: ConversionOptions;
@@ -245,6 +249,7 @@ export interface EngineCapabilities {
   ocrAvailable?: boolean;
   ocrEngine?: 'windows-ocr' | 'tesseract' | 'none';
   ocrLanguages?: string[];
+  ocrNativeIssue?: string;
   libreOfficeAvailable?: boolean;
   libreOfficeVersion?: string;
   libreOfficePath?: string;

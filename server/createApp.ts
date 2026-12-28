@@ -31,8 +31,8 @@ import {
   getDefaultTargetForSource,
 } from './registry/formats.js';
 import { sniffFileFormat, UnsupportedFileError } from './registry/fileSniffer.js';
-import { checkSource, ConversionManager, ConversionValidationError, sourceVersion, type ProgressEvent } from './engines/router.js';
-import { PdfPasswordRequiredError } from './engines/pdfiumEngine.js';
+import { checkSource, sourceVersion, ConversionManager, ConversionValidationError, type StoredUpload } from './engines/router.js';
+import { LockedFileError } from './engines/lockedFile.js';
 import { estimateImageSizes } from './engines/estimate.js';
 import { drawPdfPage, hasPicture, PictureStore, pdfPageSizes } from './engines/pictures.js';
 import {
@@ -66,19 +66,19 @@ import { configureDocumentPrinter, findHeadlessBrowser, type DocumentPrinter } f
 import { generateSampleFile } from './engines/sampleFactory.js';
 import { batchZip } from './engines/batchZip.js';
 import { reasonOf, systemReason } from './engines/plainFailure.js';
-import { PresetStore, PresetValidationError, type CreatePresetInput } from './engines/presetStore.js';
-import {
-  WatchFolderManager,
-  WatchRuleValidationError,
-  type CreateWatchRuleInput,
-} from './engines/watchFolderEngine.js';
+import { PresetStore } from './engines/presetStore.js';
+import { WatchFolderManager } from './engines/watchFolderEngine.js';
 import { PipelineEngine, PipelineValidationError } from './engines/pipelineEngine.js';
 import { copyWithoutOverwrite, replaceWithCopy } from './engines/safeFiles.js';
 import { openFolders } from './engines/openFolders.js';
 import { mapAtOnce } from './engines/mapAtOnce.js';
 import { describeSkipped, type SkippedFile } from '../shared/skippedFiles.js';
-import { LiveEvents, openEventStream } from './liveEvents.js';
-import type { PipelineStep, PipelineStepEvent, WatchActivityEvent } from '../shared/types.js';
+import { LiveEvents } from './liveEvents.js';
+import { APP_CONTENT_POLICY, applyPreviewSecurityHeaders, localOnly } from './localOnly.js';
+import { pipelineRoutes } from './routes/pipelines.js';
+import { presetRoutes } from './routes/presets.js';
+import { watchRoutes } from './routes/watchRules.js';
+import type { PipelineStep, WatchActivityEvent } from '../shared/types.js';
 
 export interface MutaboServerHandle {
   app: express.Express;
@@ -139,49 +139,6 @@ function describeWriteError(err: unknown): string {
       return err instanceof Error ? err.message : String(err);
   }
 }
-
-function isAllowedLocalHost(hostHeader: string | undefined): boolean {
-  if (!hostHeader) return true;
-  return /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(hostHeader.trim());
-}
-
-function isAllowedLocalOrigin(origin: string, boundPort: number): boolean {
-  try {
-    const parsed = new URL(origin);
-    if (parsed.protocol !== 'http:') return false;
-    if (!['127.0.0.1', 'localhost'].includes(parsed.hostname)) return false;
-    const p = Number(parsed.port || '80');
-    return p === boundPort || p === 5173;
-  } catch {
-    return false;
-  }
-}
-
-/** A browser cache would keep pictures of the user's files after the app has ended. */
-const PRIVATE_CONTENT = 'private, no-store';
-
-function applyPreviewSecurityHeaders(res: express.Response, mimeType: string): void {
-  const lower = mimeType.toLowerCase();
-  if (lower.includes('html') || lower.includes('svg') || lower.includes('xml')) {
-    res.setHeader(
-      'Content-Security-Policy',
-      "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;"
-    );
-  }
-}
-
-/** The app loads everything from its own server, so nothing a document brings along can run or call out. */
-const APP_CONTENT_POLICY = [
-  "default-src 'self'",
-  "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob:",
-  "media-src 'self' data: blob:",
-  "font-src 'self' data:",
-  "object-src 'none'",
-  "base-uri 'none'",
-  "form-action 'none'",
-  "frame-ancestors 'none'",
-].join('; ');
 
 /** Looking into a video or a sound takes a process of its own. More of them at once are hardly faster and hold up everything else. */
 const FILES_READ_AT_ONCE = 8;
@@ -245,50 +202,8 @@ export async function startMutaboServer(options: {
   const app = express();
   let activePort = port;
 
-  // Hardened Local-Only Security Boundary:
-  // 1) Block DNS Rebinding via strict Host check
-  // 2) Block cross-site browser requests & reject untrusted Origins (no wildcard CORS!)
-  // 3) Enforce per-session X-Mutabo-Token when configured (Electron desktop mode)
   app.disable('x-powered-by');
-  app.use((req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    if (!isAllowedLocalHost(req.headers.host)) {
-      res.status(403).json({ error: 'Forbidden host' });
-      return;
-    }
-
-    const origin = req.headers.origin;
-    if (origin) {
-      if (!isAllowedLocalOrigin(origin, activePort)) {
-        res.status(403).json({ error: 'Cross-origin access denied' });
-        return;
-      }
-      res.setHeader('Access-Control-Allow-Origin', origin);
-      res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Mutabo-Token');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    }
-
-    next();
-  });
-  // Hung on the path as the routes below are, so that whatever reaches one of them, "/API/…" included, has been checked
-  app.use('/api', (req, res, next) => {
-    if (req.headers['sec-fetch-site'] === 'cross-site') {
-      res.status(403).json({ error: 'Cross-site API request denied' });
-      return;
-    }
-    if (authToken && req.method !== 'OPTIONS' && req.headers['x-mutabo-token'] !== authToken) {
-      res.status(401).json({ error: 'Unauthorized local engine request' });
-      return;
-    }
-    res.setHeader('Cache-Control', PRIVATE_CONTENT);
-    next();
-  });
-  app.use((req, res, next) => {
-    if (req.method === 'OPTIONS') res.status(204).end();
-    else next();
-  });
+  app.use(localOnly(() => activePort, authToken));
 
   app.use(express.json({ limit: '50mb' }));
   app.use((req, _res, next) => {
@@ -305,7 +220,11 @@ export async function startMutaboServer(options: {
   const pipelineEngine = new PipelineEngine(resolvedUserDataDir, manager);
   await Promise.all([presetStore.list(), pipelineEngine.list()]); // finds out about damaged files right away
   // The app can stay in the tray for weeks, so waiting for the next start is not enough
-  const housekeeping = setInterval(() => void manager.releaseOldFiles(TEMP_FILE_LIFETIME_MS), 60 * 60 * 1000);
+  const housekeeping = setInterval(() => {
+    void manager.releaseOldFiles(TEMP_FILE_LIFETIME_MS).catch((err: NodeJS.ErrnoException) => {
+      console.error('[Mutabo] Temporary file cleanup failed', err.code);
+    });
+  }, 60 * 60 * 1000);
   housekeeping.unref();
 
   // Track original native source paths for desktop files so we can save right next to them!
@@ -327,10 +246,7 @@ export async function startMutaboServer(options: {
     limits: { fileSize: 1024 * 1024 * 1024 }, // 1GB local desktop limit
   });
 
-  function serializeUpload(
-    u: Awaited<ReturnType<ConversionManager['registerUpload']>>,
-    nativePath?: string
-  ) {
+  function serializeUpload(u: StoredUpload, nativePath?: string) {
     const defaultTarget = getDefaultTargetForSource(u.sourceFormat);
     return {
       id: u.id,
@@ -341,8 +257,10 @@ export async function startMutaboServer(options: {
       mimeType: u.mimeType,
       detection: u.detection,
       metadata: u.metadata,
-      previewUrl: `/api/preview/upload/${u.id}`,
+      inspectionError: u.inspectionError,
+      previewUrl: u.locked ? undefined : `/api/preview/upload/${u.id}`,
       textSnippet: u.textSnippet,
+      locked: u.locked,
       targetFormat: defaultTarget,
       nativePath,
       createdAt: u.createdAt,
@@ -391,6 +309,7 @@ export async function startMutaboServer(options: {
       ocrAvailable: ocr?.available ?? false,
       ocrEngine: ocr?.engine,
       ocrLanguages: ocr?.languages,
+      ocrNativeIssue: ocr?.nativeIssue,
       libreOfficeAvailable: lo?.available ?? false,
       libreOfficeVersion: lo?.version,
       libreOfficePath: lo?.command,
@@ -500,6 +419,37 @@ export async function startMutaboServer(options: {
     else res.json(opened);
   });
 
+  // Only the additional file IDs explicitly selected by the user may share this password.
+  app.post('/api/unlock', async (req, res) => {
+    const { uploadId, others = [], password } = (req.body ?? {}) as { uploadId?: unknown; others?: unknown; password?: unknown };
+    if (typeof uploadId !== 'string' || typeof password !== 'string' || !password || /[\0\r\n]/.test(password) || !Array.isArray(others) || !others.every((id) => typeof id === 'string')) {
+      res.status(400).json({ error: '请输入密码' });
+      return;
+    }
+    const gone = new AbortController();
+    res.once('close', () => gone.abort());
+    const opened = (record: StoredUpload) => serializeUpload(record, nativeSourcePaths.get(record.id));
+    try {
+      const record = await manager.unlock(uploadId, password, gone.signal);
+      if (!record) {
+        res.json({ files: [] });
+        return;
+      }
+      const selected = [...new Set(others)].filter((id) => id !== uploadId);
+      const more = await mapAtOnce(selected, FILES_READ_AT_ONCE, async (id) => {
+        try {
+          const file = await manager.unlock(id, password, gone.signal);
+          return file ? { file: opened(file) } : { id, error: '密码不正确' };
+        } catch (err) {
+          return { id, error: reasonOf(err, '打不开这个文件') };
+        }
+      });
+      res.json({ files: [opened(record), ...more.flatMap((r) => r.file ? [r.file] : [])], failures: more.filter((r) => r.error) });
+    } catch (err) {
+      handleJobError(res, err, '打不开这个文件');
+    }
+  });
+
   // 2b. Fast Explorer Quick-Inspect (magic-byte sniff + register native paths + top common valid targets)
   app.post('/api/quick-inspect', async (req, res) => {
     try {
@@ -552,62 +502,7 @@ export async function startMutaboServer(options: {
   });
 
   // 2c. User Custom Presets CRUD (shared by Main Window & Alt+Q QuickOverlay)
-  app.get('/api/presets', async (_req, res) => {
-    try {
-      const presets = await presetStore.list();
-      res.json({ presets });
-    } catch (err) {
-      res.status(500).json({ error: reasonOf(err, '读取自定义预设失败') });
-    }
-  });
-
-  app.post('/api/presets', async (req, res) => {
-    try {
-      const preset = await presetStore.create(req.body as CreatePresetInput);
-      res.status(201).json({ preset });
-    } catch (err) {
-      const status = err instanceof PresetValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '创建预设失败') });
-    }
-  });
-
-  app.put('/api/presets/:id', async (req, res) => {
-    try {
-      const preset = await presetStore.update(req.params.id, req.body as Partial<CreatePresetInput>);
-      res.json({ preset });
-    } catch (err) {
-      const status = err instanceof PresetValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '更新预设失败') });
-    }
-  });
-
-  app.delete('/api/presets/:id', async (req, res) => {
-    try {
-      const deleted = await presetStore.delete(req.params.id);
-      if (!deleted) {
-        res.status(404).json({ error: '预设不存在' });
-        return;
-      }
-      res.json({ deleted: true, id: req.params.id });
-    } catch (err) {
-      const status = err instanceof PresetValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '删除预设失败') });
-    }
-  });
-
-  app.post('/api/presets/import', async (req, res) => {
-    try {
-      const body = req.body as { presets?: unknown[] };
-      if (!Array.isArray(body?.presets)) {
-        res.status(400).json({ error: '缺少 presets 数组' });
-        return;
-      }
-      const result = await presetStore.importMany(body.presets);
-      res.json(result);
-    } catch (err) {
-      res.status(500).json({ error: reasonOf(err, '导入预设失败') });
-    }
-  });
+  app.use(presetRoutes(presetStore));
 
   // 3. Multipart Upload (Drag/drop fallback or clipboard image paste)
   app.post('/api/upload', upload.array('files', 100), async (req, res) => {
@@ -722,37 +617,6 @@ export async function startMutaboServer(options: {
   app.get('/api/events', live.stream);
   app.get('/api/answers/:jobId', live.answer);
 
-  // 7b. SSE Progress Stream of a single job
-  app.get('/api/progress/:jobId', (req, res) => {
-    const { jobId } = req.params;
-    const send = openEventStream(res);
-
-    const existing = manager.outputs.get(jobId);
-    if (existing) {
-      const ev: ProgressEvent = {
-        jobId,
-        progress: 100,
-        stageMessage: `完成 (${existing.result.durationMs} ms)`,
-        status: 'done',
-        result: existing.result,
-      };
-      send(ev);
-      res.end();
-      return;
-    }
-
-    const listener = (ev: ProgressEvent) => {
-      send(ev);
-      if (ev.status === 'done' || ev.status === 'error') {
-        manager.events.off(jobId, listener);
-        res.end();
-      }
-    };
-
-    manager.events.on(jobId, listener);
-    req.on('close', () => manager.events.off(jobId, listener));
-  });
-
   /** `replaces` is the job whose file this result takes the place of. Returns whether it did. */
   async function persistOutputToDisk(
     result: ConversionResult,
@@ -832,10 +696,11 @@ export async function startMutaboServer(options: {
       res.status(err.statusCode).json({ error: err.message, needs: err.tool });
       return;
     }
-    const isExpected =
-      err instanceof ConversionValidationError ||
-      err instanceof PipelineValidationError ||
-      err instanceof PdfPasswordRequiredError;
+    if (err instanceof LockedFileError) {
+      res.status(err.statusCode).json({ error: err.message, locked: true });
+      return;
+    }
+    const isExpected = err instanceof ConversionValidationError || err instanceof PipelineValidationError;
     if (err instanceof Error && /^Input (file|buffer) (has corrupt|contains unsupported|is missing)|premature end|libspng|VipsJpeg/i.test(err.message)) {
       res.status(422).json({ error: '图片已损坏或不完整，打不开' });
       return;
@@ -947,6 +812,34 @@ export async function startMutaboServer(options: {
       res.json({ result });
     } catch (err) {
       handleJobError(res, err, 'PDF 合并失败');
+    }
+  });
+
+  // Several videos or sound files one after another
+  app.post('/api/media/merge', live.job(manager.events), async (req, res) => {
+    try {
+      const { uploadIds, target, quality, outputName, jobId, outputMode, customOutputDir } = req.body as {
+        uploadIds?: string[];
+        target?: string;
+        quality?: 'high' | 'compact';
+        outputName?: string;
+        jobId?: string;
+        outputMode?: 'source' | 'custom' | 'default';
+        customOutputDir?: string;
+      };
+      if (!Array.isArray(uploadIds) || uploadIds.length < 2 || typeof target !== 'string') {
+        res.status(400).json({ error: '至少要有 2 个文件才能合并' });
+        return;
+      }
+      if (customOutputDir && customOutputDir.includes('\0')) {
+        res.status(400).json({ error: '非法输出目录路径' });
+        return;
+      }
+      const result = await manager.runMediaMerge(uploadIds, { target, quality, outputName }, jobId);
+      await persistOutputToDisk(result, uploadIds[0], outputMode, customOutputDir);
+      res.json({ result });
+    } catch (err) {
+      handleJobError(res, err, '没能合并');
     }
   });
 
@@ -1139,7 +1032,7 @@ export async function startMutaboServer(options: {
   // 10. Inline Previews
   app.get('/api/preview/upload/:uploadId', async (req, res) => {
     const rec = manager.uploads.get(req.params.uploadId);
-    if (!rec || !existsSync(rec.filePath)) {
+    if (!rec || rec.locked || !existsSync(rec.filePath)) {
       res.status(404).end();
       return;
     }
@@ -1173,7 +1066,7 @@ export async function startMutaboServer(options: {
     const output = kind === 'output' ? manager.outputs.get(id) : undefined;
     const filePath = upload?.filePath ?? output?.outputPath;
     const format = upload?.sourceFormat ?? output?.outputFormat;
-    if (!filePath || !format || !hasPicture(format)) {
+    if (upload?.locked || !filePath || !format || !hasPicture(format)) {
       res.status(404).end();
       return;
     }
@@ -1303,142 +1196,11 @@ export async function startMutaboServer(options: {
     }
   });
 
-  // 13. Watch Folder Automation REST + SSE API
-  app.get('/api/watch/rules', async (_req, res) => {
-    try {
-      const data = await watchManager.list();
-      res.json(data);
-    } catch (err) {
-      res.status(500).json({ error: reasonOf(err, '读取监控规则失败') });
-    }
-  });
+  // 13. Watched folders
+  app.use(watchRoutes(watchManager, live));
 
-  app.post('/api/watch/rules', async (req, res) => {
-    try {
-      const rule = await watchManager.create(req.body as CreateWatchRuleInput);
-      res.status(201).json({ rule });
-    } catch (err) {
-      const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '创建监控规则失败') });
-    }
-  });
-
-  app.put('/api/watch/rules/:id', async (req, res) => {
-    try {
-      const rule = await watchManager.update(req.params.id, req.body as Partial<CreateWatchRuleInput>);
-      res.json({ rule });
-    } catch (err) {
-      const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '更新监控规则失败') });
-    }
-  });
-
-  app.delete('/api/watch/rules/:id', async (req, res) => {
-    try {
-      const deleted = await watchManager.delete(req.params.id);
-      if (!deleted) {
-        res.status(404).json({ error: '监控规则不存在' });
-        return;
-      }
-      res.json({ deleted: true, id: req.params.id });
-    } catch (err) {
-      const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '删除监控规则失败') });
-    }
-  });
-
-  app.post('/api/watch/rules/:id/scan', live.job<{ id: string }>(), async (req, res) => {
-    try {
-      const events = await watchManager.scanRuleNow(req.params.id);
-      res.json({ events });
-    } catch (err) {
-      const status = err instanceof WatchRuleValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '手动扫描监控目录失败') });
-    }
-  });
-
-  app.get('/api/watch/events', (req, res) => {
-    const send = openEventStream(res);
-
-    watchManager.events.on('activity', send);
-    req.on('close', () => watchManager.events.off('activity', send));
-  });
-
-  // 14. Visual Multi-Step Pipeline REST + SSE API
-  app.get('/api/pipelines', async (_req, res) => {
-    try {
-      const data = await pipelineEngine.list();
-      res.json(data);
-    } catch (err) {
-      res.status(500).json({ error: reasonOf(err, '读取流水线失败') });
-    }
-  });
-
-  app.post('/api/pipelines', async (req, res) => {
-    try {
-      const body = req.body as {
-        name?: string;
-        description?: string;
-        steps?: PipelineStep[];
-        namingTemplate?: string;
-      };
-      const pipeline = await pipelineEngine.create({
-        name: body.name || '',
-        description: body.description,
-        steps: body.steps || [],
-        namingTemplate: body.namingTemplate,
-      });
-      res.status(201).json({ pipeline });
-    } catch (err) {
-      const status = err instanceof PipelineValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '保存流水线失败') });
-    }
-  });
-
-  app.put('/api/pipelines/:id', async (req, res) => {
-    try {
-      const body = req.body as Partial<{
-        name: string;
-        description?: string;
-        steps: PipelineStep[];
-        namingTemplate?: string;
-      }>;
-      const pipeline = await pipelineEngine.update(req.params.id, body);
-      res.json({ pipeline });
-    } catch (err) {
-      const status = err instanceof PipelineValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '更新流水线失败') });
-    }
-  });
-
-  app.delete('/api/pipelines/:id', async (req, res) => {
-    try {
-      const deleted = await pipelineEngine.delete(req.params.id);
-      if (!deleted) {
-        res.status(404).json({ error: '流水线不存在' });
-        return;
-      }
-      res.json({ deleted: true, id: req.params.id });
-    } catch (err) {
-      const status = err instanceof PipelineValidationError ? err.statusCode : 500;
-      res.status(status).json({ error: reasonOf(err, '删除流水线失败') });
-    }
-  });
-
-  app.get('/api/pipelines/progress/:runId', (req, res) => {
-    const { runId } = req.params;
-    const send = openEventStream(res);
-
-    const listener = (ev: PipelineStepEvent) => {
-      send(ev);
-      if (ev.status === 'error' || (ev.status !== 'running' && ev.stepIndex >= ev.totalSteps - 1)) {
-        pipelineEngine.events.off(runId, listener);
-        res.end();
-      }
-    };
-    pipelineEngine.events.on(runId, listener);
-    req.on('close', () => pipelineEngine.events.off(runId, listener));
-  });
+  // 14. Pipelines
+  app.use(pipelineRoutes(pipelineEngine));
 
   app.post('/api/pipelines/run', live.job(pipelineEngine.events), async (req, res) => {
     try {

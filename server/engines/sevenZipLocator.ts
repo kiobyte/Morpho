@@ -1,5 +1,4 @@
 import { MissingToolError } from './missingTool.js';
-import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,7 +27,7 @@ function mirrorsFor(fileName: string): string[] {
 }
 
 /** Standalone unpacker used only to open the official installer package. */
-const WIN_7ZR: PinnedDownload = {
+export const WIN_7ZR: PinnedDownload = {
   fileName: '7zr.exe',
   sha256: 'e80db2dad715a6c5adabe292d31ed54e11f4e9b99ca349827b50573b175891bc',
   mirrors: mirrorsFor('7zr.exe'),
@@ -36,7 +35,7 @@ const WIN_7ZR: PinnedDownload = {
 
 const SETUP_NAME = `7z${SEVEN_ZIP_VERSION.replace('.', '')}-x64.exe`;
 /** Official full build. Unlike the "extra" package's 7za.exe, its 7z.dll can read RAR archives. */
-const WIN_7ZIP_SETUP: PinnedDownload = {
+export const WIN_7ZIP_SETUP: PinnedDownload = {
   fileName: SETUP_NAME,
   sha256: '9b697f65ecc2d9b0152f5ee96d72dde522a7827690349d9307935dacf40f42ec',
   // 7-zip.org is no mirror for 7zr.exe: it serves the current build under that plain name

@@ -4,7 +4,7 @@ import type {
   SamplePreset,
 } from '../../shared/types.js';
 
-export const FORMAT_REGISTRY: FormatDefinition[] = [
+const definitions = [
   // ==================== IMAGE ====================
   {
     id: 'png',
@@ -129,7 +129,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'heif',
     label: 'HEIF',
     ext: 'heif',
-    aliases: ['heic'],
+    aliases: ['heic', 'hif'],
     category: 'image',
     mimeTypes: ['image/heif', 'image/heic'],
     descriptionZh: 'iPhone 拍的照片，很多软件打不开',
@@ -189,6 +189,32 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     engine: 'FFmpeg (OpenJPEG)',
   },
   {
+    id: 'psd',
+    label: 'PSD',
+    ext: 'psd',
+    aliases: ['psb'],
+    category: 'image',
+    mimeTypes: ['image/vnd.adobe.photoshop'],
+    descriptionZh: 'Photoshop 设计稿，转出来的是合并后的画面',
+    descriptionEn: 'Photoshop files, converted the way they look with all layers',
+    canInput: true,
+    canOutput: false,
+    engine: 'Mutabo + Sharp',
+  },
+  {
+    id: 'raw',
+    label: 'RAW',
+    ext: 'dng',
+    aliases: ['cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'orf', 'rw2', 'raf', 'pef', 'srw', '3fr', 'erf', 'kdc', 'dcr', 'mrw', 'x3f', 'raw'],
+    category: 'image',
+    mimeTypes: ['image/x-adobe-dng', 'image/x-canon-cr2', 'image/x-canon-cr3', 'image/x-nikon-nef', 'image/x-sony-arw'],
+    descriptionZh: '相机原片，取出相机自己存在里面的照片',
+    descriptionEn: 'Camera originals, converted through the photo that the camera put into them',
+    canInput: true,
+    canOutput: false,
+    engine: 'Mutabo + Sharp',
+  },
+  {
     id: 'ascii',
     label: 'ASCII ART',
     ext: 'txt',
@@ -206,6 +232,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'mp4',
     label: 'MP4',
     ext: 'mp4',
+    aliases: ['f4v'],
     category: 'video',
     mimeTypes: ['video/mp4'],
     descriptionZh: '哪里都能播，发给别人首选',
@@ -244,6 +271,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'mov',
     label: 'MOV',
     ext: 'mov',
+    aliases: ['qt'],
     category: 'video',
     mimeTypes: ['video/quicktime'],
     descriptionZh: '苹果电脑剪辑常用',
@@ -293,6 +321,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'wmv',
     label: 'WMV',
     ext: 'wmv',
+    aliases: ['asf'],
     category: 'video',
     mimeTypes: ['video/x-ms-wmv'],
     descriptionZh: 'Windows 自带播放器用的视频',
@@ -349,6 +378,44 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     descriptionEn: 'Video for old phones, very small',
     canInput: true,
     canOutput: true,
+    engine: 'FFmpeg',
+  },
+  {
+    id: 'mpg',
+    label: 'MPG',
+    ext: 'mpg',
+    aliases: ['mpeg', 'mpe', 'm1v', 'm2v', 'vob', 'mod'],
+    category: 'video',
+    mimeTypes: ['video/mpeg'],
+    descriptionZh: 'DVD、VCD 和老摄像机的视频',
+    descriptionEn: 'Video from DVDs, VCDs and old camcorders',
+    canInput: true,
+    canOutput: false,
+    engine: 'FFmpeg',
+  },
+  {
+    id: 'rmvb',
+    label: 'RMVB',
+    ext: 'rmvb',
+    aliases: ['rm'],
+    category: 'video',
+    mimeTypes: ['application/vnd.rn-realmedia-vbr', 'application/vnd.rn-realmedia'],
+    descriptionZh: '早年下载的影视文件',
+    descriptionEn: 'Films and series downloaded long ago',
+    canInput: true,
+    canOutput: false,
+    engine: 'FFmpeg',
+  },
+  {
+    id: 'mxf',
+    label: 'MXF',
+    ext: 'mxf',
+    category: 'video',
+    mimeTypes: ['application/mxf'],
+    descriptionZh: '专业摄像机和电视台用的视频',
+    descriptionEn: 'Video from professional cameras and TV stations',
+    canInput: true,
+    canOutput: false,
     engine: 'FFmpeg',
   },
 
@@ -410,6 +477,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'm4a',
     label: 'M4A',
     ext: 'm4a',
+    aliases: ['m4b', 'm4r'],
     category: 'audio',
     mimeTypes: ['audio/mp4', 'audio/x-m4a'],
     descriptionZh: '苹果设备常用的音频',
@@ -422,7 +490,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'ogg',
     label: 'OGG',
     ext: 'ogg',
-    aliases: ['oga'],
+    aliases: ['oga', 'spx'],
     category: 'audio',
     mimeTypes: ['audio/ogg'],
     descriptionZh: '开源音频，游戏里常用',
@@ -448,7 +516,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'aiff',
     label: 'AIFF',
     ext: 'aiff',
-    aliases: ['aif'],
+    aliases: ['aif', 'aifc'],
     category: 'audio',
     mimeTypes: ['audio/aiff', 'audio/x-aiff'],
     descriptionZh: '不压缩，苹果音乐软件常用',
@@ -462,6 +530,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'ac3',
     label: 'AC3',
     ext: 'ac3',
+    aliases: ['eac3', 'ec3'],
     category: 'audio',
     mimeTypes: ['audio/ac3'],
     descriptionZh: '影碟和家庭影院的多声道声音',
@@ -506,13 +575,77 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     canOutput: true,
     engine: 'FFmpeg (AMR-NB)',
   },
+  {
+    id: 'ape',
+    label: 'APE',
+    ext: 'ape',
+    category: 'audio',
+    mimeTypes: ['audio/x-ape'],
+    descriptionZh: '无损音乐，不少播放器放不了',
+    descriptionEn: 'Lossless music that many players cannot play',
+    canInput: true,
+    canOutput: false,
+    engine: 'FFmpeg',
+    lossless: true,
+  },
+  {
+    id: 'wv',
+    label: 'WV',
+    ext: 'wv',
+    category: 'audio',
+    mimeTypes: ['audio/x-wavpack'],
+    descriptionZh: 'WavPack 无损音乐',
+    descriptionEn: 'Lossless music in WavPack',
+    canInput: true,
+    canOutput: false,
+    engine: 'FFmpeg',
+    lossless: true,
+  },
+  {
+    id: 'dsf',
+    label: 'DSD',
+    ext: 'dsf',
+    aliases: ['dff'],
+    category: 'audio',
+    mimeTypes: ['audio/x-dsf', 'audio/x-dff'],
+    descriptionZh: 'SACD 唱片那种高规格音乐',
+    descriptionEn: 'Music as on SACDs',
+    canInput: true,
+    canOutput: false,
+    engine: 'FFmpeg',
+    lossless: true,
+  },
+  {
+    id: 'caf',
+    label: 'CAF',
+    ext: 'caf',
+    category: 'audio',
+    mimeTypes: ['audio/x-caf'],
+    descriptionZh: '苹果电脑录音和铃声用的声音',
+    descriptionEn: 'Recordings and ringtones from Apple computers',
+    canInput: true,
+    canOutput: false,
+    engine: 'FFmpeg',
+  },
+  {
+    id: 'mka',
+    label: 'MKA',
+    ext: 'mka',
+    category: 'audio',
+    mimeTypes: ['audio/x-matroska'],
+    descriptionZh: '只有声音的 MKV',
+    descriptionEn: 'An MKV with nothing but sound',
+    canInput: true,
+    canOutput: false,
+    engine: 'FFmpeg',
+  },
 
   // ==================== DATA & SPREADSHEET ====================
   {
     id: 'json',
     label: 'JSON',
     ext: 'json',
-    aliases: ['json5', 'jsonc'],
+    aliases: ['json5', 'jsonc', 'geojson'],
     category: 'data',
     mimeTypes: ['application/json'],
     descriptionZh: '程序之间传数据最常用',
@@ -590,7 +723,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'xlsx',
     label: 'XLSX',
     ext: 'xlsx',
-    aliases: ['xls', 'ods', 'xlsm', 'xlsb', 'xltx'],
+    aliases: ['xls', 'ods', 'xlsm', 'xlsb', 'xltx', 'et'],
     category: 'data',
     mimeTypes: [
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -726,7 +859,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'pptx',
     label: 'PPTX',
     ext: 'pptx',
-    aliases: ['ppt', 'pps', 'ppsx', 'pptm', 'potx'],
+    aliases: ['ppt', 'pps', 'ppsx', 'pptm', 'potx', 'dps', 'odp'],
     category: 'document',
     mimeTypes: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
     descriptionZh: 'PowerPoint 幻灯片，读取要装 LibreOffice',
@@ -739,6 +872,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'doc',
     label: 'DOC',
     ext: 'doc',
+    aliases: ['wps'],
     category: 'document',
     mimeTypes: ['application/msword'],
     descriptionZh: '老版 Word 文档，读取要装 LibreOffice',
@@ -770,6 +904,18 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     canInput: true,
     canOutput: false,
     engine: 'Mutabo Native RTF / LibreOffice',
+  },
+  {
+    id: 'epub',
+    label: 'EPUB',
+    ext: 'epub',
+    category: 'document',
+    mimeTypes: ['application/epub+zip'],
+    descriptionZh: '电子书，可以变成 PDF 或 Word',
+    descriptionEn: 'E-books, can become PDF or Word',
+    canInput: true,
+    canOutput: false,
+    engine: 'Mutabo Text Engine',
   },
   {
     id: 'txt',
@@ -827,6 +973,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'zip',
     label: 'ZIP',
     ext: 'zip',
+    aliases: ['cbz'],
     category: 'archive',
     mimeTypes: ['application/zip'],
     descriptionZh: '哪里都能解开的压缩包',
@@ -878,6 +1025,7 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: '7z',
     label: '7Z',
     ext: '7z',
+    aliases: ['cb7'],
     category: 'archive',
     mimeTypes: ['application/x-7z-compressed'],
     descriptionZh: '压得比 ZIP 更小',
@@ -891,10 +1039,74 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     id: 'rar',
     label: 'RAR',
     ext: 'rar',
+    aliases: ['cbr'],
     category: 'archive',
     mimeTypes: ['application/vnd.rar', 'application/x-rar-compressed'],
     descriptionZh: 'WinRAR 压缩包，可以解开换成别的',
     descriptionEn: 'WinRAR archives, can be unpacked into other kinds',
+    canInput: true,
+    canOutput: false,
+    engine: '7-Zip',
+  },
+  {
+    id: 'xz',
+    label: 'XZ',
+    ext: 'xz',
+    aliases: ['txz'],
+    category: 'archive',
+    mimeTypes: ['application/x-xz'],
+    descriptionZh: 'Linux 软件常用的压缩包，压得很小',
+    descriptionEn: 'Common for Linux software, packed very small',
+    canInput: true,
+    canOutput: false,
+    engine: '7-Zip',
+  },
+  {
+    id: 'bz2',
+    label: 'BZIP2',
+    ext: 'bz2',
+    aliases: ['tbz2', 'tbz'],
+    category: 'archive',
+    mimeTypes: ['application/x-bzip2'],
+    descriptionZh: '老一些的 Linux 压缩包',
+    descriptionEn: 'Older archives from Linux',
+    canInput: true,
+    canOutput: false,
+    engine: '7-Zip',
+  },
+  {
+    id: 'zst',
+    label: 'ZSTD',
+    ext: 'zst',
+    aliases: ['tzst'],
+    category: 'archive',
+    mimeTypes: ['application/zstd'],
+    descriptionZh: '解得很快的新式压缩包',
+    descriptionEn: 'Newer archives that unpack very quickly',
+    canInput: true,
+    canOutput: false,
+    engine: 'Node zlib',
+  },
+  {
+    id: 'iso',
+    label: 'ISO',
+    ext: 'iso',
+    category: 'archive',
+    mimeTypes: ['application/x-iso9660-image'],
+    descriptionZh: '光盘镜像，可以取出里面的文件',
+    descriptionEn: 'Disc images, to get the files out of',
+    canInput: true,
+    canOutput: false,
+    engine: '7-Zip',
+  },
+  {
+    id: 'cab',
+    label: 'CAB',
+    ext: 'cab',
+    category: 'archive',
+    mimeTypes: ['application/vnd.ms-cab-compressed'],
+    descriptionZh: 'Windows 安装文件里的压缩包',
+    descriptionEn: 'Archives that Windows installers use',
     canInput: true,
     canOutput: false,
     engine: '7-Zip',
@@ -962,35 +1174,44 @@ export const FORMAT_REGISTRY: FormatDefinition[] = [
     canOutput: true,
     engine: 'Mutabo CSS Formatter',
   },
-];
+] as const satisfies readonly FormatDefinition[];
 
-const IMAGE_INPUTS = ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'svg', 'heif', 'tga', 'ppm', 'qoi', 'jp2'];
-const IMAGE_OUTPUTS = ['webp', 'avif', 'png', 'jpg', 'gif', 'ico', 'tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2', 'pdf', 'svg', 'txt', 'md', 'docx', 'ascii', 'base64', 'datauri', 'hash'];
+// Keep literal IDs and direction flags for checking the matrix, but let callers look up arbitrary user input.
+type Entry = (typeof definitions)[number];
+type InputId = Extract<Entry, { canInput: true }>['id'];
+type OutputId = Extract<Entry, { canOutput: true }>['id'];
+type BidirectionalId = InputId & OutputId;
+export const FORMAT_REGISTRY: FormatDefinition[] = [...definitions];
 
-const VIDEO_INPUTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp'];
-const VIDEO_ONLY_OUTPUTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp', 'gif', 'webp', 'apng'];
-const AUDIO_ALL = ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'aiff', 'ac3', 'wma', 'mp2', 'amr'];
-const VIDEO_FRAME_OUTPUTS = ['png', 'jpg', 'bmp', 'tiff'];
+const IMAGE_INPUTS: InputId[] = ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'bmp', 'ico', 'svg', 'heif', 'tga', 'ppm', 'qoi', 'jp2', 'psd', 'raw'];
+const OPTIMIZABLE_IMAGES: BidirectionalId[] = ['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'svg'];
+const IMAGE_OUTPUTS: OutputId[] = ['webp', 'avif', 'png', 'jpg', 'gif', 'ico', 'tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2', 'pdf', 'svg', 'txt', 'md', 'docx', 'ascii', 'base64', 'datauri', 'hash'];
+const OLD_VIDEO_INPUTS: InputId[] = ['mpg', 'rmvb', 'mxf'];
+const RARE_AUDIO_INPUTS: InputId[] = ['ape', 'wv', 'dsf', 'caf', 'mka'];
 
-const DATA_INPUTS = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjson', 'ini', 'env'];
-const DATA_OUTPUTS = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjson', 'ini', 'env', 'html', 'md', 'pdf', 'txt', 'sql', 'ts'];
+const VIDEO_INPUTS: BidirectionalId[] = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp'];
+const VIDEO_ONLY_OUTPUTS: OutputId[] = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'flv', 'wmv', 'ogv', 'm4v', 'mpegts', '3gp', 'gif', 'webp', 'apng'];
+const AUDIO_ALL: BidirectionalId[] = ['mp3', 'wav', 'flac', 'aac', 'm4a', 'ogg', 'opus', 'aiff', 'ac3', 'wma', 'mp2', 'amr'];
+const VIDEO_FRAME_OUTPUTS: OutputId[] = ['png', 'jpg', 'bmp', 'tiff'];
+
+const DATA_INPUTS: BidirectionalId[] = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjson', 'ini', 'env'];
+const DATA_OUTPUTS: OutputId[] = ['json', 'yaml', 'toml', 'xml', 'csv', 'tsv', 'xlsx', 'ndjson', 'ini', 'env', 'html', 'md', 'pdf', 'txt', 'sql', 'ts'];
 
 /**
  * Exhaustive, 100% domain-pure conversion matrix:
  * Every listed target is genuinely convertible by our local engines;
  * impossible cross-domain paths (e.g. PDF -> audio, audio -> image, image -> audio) NEVER appear.
  */
-export function buildConversionMap(): Record<string, string[]> {
-  const map: Record<string, string[]> = {};
+function buildConversionMap(): Record<string, string[]> {
+  const map: Partial<Record<InputId, OutputId[]>> = {};
 
   // 1. Images -> All raster formats + PDF/SVG/OCR(TXT/MD/DOCX)/ASCII/Base64/DataURI (+ Video/APNG for animated GIF)
   for (const src of IMAGE_INPUTS) {
-    const extra = src === 'gif' ? ['mp4', 'webm', 'mov', 'mkv', 'apng'] : [];
+    const extra: OutputId[] = src === 'gif' ? ['mp4', 'webm', 'mov', 'mkv', 'apng'] : [];
     const ordered = [...IMAGE_OUTPUTS.filter((t) => t !== src), ...extra];
     // Allow same-format re-encoding/optimization at the end of core formats for optimizable formats
-    if (['png', 'jpg', 'webp', 'avif', 'gif', 'tiff', 'svg'].includes(src)) {
-      ordered.push(src);
-    }
+    const same = OPTIMIZABLE_IMAGES.find((id) => id === src);
+    if (same) ordered.push(same);
     map[src] = Array.from(new Set(ordered));
   }
 
@@ -1004,6 +1225,7 @@ export function buildConversionMap(): Record<string, string[]> {
     ];
     map[src] = Array.from(new Set(ordered));
   }
+  for (const src of OLD_VIDEO_INPUTS) map[src] = [...VIDEO_ONLY_OUTPUTS, ...AUDIO_ALL, ...VIDEO_FRAME_OUTPUTS];
 
   // Animated PNG (silent image animation) -> Video / Animated / Static image frames (NO audio extraction!)
   map['apng'] = [
@@ -1023,10 +1245,11 @@ export function buildConversionMap(): Record<string, string[]> {
     'ico',
   ];
 
-  // 3. Audio -> Strictly Audio formats ONLY (all 12 audio codecs)
+  // 3. Audio -> Strictly Audio formats ONLY
   for (const src of AUDIO_ALL) {
     map[src] = [...AUDIO_ALL.filter((t) => t !== src), src];
   }
+  for (const src of RARE_AUDIO_INPUTS) map[src] = [...AUDIO_ALL];
 
   // 4. Structured Data & Spreadsheets -> All Data/Table formats + HTML/MD/PDF/TXT/SQL/TS
   for (const src of DATA_INPUTS) {
@@ -1040,6 +1263,7 @@ export function buildConversionMap(): Record<string, string[]> {
   map['doc'] = ['pdf', 'docx', 'md', 'html', 'txt'];
   map['odt'] = ['pdf', 'docx', 'md', 'html', 'txt'];
   map['rtf'] = ['txt', 'md', 'html', 'pdf', 'docx'];
+  map['epub'] = ['pdf', 'docx', 'md', 'html', 'txt'];
   map['md'] = ['pdf', 'docx', 'html', 'txt', 'json'];
   map['html'] = ['pdf', 'docx', 'md', 'txt', 'png', 'jpg', 'webp'];
   map['txt'] = ['pdf', 'docx', 'md', 'html', 'json'];
@@ -1049,13 +1273,13 @@ export function buildConversionMap(): Record<string, string[]> {
   map['vtt'] = ['srt', 'ass', 'txt', 'csv', 'json', 'html'];
   map['ass'] = ['srt', 'vtt', 'txt', 'csv', 'json', 'html'];
 
-  // 7. Archives -> Strictly Archive formats (including 7z & RAR) + Directory Manifest JSON + Checksum
+  // 7. Archives -> Strictly Archive formats + Directory Manifest JSON + Checksum
   map['zip'] = ['targz', 'tar', '7z', 'json', 'hash'];
   map['tar'] = ['zip', 'targz', '7z', 'gz', 'json', 'hash'];
   map['targz'] = ['zip', 'tar', '7z', 'json', 'hash'];
   map['gz'] = ['zip', 'txt', 'hash'];
   map['7z'] = ['zip', 'targz', 'tar', 'json', 'hash'];
-  map['rar'] = ['zip', 'targz', 'tar', '7z', 'json', 'hash'];
+  for (const src of ['rar', 'xz', 'bz2', 'zst', 'iso', 'cab'] as const) map[src] = ['zip', 'targz', 'tar', '7z', 'json', 'hash'];
 
   // 8. Code & Encodings
   map['css'] = ['css', 'txt', 'hash'];
@@ -1293,82 +1517,105 @@ export function detectFormatFromTextContent(content: string): string {
   return 'txt';
 }
 
+const preferredMap: Record<string, OutputId> = {
+  png: 'webp',
+  jpg: 'webp',
+  webp: 'png',
+  avif: 'png',
+  gif: 'webp',
+  svg: 'png',
+  bmp: 'png',
+  tiff: 'png',
+  ico: 'png',
+  heif: 'jpg',
+  tga: 'png',
+  ppm: 'png',
+  qoi: 'png',
+  jp2: 'png',
+  psd: 'png',
+  raw: 'jpg',
+  mp4: 'gif',
+  webm: 'mp4',
+  mkv: 'mp4',
+  mov: 'mp4',
+  avi: 'mp4',
+  flv: 'mp4',
+  apng: 'gif',
+  wmv: 'mp4',
+  ogv: 'mp4',
+  m4v: 'mp4',
+  mpegts: 'mp4',
+  '3gp': 'mp4',
+  mpg: 'mp4',
+  rmvb: 'mp4',
+  mxf: 'mp4',
+  wav: 'mp3',
+  mp3: 'flac',
+  flac: 'mp3',
+  ogg: 'mp3',
+  opus: 'mp3',
+  aac: 'mp3',
+  m4a: 'mp3',
+  aiff: 'flac',
+  ac3: 'mp3',
+  wma: 'mp3',
+  mp2: 'mp3',
+  amr: 'mp3',
+  ape: 'flac',
+  wv: 'flac',
+  dsf: 'flac',
+  caf: 'mp3',
+  mka: 'mp3',
+  json: 'yaml',
+  yaml: 'json',
+  toml: 'json',
+  xml: 'json',
+  csv: 'xlsx',
+  tsv: 'csv',
+  xlsx: 'json',
+  ndjson: 'json',
+  ini: 'json',
+  env: 'json',
+  md: 'pdf',
+  html: 'pdf',
+  docx: 'pdf',
+  pptx: 'pdf',
+  doc: 'pdf',
+  odt: 'pdf',
+  rtf: 'pdf',
+  epub: 'pdf',
+  pdf: 'docx',
+  txt: 'pdf',
+  srt: 'vtt',
+  vtt: 'srt',
+  ass: 'srt',
+  zip: 'targz',
+  tar: 'zip',
+  targz: 'zip',
+  gz: 'zip',
+  '7z': 'zip',
+  rar: 'zip',
+  xz: 'zip',
+  bz2: 'zip',
+  zst: 'zip',
+  iso: 'zip',
+  cab: 'zip',
+  base64: 'txt',
+  hex: 'txt',
+  css: 'css',
+} satisfies Record<InputId, OutputId>;
+
+export function validatePreferredTargets(preferences: Record<string, string>, targets = CONVERSION_MAP): void {
+  for (const [input, preferred] of Object.entries(preferences)) {
+    if (!targets[input]?.includes(preferred)) throw new Error(`Invalid default target ${input} -> ${preferred}`);
+  }
+}
+
+validatePreferredTargets(preferredMap);
+
 export function getDefaultTargetForSource(sourceFormat: string): string {
   const targets = CONVERSION_MAP[sourceFormat] || ['zip', 'base64'];
-  const preferredMap: Record<string, string> = {
-    png: 'webp',
-    jpg: 'webp',
-    webp: 'png',
-    avif: 'png',
-    gif: 'webp',
-    svg: 'png',
-    bmp: 'png',
-    tiff: 'png',
-    ico: 'png',
-    heif: 'jpg',
-    tga: 'png',
-    ppm: 'png',
-    qoi: 'png',
-    jp2: 'png',
-    mp4: 'gif',
-    webm: 'mp4',
-    mkv: 'mp4',
-    mov: 'mp4',
-    avi: 'mp4',
-    flv: 'mp4',
-    apng: 'gif',
-    wmv: 'mp4',
-    ogv: 'mp4',
-    m4v: 'mp4',
-    mpegts: 'mp4',
-    '3gp': 'mp4',
-    wav: 'mp3',
-    mp3: 'flac',
-    flac: 'mp3',
-    ogg: 'mp3',
-    opus: 'mp3',
-    aac: 'mp3',
-    m4a: 'mp3',
-    aiff: 'flac',
-    ac3: 'mp3',
-    wma: 'mp3',
-    mp2: 'mp3',
-    amr: 'mp3',
-    json: 'yaml',
-    yaml: 'json',
-    toml: 'json',
-    xml: 'json',
-    csv: 'xlsx',
-    tsv: 'csv',
-    xlsx: 'json',
-    ndjson: 'json',
-    ini: 'json',
-    env: 'json',
-    md: 'pdf',
-    html: 'pdf',
-    docx: 'pdf',
-    pptx: 'pdf',
-    doc: 'pdf',
-    odt: 'pdf',
-    rtf: 'pdf',
-    pdf: 'docx',
-    txt: 'pdf',
-    srt: 'vtt',
-    vtt: 'srt',
-    ass: 'srt',
-    zip: 'targz',
-    tar: 'zip',
-    targz: 'zip',
-    gz: 'zip',
-    '7z': 'zip',
-    rar: 'zip',
-    base64: 'txt',
-    hex: 'txt',
-    css: 'css',
-  };
-
-  const preferred = preferredMap[sourceFormat];
-  if (preferred && targets.includes(preferred)) return preferred;
+  if (Object.hasOwn(preferredMap, sourceFormat)) return preferredMap[sourceFormat];
   return targets.find((t) => t !== sourceFormat) || targets[0] || 'zip';
 }
 
@@ -1413,6 +1660,7 @@ export function getCommonTargetsForSources(
     doc: ['pdf', 'docx', 'md', 'html', 'txt'],
     odt: ['pdf', 'docx', 'md', 'html', 'txt'],
     rtf: ['pdf', 'docx', 'md', 'html', 'txt'],
+    epub: ['pdf', 'docx', 'txt', 'md', 'html'],
     md: ['pdf', 'docx', 'html', 'txt', 'json'],
     html: ['pdf', 'docx', 'md', 'png', 'jpg', 'txt', 'webp'],
     txt: ['pdf', 'docx', 'md', 'html', 'json'],

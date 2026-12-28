@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import mammoth from 'mammoth';
 import sharp from 'sharp';
-import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFString, StandardFonts } from 'pdf-lib';
 
 import { detectLibreOffice } from '../dist-server/server/engines/officeLocator.js';
 import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
@@ -37,6 +37,43 @@ let x = 1;
 `;
 const TABLE =
   '<h1>T</h1><table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>x|y<br>z</td></tr><tr><td rowspan=2>r</td><td>3</td></tr><tr><td>4</td></tr></table><p>after</p>';
+
+// Reference standard system fonts without embedding a font program or a ToUnicode map.
+// Two different characters in the same position must not both render as the missing-glyph box.
+it('renders distinct Chinese, Japanese and Korean glyphs from unembedded PDF fonts', async (t) => {
+  const noto = process.platform === 'win32'
+    ? path.join(process.env.LOCALAPPDATA ?? '', 'Microsoft', 'Windows', 'Fonts', 'NotoSansCJK-Regular.ttc')
+    : '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc';
+  if (!(await fs.stat(noto).catch(() => null))) return t.skip('requires Noto Sans CJK');
+  const pdf = await PDFDocument.create();
+  const ctx = pdf.context;
+  const samples = [
+    ['STSong-Light', 'GB1', 'UniGB-UCS2-H', '中文'],
+    ['HeiseiMin-W3', 'Japan1', 'UniJIS-UCS2-H', 'あか'],
+    ['HYSMyeongJo-Medium', 'Korea1', 'UniKS-UCS2-H', '한글'],
+  ];
+  for (const [name, ordering, encoding, text] of samples) {
+    const descendant = ctx.register(ctx.obj({
+      Type: 'Font', Subtype: 'CIDFontType0', BaseFont: name,
+      CIDSystemInfo: { Registry: PDFString.of('Adobe'), Ordering: PDFString.of(ordering), Supplement: 1 },
+      FontDescriptor: { Type: 'FontDescriptor', FontName: name, Flags: 4, FontBBox: [0, -200, 1000, 900], Ascent: 900, Descent: -200, CapHeight: 700, StemV: 80 },
+    }));
+    const font = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'Type0', BaseFont: name, Encoding: encoding, DescendantFonts: [descendant] }));
+    const page = pdf.addPage([128, 64]);
+    page.node.setFontDictionary(PDFName.of('F'), font);
+    const commands = [...text].map((ch, i) => `BT /F 48 Tf ${8 + 64 * i} 14 Td <${ch.charCodeAt(0).toString(16)}> Tj ET`).join('\n');
+    page.node.addContentStream(ctx.register(ctx.flateStream(commands)));
+  }
+  await withPdfDocument(await pdf.save(), async (doc) => {
+    for (const [index, [name]] of samples.entries()) {
+      const { png } = await doc.renderPagePng(index, 1);
+      const glyph = (left) => sharp(png).extract({ left, top: 0, width: 64, height: 64 }).flatten({ background: 'white' }).greyscale().raw().toBuffer();
+      const [a, b] = await Promise.all([glyph(0), glyph(64)]);
+      for (const pixels of [a, b]) assert.ok(pixels.filter(v => v < 160).length > 60, `${name}: blank glyph`);
+      assert.ok(a.filter((v, i) => Math.abs(v - b[i]) > 80).length > 100, `${name}: repeated placeholder`);
+    }
+  });
+});
 
 describe('Documents', () => {
   let converter;
@@ -81,6 +118,28 @@ describe('Documents', () => {
       assert.match(first, /First page/);
       assert.match(second, /Second page/);
       assert.equal((await fields(out)).length, 2);
+    });
+
+    it('points internal links at the corresponding copy of a page, without embedding excluded pages', async () => {
+      const doc = await PDFDocument.create();
+      const first = doc.addPage();
+      const second = doc.addPage();
+      const link = doc.context.obj({ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 60, 15], Dest: [second.ref, 'Fit'] });
+      first.node.addAnnot(doc.context.register(link));
+      const filePath = pdf('links.pdf');
+      await fs.writeFile(filePath, await doc.save());
+      const merged = pdf('copies.pdf');
+      await mergePdfs([1, 2].map(() => ({ filePath, originalName: 'links.pdf' })), merged);
+      const copies = await PDFDocument.load(await fs.readFile(merged));
+      for (const i of [0, 2]) {
+        const annotation = copies.getPage(i).node.Annots().lookup(0);
+        assert.equal(annotation.lookup(PDFName.of('Dest')).get(0), copies.getPage(i + 1).ref);
+      }
+      const out = pdf('one.pdf');
+      await splitPdf(filePath, 'links.pdf', out, { pageRange: '1', splitMode: 'extract' });
+      const single = await PDFDocument.load(await fs.readFile(out));
+      const pages = single.context.enumerateIndirectObjects().filter(([, obj]) => obj.get?.(PDFName.of('Type')) === PDFName.of('Page'));
+      assert.equal(pages.length, 1);
     });
 
     it('keeps form fields when merging and splitting, even with equal names', async () => {

@@ -27,11 +27,16 @@ export function parseStartupState(output: string): StartupTaskState | null {
   }
 }
 
-export function startupTask(program: string, mode: 'read' | 'on' | 'off'): Promise<StartupTaskState | null> {
-  return new Promise((resolve) => {
-    execFile(program, [mode], { windowsHide: true, timeout: 15_000 }, (err, stdout, stderr) => {
-      if (err) console.warn('[Mutabo] The startup task could not be reached:', stderr || err.message);
-      resolve(err ? null : parseStartupState(stdout));
+export function startupTask(program: string, mode: 'read' | 'on' | 'off'): Promise<StartupTaskState> {
+  return new Promise((resolve, reject) => {
+    execFile(program, [mode], { windowsHide: true, timeout: 15_000 }, (err, stdout) => {
+      if (err) return reject(err);
+      const state = parseStartupState(stdout);
+      if (!state) return reject(new Error('Windows returned an unknown startup task state'));
+      if (mode !== 'read' && state.on !== (mode === 'on')) {
+        return reject(new Error('Windows did not apply the startup setting'));
+      }
+      resolve(state);
     });
   });
 }

@@ -34,6 +34,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
       projectRoot: workBase,
       port: 0,
       serveDist: false,
+      defaultOutputDir: path.join(workBase, 'default'),
       authToken: AUTH_TOKEN,
     });
     baseUrl = handle.url;
@@ -183,7 +184,7 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     const jobId = 'sse-job-check-01';
     const sseEvents = [];
     const ctrl = new AbortController();
-    const sseTask = fetch(`${baseUrl}/api/progress/${jobId}`, { headers: authHeaders(), signal: ctrl.signal })
+    const sseTask = fetch(`${baseUrl}/api/events`, { headers: authHeaders(), signal: ctrl.signal })
       .then(async (resp) => {
         const reader = resp.body.getReader();
         const dec = new TextDecoder();
@@ -202,13 +203,13 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     await new Promise((r) => setTimeout(r, 30));
     const r1 = await fetch(`${baseUrl}/api/convert`, {
       method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      headers: authHeaders({ 'Content-Type': 'application/json', Prefer: 'respond-async' }),
       body: JSON.stringify({ uploadId: file.id, targetFormat: 'yaml', jobId, outputMode: 'custom', customOutputDir: customOut }),
     });
     const { result: res1 } = await r1.json();
     await Promise.race([sseTask, new Promise((r) => setTimeout(r, 300))]);
     ctrl.abort();
-    assert.ok(sseEvents.some((e) => e.status === 'done'));
+    assert.ok(sseEvents.some((e) => e.type === 'progress' && e.id === jobId && e.data.status === 'done'));
 
     const r2 = await fetch(`${baseUrl}/api/convert`, {
       method: 'POST',
@@ -230,7 +231,36 @@ describe('REST API Contract, Concurrency & Security Hardening', () => {
     assert.equal((await rChain.json()).file.sourceFormat, 'yaml');
   });
 
-  it('survives concurrent same-millisecond PNG->BMP, ZIP->TARGZ & MD->PDF conversions', async () => {
+  it('keeps independent samples created in the same millisecond isolated on deletion', async t => {
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const { manager } = handle;
+    const inputs = await Promise.all(Array.from({ length: 6 }, async () => {
+      const res = await fetch(`${baseUrl}/api/sample/sample-config-json`, { method: 'POST', headers: authHeaders() });
+      assert.equal(res.status, 200);
+      return manager.uploads.get((await res.json()).file.id);
+    }));
+    assert.equal(new Set(inputs.map(f => f.filePath)).size, inputs.length);
+    const data = await fs.readFile(inputs[0].filePath);
+    await manager.release(inputs[0].id);
+    assert.ok(!existsSync(inputs[0].filePath));
+    for (const other of inputs.slice(1)) assert.deepEqual(await fs.readFile(other.filePath), data);
+  });
+
+  it('gives simultaneous uses of one result independent input files', async (t) => {
+    const sample = await fetch(`${baseUrl}/api/sample/sample-config-json`, { method: 'POST', headers: authHeaders() });
+    const { file } = await sample.json();
+    const { manager } = handle;
+    const { jobId } = await manager.runConversion(file.id, 'yaml');
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const copies = await Promise.all(Array.from({ length: 6 }, () => manager.registerOutputAsNewUpload(jobId)));
+    assert.equal(new Set(copies.map((copy) => copy.filePath)).size, copies.length);
+    const original = await fs.readFile(manager.outputs.get(jobId).outputPath);
+    for (const copy of copies) assert.deepEqual(await fs.readFile(copy.filePath), original);
+  });
+
+  it('survives concurrent PNG->BMP and MD->PDF conversions', async () => {
     const rImg = await fetch(`${baseUrl}/api/sample/sample-poster-png`, { method: 'POST', headers: authHeaders() });
     const { file: imgFile } = await rImg.json();
     const imgResults = await Promise.all(

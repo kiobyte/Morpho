@@ -3,12 +3,11 @@ import { AnimatePresence, motion } from 'motion/react';
 import { ClipboardText, FolderOpen, MagnifyingGlass, Moon, Package, Play, Sun, Trash } from '@phosphor-icons/react';
 import { FormIcon } from '../form/FormIcon';
 import { labelOf } from '../form/formats';
-import type { Converter } from '../hooks/useConverter';
+import { isPending, type Converter } from '../hooks/useConverter';
 import { plural, tr } from '../i18n/lang';
 import { isComposing } from '../ui/controls';
 import { giveFocusBack, useEscape } from '../ui/layers';
 import type { Page } from '../ui/TitleBar';
-import { isPending } from '../views/FileList';
 import { soundEngine } from '../utils/soundEngine';
 
 interface Entry {

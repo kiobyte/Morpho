@@ -7,7 +7,6 @@ import { labelOf } from '../form/formats';
 import { getLang, plural, tr } from '../i18n/lang';
 import { CheckMark, IconButton } from '../ui/controls';
 import { Confirm } from '../ui/layers';
-import { Swap } from '../ui/motion';
 import { describeChange, formatBytes, formatRelativeTime } from '../utils/formatUtils';
 import { pictureOf } from './FileList';
 import { parentFolder } from './Saving';

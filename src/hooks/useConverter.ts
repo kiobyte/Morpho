@@ -10,6 +10,7 @@ import type {
   UploadedFileItem,
   UserPreset,
 } from '../../shared/types';
+import type { MediaMergeOptions } from '../../shared/mediaLimits';
 import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import type { SkippedFile } from '../../shared/skippedFiles';
 import { plural, said, tr } from '../i18n/lang';
@@ -171,7 +172,7 @@ const EDITS: Array<keyof ConversionOptions> = [
   'width', 'height', 'resizePercent', 'fit', 'rotate', 'flip', 'flop', 'grayscale', 'sharpen', 'stripMetadata',
   'cropAspect', 'cropCustomRatio', 'cropGravity',
   'watermarkText', 'watermarkPosition', 'watermarkOpacity', 'watermarkSize', 'watermarkColor',
-  'resolution', 'fps', 'muteAudio', 'trimStart', 'trimEnd', 'normalizeAudio', 'tempo', 'namingTemplate',
+  'resolution', 'fps', 'muteAudio', 'volume', 'trimStart', 'trimEnd', 'normalizeAudio', 'tempo', 'targetSizeKB', 'namingTemplate',
 ];
 
 const sameOptions = (a: ConversionOptions, b: ConversionOptions): boolean => {
@@ -218,6 +219,12 @@ export function similarTo(item: UploadedFileItem, items: UploadedFileItem[], cap
 export const differs = (item: UploadedFileItem, from: UploadedFileItem): boolean =>
   item.targetFormat !== from.targetFormat || !sameOptions(item.options, from.options);
 
+/** Waits for its password. A checksum is that of the file as it is, and needs none. */
+export const isLocked = (item: UploadedFileItem): boolean => Boolean(item.locked) && item.targetFormat !== 'hash';
+
+/** Can be converted now. */
+export const isPending = (item: UploadedFileItem): boolean => (item.status === 'idle' || item.status === 'error' || Boolean(item.paramsDirty)) && !isLocked(item);
+
 export type Converter = ReturnType<typeof useConverter>;
 
 export function useConverter() {
@@ -235,7 +242,10 @@ export function useConverter() {
   const uploading = readings > 0;
   const setUploading = useCallback((on: boolean) => setReadings((n) => n + (on ? 1 : -1)), []);
   const [convertOnceRead, setConvertOnceRead] = useState(false);
-  const [pdfToolboxBusy, setPdfToolboxBusy] = useState<'merge' | 'images-to-pdf' | null>(null);
+  const [pdfToolboxBusy, setPdfToolboxBusy] = useState<'merge' | 'images-to-pdf' | 'media' | null>(null);
+  /** How far the merging of videos or sound is, in percent. */
+  const [mergeProgress, setMergeProgress] = useState(0);
+  const mergeRef = useRef<{ jobId: string; controller: AbortController } | null>(null);
   const [preferredTargetOverride, setPreferredTargetOverride] = useState<string | null>(null);
   const [outputMode, setOutputMode] = useState<OutputMode>(initialPrefs.outputMode);
   const [customOutputDir, setCustomOutputDir] = useState<string>(initialPrefs.customOutputDir);
@@ -382,7 +392,7 @@ export function useConverter() {
         setUploading(false);
       }
     },
-    [addItems, hydrateUploaded, reportSkipped, showToast]
+    [addItems, hydrateUploaded, reportSkipped, setUploading, showToast]
   );
 
   /** What is done to several files at once waits until a long selection is in the list as a whole. */
@@ -401,6 +411,41 @@ export function useConverter() {
       showToast(tr(`以后保存到 ${folder}`, `Files will be saved to ${folder}`), 'info');
     }
   }, [showToast]);
+
+  /** Only reuse a password for the additional files the user selected. */
+  const unlock = useCallback(
+    async (itemId: string, password: string, selected: readonly string[] = []): Promise<{ open: boolean; needs?: InstallableTool; error?: string }> => {
+      const requested = new Set(selected);
+      const others = itemsRef.current.filter((it) => requested.has(it.id) && it.locked && it.id !== itemId).map((it) => it.id);
+      try {
+        const res = await fetch('/api/unlock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ uploadId: itemId, others, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) return { open: false, needs: data.needs, error: data.error };
+        const opened = new Map((data.files as UploadedFileItem[]).map((f) => [f.id, f]));
+        if (!opened.has(itemId)) return { open: false };
+        const failures = new Map<string, string>((data.failures ?? []).map((f: { id: string; error: string }) => [f.id, f.error] as const));
+        setItems((prev) =>
+          prev.map((it) => {
+            const problem = failures.get(it.id);
+            if (problem) return { ...it, error: problem };
+            const now = opened.get(it.id);
+            return now ? { ...it, locked: false, inspectionError: undefined, previewUrl: now.previewUrl, metadata: now.metadata, error: undefined, status: it.status === 'error' ? 'idle' : it.status } : it;
+          })
+        );
+        soundEngine.playSnap();
+        if (failures.size) showToast(tr(`另有 ${failures.size} 个文件仍被锁定，请逐个检查`, `${plural(failures.size, 'file')} still locked. Check each file for details.`), 'error');
+        else if (opened.size > 1) showToast(tr(`这个密码也打开了另外 ${opened.size - 1} 个文件`, `The password opened ${plural(opened.size - 1, 'other file')} too`), 'success');
+        return { open: true };
+      } catch (err) {
+        return { open: false, error: reasonOf(err, tr('打不开这个文件', 'This file cannot be opened')) };
+      }
+    },
+    [showToast]
+  );
 
   const uploadRawText = useCallback(
     async (content: string, filename?: string, formatHint?: string) => {
@@ -423,7 +468,7 @@ export function useConverter() {
         setUploading(false);
       }
     },
-    [addItems, hydrateUploaded, showToast]
+    [addItems, hydrateUploaded, setUploading, showToast]
   );
 
   const loadSample = useCallback(
@@ -441,7 +486,7 @@ export function useConverter() {
         setUploading(false);
       }
     },
-    [addItems, hydrateUploaded, showToast]
+    [addItems, hydrateUploaded, setUploading, showToast]
   );
 
   const chainOutputToInput = useCallback(
@@ -477,7 +522,7 @@ export function useConverter() {
         setUploading(false);
       }
     },
-    [addItems, history, hydrateUploaded, items, showToast]
+    [addItems, history, hydrateUploaded, items, setUploading, showToast]
   );
 
   const categoryOf = useCallback((format: string) => capabilities?.formats.find((f) => f.id === format)?.category, [capabilities]);
@@ -714,6 +759,7 @@ export function useConverter() {
       const batchSeq = numberOf(item.id);
       cancelledItemIdsRef.current.delete(item.id); // left over from an earlier run
       let needs: InstallableTool | undefined;
+      let locked = false;
       const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
       const controller = new AbortController();
       abortControllersRef.current.set(item.id, controller);
@@ -811,6 +857,7 @@ export function useConverter() {
         }
         if (!res.ok) {
           needs = data.needs;
+          locked = Boolean(data.locked);
           throw new Error(data.error || tr('转换失败', 'Conversion failed'));
         }
 
@@ -872,7 +919,9 @@ export function useConverter() {
         setItems((prev) =>
           prev.map((it) =>
             it.id === item.id
-              ? { ...it, status: 'error', progress: 0, activeJobId: undefined, error: msg, needs, stageMessage: undefined }
+              ? locked
+                ? { ...it, status: 'idle', progress: 0, activeJobId: undefined, locked, previewUrl: undefined, stageMessage: undefined }
+                : { ...it, status: 'error', progress: 0, activeJobId: undefined, error: msg, needs, stageMessage: undefined }
               : it
           )
         );
@@ -913,7 +962,7 @@ export function useConverter() {
       };
       await Promise.all(Array.from({ length: 3 }, worker));
       // Whoever is at another file by now is left there
-      const first = follow.on && itemsRef.current.find((it) => failures.has(it.id));
+      const first = follow.on && (itemsRef.current.find((it) => failures.has(it.id)) ?? itemsRef.current.find(isLocked));
       if (first) setSelectedId(first.id);
       if (!joins) follow.on = false;
       return { ...count, stopped: last === 'cancelled' };
@@ -922,8 +971,15 @@ export function useConverter() {
   );
 
   const convertAllPending = useCallback(async () => {
-    const targets = items.filter((it) => it.status === 'idle' || it.status === 'error' || it.paramsDirty);
-    if (targets.length === 0) return;
+    const targets = items.filter(isPending);
+    if (targets.length === 0) {
+      const locked = items.find((it) => isLocked(it) && it.id === selectedIdRef.current) ?? items.find(isLocked);
+      if (locked) {
+        setSelectedId(locked.id);
+        showToast(tr('先输入密码才能转换', 'Type the password first'));
+      }
+      return;
+    }
     if (uploading) {
       // All files means also those that are still being read
       setConvertOnceRead(true);
@@ -934,7 +990,7 @@ export function useConverter() {
     soundEngine.playClick(540);
     setItems((prev) =>
       prev.map((it) =>
-        it.status === 'idle' || it.status === 'error' || it.paramsDirty
+        isPending(it)
           ? { ...it, status: 'queued', progress: 0, stageMessage: tr('排队中', 'Waiting') }
           : it
       )
@@ -1189,6 +1245,59 @@ export function useConverter() {
     [customOutputDir, items, outputMode, showToast, stillReading]
   );
 
+  const mergeMediaItems = useCallback(
+    async (itemIds: string[], options: MediaMergeOptions): Promise<HistoryRecord | null> => {
+      if (stillReading()) return null;
+      const parts = itemIds.map((id) => items.find((i) => i.id === id)).filter((i): i is UploadedFileItem => Boolean(i));
+      if (parts.length < 2) return null;
+      const jobId = `merge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+      const controller = new AbortController();
+      mergeRef.current = { jobId, controller };
+      setMergeProgress(0);
+      setPdfToolboxBusy('media');
+      soundEngine.playClick(560);
+      const failure = tr('没能合并', 'Could not merge them');
+      try {
+        const body = { uploadIds: parts.map((i) => i.id), ...options, jobId, outputMode, customOutputDir: outputMode === 'custom' ? customOutputDir : undefined };
+        const onProgress = ({ progress }: { progress?: number }) => setMergeProgress((now) => Math.max(now, progress ?? 0));
+        const res = await runJob('/api/media/merge', jobId, body, onProgress, controller.signal);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || failure);
+        const result: ConversionResult = data.result;
+        const [first] = parts;
+        const record: HistoryRecord = {
+          id: result.jobId,
+          uploadId: first.id,
+          originalName: tr(`${first.originalName} 等 ${parts.length} 个文件`, `${first.originalName} and ${parts.length - 1} more`),
+          sourceFormat: first.sourceFormat,
+          sourceCategory: first.category,
+          sourcePreviewUrl: first.previewUrl,
+          sourceMetadata: first.metadata,
+          result,
+          completedAt: Date.now(),
+        };
+        setHistory((prev) => [record, ...prev].slice(0, HISTORY_LIMIT));
+        soundEngine.playComplete();
+        return record;
+      } catch (err) {
+        if (!controller.signal.aborted) showToast(reasonOf(err, failure), 'error');
+        return null;
+      } finally {
+        mergeRef.current = null;
+        setPdfToolboxBusy(null);
+      }
+    },
+    [customOutputDir, items, outputMode, showToast, stillReading]
+  );
+
+  const stopMerging = useCallback(() => {
+    const running = mergeRef.current;
+    if (!running) return;
+    soundEngine.playClick(560);
+    running.controller.abort();
+    fetch(`/api/cancel/${encodeURIComponent(running.jobId)}`, { method: 'POST' }).catch(() => {});
+  }, []);
+
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedId) ?? items[0] ?? null,
     [items, selectedId]
@@ -1218,6 +1327,7 @@ export function useConverter() {
     namingTemplate,
     setNamingTemplate,
     pickOutputFolder,
+    unlock,
     openOutputDirectory,
     addFiles,
     reportSkipped,
@@ -1247,5 +1357,8 @@ export function useConverter() {
     downloadBatchZip,
     mergePdfItems,
     combineImagesToPdf,
+    mergeMediaItems,
+    mergeProgress,
+    stopMerging,
   };
 }

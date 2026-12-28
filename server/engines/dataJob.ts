@@ -17,13 +17,17 @@ async function inTurn<Result>(signal: AbortSignal | undefined, run: () => Promis
   let finish!: () => void;
   const finished = new Promise<void>((resolve) => (finish = resolve));
   hugeJobs = before.then(() => finished);
+  let cancel!: () => void;
   try {
     await new Promise<void>((resolve, reject) => {
+      cancel = () => reject(new ConversionCancelledError());
+      signal?.addEventListener('abort', cancel, { once: true });
       void before.then(resolve);
-      signal?.addEventListener('abort', () => reject(new ConversionCancelledError()), { once: true });
     });
+    if (signal?.aborted) throw new ConversionCancelledError();
     return await run();
   } finally {
+    signal?.removeEventListener('abort', cancel);
     finish();
   }
 }
@@ -42,6 +46,7 @@ export async function runDataJob(
 ): Promise<DataConvertResult> {
   if (signal?.aborted) throw new ConversionCancelledError();
   const { size } = await fs.stat(inputPath);
+  if (signal?.aborted) throw new ConversionCancelledError();
   const isPacked = sourceFormat === 'xlsx';
   if (size > (isPacked ? PACKED_LONG_JOB_BYTES : LONG_JOB_BYTES)) {
     const run = () =>
@@ -51,8 +56,7 @@ export async function runDataJob(
         onProgress,
         signal
       );
-    const result = await (size * (isPacked ? LONG_JOB_BYTES / PACKED_LONG_JOB_BYTES : 1) > HUGE_JOB_BYTES ? inTurn(signal, run) : run());
-    if (result) return result;
+    return size * (isPacked ? LONG_JOB_BYTES / PACKED_LONG_JOB_BYTES : 1) > HUGE_JOB_BYTES ? inTurn(signal, run) : run();
   }
   return convertData(inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, onProgress, signal, documentName);
 }

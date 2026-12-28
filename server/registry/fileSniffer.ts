@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import zlib from 'node:zlib';
 import type { FormatDetectionInfo } from '../../shared/types.js';
 import {
@@ -9,7 +8,7 @@ import {
   getCategoryForFormat,
   startsLikeJson,
 } from './formats.js';
-import { readOleEntryNames, readZipDirectory } from './containerDirectory.js';
+import { isTarHeader, readOleEntryNames, readZipDirectory } from './containerDirectory.js';
 import { probeMediaMetadata } from '../engines/mediaEngine.js';
 import { decodeText } from '../engines/textDecoding.js';
 
@@ -62,7 +61,8 @@ function finalize(
 }
 
 const TEXT_CATEGORIES = new Set(['document', 'data', 'code']);
-const BINARY_DOCUMENTS = new Set(['pdf', 'docx', 'doc', 'odt', 'pptx', 'xlsx', 'rtf']);
+const BINARY_DOCUMENTS = new Set(['pdf', 'docx', 'doc', 'odt', 'pptx', 'xlsx', 'rtf', 'epub']);
+const SIGNED = new Set(['psd', 'raw', 'mpg', 'rmvb', 'mxf', 'ape', 'wv', 'dsf', 'caf', 'mka']);
 
 function isTextFormat(formatId: string): boolean {
   return formatId === 'svg' || (TEXT_CATEGORIES.has(getCategoryForFormat(formatId)) && !BINARY_DOCUMENTS.has(formatId));
@@ -70,7 +70,7 @@ function isTextFormat(formatId: string): boolean {
 
 /** Formats that every regular file of the kind starts with a signature of; without it the file is damaged or something else. */
 function alwaysHasSignature(formatId: string): boolean {
-  return BINARY_DOCUMENTS.has(formatId) || (getCategoryForFormat(formatId) === 'archive' && formatId !== 'tar');
+  return BINARY_DOCUMENTS.has(formatId) || SIGNED.has(formatId) || (getCategoryForFormat(formatId) === 'archive' && formatId !== 'tar');
 }
 
 function unsupported(filename: string): UnsupportedFileError {
@@ -128,11 +128,43 @@ function hasPngActlChunk(buf: Buffer): boolean {
   return false;
 }
 
-function isTarHeader(buf: Buffer): boolean {
-  if (buf.length < 263) return false;
-  const magic = buf.subarray(257, 262).toString('ascii');
-  return magic === 'ustar';
+async function bytesAt(filePath: string, position: number, length: number): Promise<Buffer> {
+  const handle = await fs.open(filePath, 'r');
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(length), 0, length, position);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
 }
+
+/** Camera originals: most of them are TIFF files inside, which only the name tells from ordinary ones. */
+function isCameraRaw(head: Buffer, rawExt: string): boolean {
+  const start = head.subarray(0, 16).toString('latin1');
+  if (/^(II\*\0|MM\0\*)/.test(start)) return start.startsWith('CR', 8) || findFormatByFilename(`photo.${rawExt}`) === 'raw';
+  return (
+    /^(IIRO|IIRS|MMOR|IIU\0|\0MRM|FOVb|FUJIFILMCCD-RAW)/.test(start) || // Olympus, Panasonic, Minolta, Sigma, Fujifilm
+    start.startsWith('HEAPCCDR', 6) || // Canon until 2004
+    start.startsWith('ftypcrx ', 4) // Canon since 2018
+  );
+}
+
+/** Signatures that need nothing but a look at the first bytes. */
+const PLAIN_SIGNATURES: Array<[sign: RegExp, formatId: string, name: string]> = [
+  [/^8BPS/, 'psd', 'Photoshop'],
+  [/^\0\0\x01[\xba\xb3]/, 'mpg', 'MPEG-PS'],
+  [/^RIFF[\s\S]{4}CDXA/, 'mpg', 'Video CD'],
+  [/^\.RMF/, 'rmvb', 'RealMedia'],
+  [/^\x06\x0e\+4\x02\x05\x01\x01/, 'mxf', 'MXF'],
+  [/^MAC /, 'ape', "Monkey's Audio"],
+  [/^wvpk/, 'wv', 'WavPack'],
+  [/^(DSD |FRM8[\s\S]{8}DSD )/, 'dsf', 'DSD'],
+  [/^caff/, 'caf', 'Core Audio'],
+  [/^\xfd7zXZ\0/, 'xz', 'XZ'],
+  [/^BZh[1-9](1AY&SY|\x17rE8P\x90)/, 'bz2', 'BZIP2'],
+  [/^\x28\xb5\x2f\xfd/, 'zst', 'Zstandard'],
+  [/^MSCF\0\0\0\0/, 'cab', 'Microsoft Cabinet'],
+];
 
 /**
  * Proactive 3-Stage File Format Identifier:
@@ -159,6 +191,13 @@ export async function sniffFileFormat(
   }
 
   // ==================== STAGE 1: BINARY MAGIC BYTES ====================
+
+  const firstBytes = head.subarray(0, 64).toString('latin1');
+  const plain = PLAIN_SIGNATURES.find(([sign]) => sign.test(firstBytes));
+  if (plain) return finalize(plain[1], 'signature', `${plain[2]} 文件头`, `${plain[2]} signature`, originalName);
+  if (isCameraRaw(head, getRawExtension(originalName))) {
+    return finalize('raw', 'signature', '相机原片文件头', 'Camera RAW signature', originalName);
+  }
 
   // PNG / APNG: 89 50 4E 47 0D 0A 1A 0A
   if (
@@ -257,6 +296,9 @@ export async function sniffFileFormat(
     if (asciiScan.includes('webm')) {
       return finalize('webm', 'container', 'WebM EBML 视频容器', 'WebM EBML container', originalName);
     }
+    if (getRawExtension(originalName) === 'mka') {
+      return finalize('mka', 'container', 'Matroska MKA 音频容器', 'Matroska MKA container', originalName);
+    }
     return finalize('mkv', 'container', 'Matroska MKV 视频容器', 'Matroska MKV container', originalName);
   }
 
@@ -314,6 +356,11 @@ export async function sniffFileFormat(
   // MP3: ID3 tag or MPEG Layer 3 sync word
   // The tag goes on with its version and its size, in bytes that no text has there
   if (head.length >= 10 && head.subarray(0, 3).toString('ascii') === 'ID3' && head[3] < 0x10 && head[4] < 0x10 && head.subarray(6, 10).every((byte) => byte < 0x80)) {
+    // Some programs put the tag of MP3 files in front of others, too
+    const tagLength = 10 + head.subarray(6, 10).reduce((sum, byte) => sum * 128 + byte, 0);
+    const behind = (await bytesAt(filePath, tagLength, 4)).toString('latin1');
+    const other = { fLaC: 'flac', 'MAC ': 'ape', wvpk: 'wv' }[behind];
+    if (other) return finalize(other, 'signature', `${other.toUpperCase()} 音频文件头 (ID3)`, `${other.toUpperCase()} behind an ID3 header`, originalName);
     return finalize('mp3', 'signature', 'MP3 音频文件头 (ID3)', 'MP3 ID3 header', originalName);
   }
   if (head.length >= 2 && head[0] === 0xff && (head[1] === 0xfb || head[1] === 0xf3 || head[1] === 0xf2 || head[1] === 0xfa)) {
@@ -482,6 +529,12 @@ export async function sniffFileFormat(
     if (start.startsWith('mimetypeapplication/vnd.oasis.opendocument.spreadsheet')) {
       return finalize('xlsx', 'container', 'OpenDocument ODS 表格容器', 'ODF OpenDocument Spreadsheet', originalName);
     }
+    if (start.startsWith('mimetypeapplication/vnd.oasis.opendocument.presentation')) {
+      return finalize('pptx', 'container', 'OpenDocument ODP 演示容器', 'ODF OpenDocument Presentation', originalName);
+    }
+    if (start.startsWith('mimetypeapplication/epub+zip')) {
+      return finalize('epub', 'container', 'EPUB 电子书容器', 'EPUB e-book container', originalName);
+    }
     const directory = await readZipDirectory(filePath).catch(() => null);
     // Half a Word file is still a ZIP by its first bytes, but nobody knows it as one
     const named = directory ? undefined : findFormatByFilename(originalName, mimeType);
@@ -489,6 +542,9 @@ export async function sniffFileFormat(
       return finalize(named, 'extension', `内部目录缺失，按扩展名识别 (.${getRawExtension(originalName)})`, `Unreadable container, taken by its name (.${getRawExtension(originalName)})`, originalName);
     }
     const names = new Set(directory?.map((entry) => entry.name));
+    if (names.has('META-INF/container.xml') && [...names].some((name) => /\.opf$/i.test(name))) {
+      return finalize('epub', 'container', 'EPUB 电子书容器', 'EPUB e-book container', originalName);
+    }
     if (names.has('content.xml') && names.has('mimetype') && /\.od[ts]$/i.test(originalName)) {
       return /t$/i.test(originalName)
         ? finalize('odt', 'container', 'OpenDocument ODT 文档容器', 'ODF OpenDocument Text container', originalName)
@@ -504,6 +560,11 @@ export async function sniffFileFormat(
       return finalize('pptx', 'container', 'PowerPoint PPTX 演示容器 (ppt/presentation.xml)', 'OOXML PowerPoint container', originalName);
     }
     return finalize('zip', 'signature', 'ZIP 压缩包文件头 (PK 03 04)', 'ZIP binary header', originalName);
+  }
+
+  // Disc images: 16 empty sectors, or something to boot from, come before the table of contents
+  if (fileSize > 34_816 && /^.(CD001|BEA01|NSR0)/s.test((await bytesAt(filePath, 32_768, 6)).toString('latin1'))) {
+    return finalize('iso', 'signature', '光盘镜像 (ISO 9660 / UDF)', 'Disc image (ISO 9660 / UDF)', originalName);
   }
 
   // ==================== STAGE 2: TEXT ====================

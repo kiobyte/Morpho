@@ -328,7 +328,10 @@ export function summarizePipelineStep(step: PipelineStep, lang: 'zh' | 'en' = 'z
     case 'media-transcode':
       parts.push((step.targetFormat || 'mp4').toUpperCase());
       if (o.remuxCopy && REMUX_TARGETS.has(step.targetFormat || 'mp4')) parts.push(zh ? '只换外壳' : 'video kept as it is');
-      else if (o.resolution && o.resolution !== 'original') parts.push(o.resolution);
+      else {
+        if (o.resolution && o.resolution !== 'original') parts.push(o.resolution);
+        if (o.targetSizeKB) parts.push(zh ? `不超过 ${Math.round(o.targetSizeKB / 1024)} MB` : `at most ${Math.round(o.targetSizeKB / 1024)} MB`);
+      }
       break;
     case 'archive-pack':
       parts.push(step.archiveFormat === 'targz' ? 'TAR.GZ' : (step.archiveFormat || 'zip').toUpperCase());

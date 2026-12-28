@@ -1,0 +1,48 @@
+name: Windows test dependencies
+description: Check the pinned FFmpeg fallback and supply the same browser, fonts and Office to CI and release builds
+runs:
+  using: composite
+  steps:
+    - name: Cache the pinned FFmpeg archive
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        path: ${{ runner.temp }}/ffmpeg-archives
+        key: win-ffmpeg-zip-${{ hashFiles('server/engines/ffmpegLocator.ts') }}
+
+    - name: Exercise Mutabo's ZIP fallback and provide FFmpeg for tests
+      shell: pwsh
+      run: node --import tsx scripts/prepare-windows-ffmpeg.mjs
+
+    - name: Verify Windows toolchain (Node, pnpm, FFmpeg, Chromium/Edge)
+      shell: pwsh
+      run: |
+        node -v
+        pnpm -v
+        if (-not (Get-Command 7z.exe -ErrorAction SilentlyContinue)) { throw '7-Zip is required for archive tests' }
+        ffmpeg -version | Select-Object -First 2
+        ffprobe -version | Select-Object -First 1
+        $browsers = @(
+          'C:\Program Files\Google\Chrome\Application\chrome.exe',
+          'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
+          'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
+          'C:\Program Files\Microsoft\Edge\Application\msedge.exe'
+        )
+        $found = $browsers | Where-Object { Test-Path $_ } | Select-Object -First 1
+        if (-not $found) {
+          throw 'No Chrome/Edge headless browser detected on runner'
+        }
+        Write-Host "Headless PDF browser: $found"
+
+    - name: Provide LibreOffice and a CJK fallback for document tests
+      shell: pwsh
+      run: |
+        $fonts = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
+        New-Item -ItemType Directory -Force -Path $fonts | Out-Null
+        $font = Join-Path $fonts 'NotoSansCJK-Regular.ttc'
+        Invoke-WebRequest 'https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTC/NotoSansCJK-Regular.ttc' -OutFile $font -MaximumRetryCount 3 -RetryIntervalSec 5
+        if ((Get-FileHash $font).Hash -ne 'b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a') { throw 'Unexpected font checksum' }
+        $office = Join-Path $env:ProgramFiles 'LibreOffice\program\soffice.com'
+        if (-not (Test-Path $office)) {
+          choco install libreoffice-fresh -y --no-progress
+        }
+        & $office --version

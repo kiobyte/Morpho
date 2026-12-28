@@ -11,6 +11,7 @@ import { PDFDocument } from 'pdf-lib';
 import { detectFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
 import { PipelineEngine } from '../dist-server/server/engines/pipelineEngine.js';
 import { PIPELINE_STEP_META_BY_TYPE } from '../dist-server/shared/pipeline.js';
+import { hasVorbis } from './helpers/ffmpeg.mjs';
 import { resolveFfmpegCommand, resolveFfprobeCommand } from '../dist-server/server/engines/ffmpegLocator.js';
 import { createConverter } from './helpers/convert.mjs';
 
@@ -49,6 +50,14 @@ describe('Images', () => {
     tiff = await joined().tiff().toBuffer();
   });
   after(() => converter.dispose());
+
+  it('releases image files immediately so Windows can move or remove them', async () => {
+    assert.equal(sharp.cache().files.max, 0, 'libvips must not keep file handles open');
+    const file = path.join(converter.work, 'original.jpg');
+    await fs.writeFile(file, photo);
+    await convert('original.jpg', file, 'png');
+    await fs.unlink(file);
+  });
 
   it('counts rotation and size from the upright photo', async () => {
     const turned = await convert('p.jpg', photo, 'jpg', { rotate: 90 });
@@ -237,6 +246,14 @@ describe('Audio and video', () => {
     assert.equal(mov.warnings.length, 1, 'the track that had to be encoded again is mentioned');
   });
 
+  it('preserves additional audio and subtitles even when re-encoding the video', async (t) => {
+    if (!available) return t.skip('FFmpeg is not available');
+    const { outputPath } = await convert('m.mkv', video, 'mp4', { videoCodec: 'h264', resolution: '360p' });
+    const tracks = await streams(outputPath);
+    assert.deepEqual(tracks.map((s) => s.codec_type), ['video', 'audio', 'audio', 'subtitle']);
+    assert.equal(tracks[3].codec_name, 'mov_text');
+  });
+
   it('replaces a codec the container cannot hold, and says so', async (t) => {
     if (!available) return t.skip('FFmpeg is not available');
     const mov = await convert('m.mkv', video, 'mov', { videoCodec: 'vp9' });
@@ -256,9 +273,8 @@ describe('Audio and video', () => {
   it('adjusts sample and bit rates that an audio format does not have', async (t) => {
     if (!available) return t.skip('FFmpeg is not available');
     const wav = path.join(converter.work, 'n.wav');
-    const { stdout: encoders } = await run(resolveFfmpegCommand(), ['-hide_banner', '-encoders']);
-    // Some builds, such as Homebrew's default one, come without Vorbis
-    const formats = ['mp3', 'opus', 'ac3', 'wma', 'mp2', 'm4a', 'aac', ...(encoders.includes('libvorbis') ? ['ogg'] : [])];
+    const formats = ['mp3', 'opus', 'ac3', 'wma', 'mp2', 'm4a', 'aac'];
+    if (await hasVorbis()) formats.push('ogg');
     const jobs = formats.flatMap((format) => [
       [format, { sampleRate: 22050, channels: 'mono', audioBitrate: '320k' }],
       [format, { sampleRate: 48000, channels: 'stereo', audioBitrate: '64k' }],
@@ -267,6 +283,17 @@ describe('Audio and video', () => {
       const { outputPath } = await convert('n.wav', wav, format, options);
       const [audio] = await streams(outputPath);
       assert.equal(audio.channels, options.channels === 'mono' ? 1 : 2, `${format} ${JSON.stringify(options)}`);
+    }
+  });
+
+  it('converts 5.1 audio even for encoders limited to stereo', async (t) => {
+    if (!available) return t.skip('FFmpeg is not available');
+    const input = path.join(converter.work, 'surround.wav');
+    await ffmpeg('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=5.1:d=0.25', input);
+    for (const target of ['opus', 'wma', 'mp2']) {
+      const { outputPath } = await convert('surround.wav', input, target);
+      const [audio] = await streams(outputPath);
+      assert.equal(audio.channels, target === 'opus' ? 6 : 2, target);
     }
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useId, useRef, useState, type ReactNode } from 'react';
 import { CaretRight, X } from '@phosphor-icons/react';
 import { motion } from 'motion/react';
 import type { FormatCategory } from '../../shared/types';
@@ -71,12 +71,12 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
     if (i !== null) soundEngine.playClick(540 + i * 28);
   };
   const fromMiddle = (e: React.PointerEvent): [number, number] => {
-    const rect = box.current!.getBoundingClientRect();
-    return [e.clientX - rect.left - outer, e.clientY - rect.top - outer];
+    // The opening animation scales the whole wheel. Map its visible bounds back to wheel coordinates.
+    const { left, top, width, height } = box.current!.getBoundingClientRect();
+    if (!width || !height) return [0, 0];
+    return [((e.clientX - left) * 2 / width - 1) * outer, ((e.clientY - top) * 2 / height - 1) * outer];
   };
-  const inHole = (e: React.PointerEvent) => Math.hypot(...fromMiddle(e)) < hole;
-  const at = (e: React.PointerEvent): number | null => {
-    const [x, y] = fromMiddle(e);
+  const at = ([x, y]: [number, number]): number | null => {
     const far = Math.hypot(x, y);
     if (far < hole || far > outer) return null;
     const angle = Math.atan2(x, -y) - start + slice / 2;
@@ -103,8 +103,9 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
       className="dark relative shrink-0 rounded-full text-ink"
       style={{ width: outer * 2, height: outer * 2 }}
       onPointerMove={(e) => {
-        aim(at(e));
-        const inside = inHole(e);
+        const position = fromMiddle(e);
+        aim(at(position));
+        const inside = Math.hypot(...position) < hole;
         if (!inside) wentOut.current = true;
         setLeaving(onCancel !== undefined && inside && wentOut.current);
       }}
@@ -115,7 +116,7 @@ export function Wheel({ hole, outer, from = 0, sweep = TAU, label, source, choic
       }}
       onPointerUp={(e) => {
         if (e.button !== 0) return;
-        const i = at(e);
+        const i = at(fromMiddle(e));
         if (i !== null) onPick(choices[i].id);
         else onCancel?.();
       }}

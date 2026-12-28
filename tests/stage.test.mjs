@@ -29,7 +29,7 @@ async function openWindow(webgl, calm = false) {
     };
     return el;
   };
-  const setTimeout = (then, ms = 0) => timers.push({ then, at: now + ms });
+  const setTimeout = (call, ms = 0) => timers.push({ call, at: now + ms });
   Object.defineProperty(globalThis, 'performance', { value: { now: () => now }, configurable: true, writable: true });
   Object.assign(globalThis, {
     window: { devicePixelRatio: 1, matchMedia: () => ({ matches: calm }), addEventListener: (name, heard) => (listeners[name] = heard), removeEventListener: () => {}, setTimeout },
@@ -54,7 +54,7 @@ async function openWindow(webgl, calm = false) {
         before(now);
         const due = timers.filter((t) => t.at <= now);
         timers = timers.filter((t) => t.at > now);
-        for (const { then } of due) then();
+        for (const { call } of due) call();
         const frame = next;
         next = null;
         frame?.(now);

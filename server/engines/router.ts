@@ -21,16 +21,19 @@ import { sniffFileFormat } from '../registry/fileSniffer.js';
 import { probeImageMetadata } from './imageEngine.js';
 import { runImageJob } from './imageJob.js';
 import { ConversionCancelledError, convertMedia, probeMediaMetadata } from './mediaEngine.js';
+import { mergeMedia } from './mediaMerge.js';
+import { MERGE_TARGETS, type MediaMergeOptions } from '../../shared/mediaLimits.js';
 import { runDataJob } from './dataJob.js';
 import { convertDocument } from './docEngine.js';
-import { plainFailure } from './plainFailure.js';
+import { plainFailure, reasonOf } from './plainFailure.js';
 import {
+  verifyArchivePassword,
   convertArchive,
-  inspectArchiveWithSevenZip,
-  inspectZipEntries,
+  inspectArchive,
   packSingleFileToArchive,
 } from './archiveEngine.js';
 import { countLines, readTextFile, readTextStart, startOf } from './textDecoding.js';
+import { LockedFileError } from './lockedFile.js';
 import { ocrImageToDocument } from './ocrEngine.js';
 import { withPdfDocument } from './pdfiumEngine.js';
 import { renameWhenFree } from './safeFiles.js';
@@ -59,6 +62,13 @@ export interface StoredUpload {
   detection?: FormatDetectionInfo;
   metadata?: FileMetadata;
   textSnippet?: string;
+  /** Cannot be read before `unlock` was given the right password. */
+  locked?: boolean;
+  inspectionError?: string;
+  /** Of an archive that was unlocked. It is never written down or sent anywhere. */
+  password?: string;
+  /** `filePath` is a copy of the user's PDF without its password, which cannot be made again. */
+  opened?: boolean;
   createdAt: number;
 }
 
@@ -112,6 +122,10 @@ export class ConversionManager {
   public readonly tempRoot: string;
   public readonly uploadsDir: string;
   public readonly outputsDir: string;
+  // A path opened in place can also be inside the runtime directory. Unlocking or releasing it
+  // must not let a later sweep delete the original, or its parent.
+  private readonly nativeFiles = new Set<string>();
+  private readonly unlocking = new Set<string>();
   public readonly uploads = new Map<string, StoredUpload>();
   public readonly outputs = new Map<string, StoredOutput>();
   public readonly activeJobs = new Map<string, AbortController>();
@@ -127,12 +141,13 @@ export class ConversionManager {
     await fs.mkdir(this.uploadsDir, { recursive: true });
     await fs.mkdir(this.outputsDir, { recursive: true });
     // Prune stale temporary files left over from prior sessions (> 24h)
-    await this.cleanupStaleTempFiles(24 * 60 * 60 * 1000).catch(() => {});
+    await this.cleanupStaleTempFiles(24 * 60 * 60 * 1000);
   }
 
   async cleanupStaleTempFiles(maxAgeMs: number): Promise<void> {
     const cutoff = Date.now() - maxAgeMs;
     const known = new Set([
+      ...this.nativeFiles,
       ...[...this.outputs.values()].map((o) => path.resolve(o.outputPath)),
       ...[...this.uploads.values()].map((u) => path.resolve(u.filePath)),
     ]);
@@ -141,24 +156,33 @@ export class ConversionManager {
     const dirs = [this.uploadsDir, this.outputsDir, this.tempRoot];
     if ((await fs.lstat(pictures).catch(() => null))?.isDirectory()) dirs.push(pictures);
     for (const dir of dirs) {
-      const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+      const entries = await fs.readdir(dir, { withFileTypes: true });
       for (const entry of entries) {
         if (dir === this.tempRoot && ['uploads', 'outputs', 'pictures'].includes(entry.name)) continue;
         if (dir === pictures && (!entry.isFile() || !/(-(wide|small)\.webp$|-full\.png$|^making-|^decoded-.*\.png$)/.test(entry.name))) continue;
         const full = path.join(dir, entry.name);
         if (known.has(path.resolve(full))) continue;
-        const st = await fs.stat(full).catch(() => null);
+        if (entry.isDirectory() && [...this.nativeFiles].some(file => file.startsWith(path.resolve(full) + path.sep))) continue;
+        const st = await fs.lstat(full).catch((err) => {
+          if (err.code === 'ENOENT') return null;
+          throw err;
+        });
         if (st && st.mtimeMs < cutoff) {
-          await fs.rm(full, { recursive: dir !== pictures, force: true }).catch(() => {});
+          await fs.rm(full, { recursive: dir !== pictures, force: true, maxRetries: 5 });
         }
       }
     }
   }
 
-  async probeFile(filePath: string, formatId: string): Promise<{ metadata?: FileMetadata; textSnippet?: string }> {
+  async probeFile(filePath: string, formatId: string): Promise<Pick<StoredUpload, 'metadata' | 'textSnippet' | 'locked' | 'inspectionError'>> {
     const cat = getCategoryForFormat(formatId);
     if (cat === 'image') {
-      const metadata = await probeImageMetadata(filePath, formatId);
+      let metadata: FileMetadata | undefined;
+      try {
+        metadata = await probeImageMetadata(filePath, formatId);
+      } catch (err) {
+        return { metadata: { format: formatId.toUpperCase() }, inspectionError: reasonOf(plainFailure(err, formatId), '打不开这个文件') };
+      }
       if (formatId === 'svg') {
         const text = await readTextStart(filePath, 16_004);
         const textSnippet = startOf(text, 4000);
@@ -167,32 +191,30 @@ export class ConversionManager {
       return { metadata };
     }
     if (cat === 'video' || cat === 'audio') {
-      const metadata = await probeMediaMetadata(filePath);
-      return { metadata };
+      try {
+        const metadata = await probeMediaMetadata(filePath);
+        return metadata ? { metadata } : { inspectionError: '无法读取媒体信息' };
+      } catch (err) {
+        return { inspectionError: reasonOf(plainFailure(err, formatId), '无法读取媒体信息') };
+      }
     }
     if (formatId === 'pdf') {
       try {
         if ((await fs.stat(filePath)).size > MAX_PREVIEW_BYTES) return { metadata: { format: 'PDF' } };
         const pages = await withPdfDocument(await fs.readFile(filePath), (doc) => doc.pageCount);
         return { metadata: { pages: Math.max(1, pages), format: 'PDF' } };
-      } catch {
-        return { metadata: { format: 'PDF' } };
+      } catch (err) {
+        if (err instanceof LockedFileError) return { metadata: { format: 'PDF' }, locked: true };
+        return { metadata: { format: 'PDF' }, inspectionError: reasonOf(plainFailure(err, formatId), '打不开这个文件') };
       }
     }
-    if (cat === 'archive' && formatId === 'zip') {
+    if (['zip', '7z', 'rar', 'iso', 'cab'].includes(formatId)) {
+      const format = formatId.toUpperCase();
       try {
-        const entries = await inspectZipEntries(filePath);
-        return { metadata: { entries: entries.length, format: 'ZIP' } };
-      } catch {
-        return { metadata: { format: 'ZIP' } };
-      }
-    }
-    if (cat === 'archive' && (formatId === '7z' || formatId === 'rar')) {
-      try {
-        const entries = await inspectArchiveWithSevenZip(filePath);
-        return { metadata: { entries: entries.length, format: formatId.toUpperCase() } };
-      } catch {
-        return { metadata: { format: formatId.toUpperCase() } };
+        const { entries, locked } = await inspectArchive(filePath, formatId);
+        return { metadata: { entries, format }, locked };
+      } catch (err) {
+        return { metadata: { format }, inspectionError: reasonOf(plainFailure(err, formatId), '打不开这个文件') };
       }
     }
     if (hasTextSnippet(formatId)) {
@@ -220,9 +242,10 @@ export class ConversionManager {
     detection?: FormatDetectionInfo,
     nativeVersion?: string
   ): Promise<StoredUpload> {
+    if (nativeVersion && this.isTemporary(filePath)) this.nativeFiles.add(path.resolve(filePath));
     const st = await fs.stat(filePath);
     const id = nanoid(12);
-    const { metadata, textSnippet } = await this.probeFile(filePath, sourceFormat);
+    const probed = await this.probeFile(filePath, sourceFormat);
     const record: StoredUpload = {
       id,
       filePath,
@@ -232,8 +255,7 @@ export class ConversionManager {
       mimeType: mimeType || FORMAT_BY_ID[sourceFormat]?.mimeTypes[0] || 'application/octet-stream',
       size: st.size,
       detection,
-      metadata,
-      textSnippet,
+      ...probed,
       createdAt: Date.now(),
     };
     await checkSource(record);
@@ -241,10 +263,73 @@ export class ConversionManager {
     return record;
   }
 
+  /**
+   * Tries a password on a file, and says whether it was the right one. From then on the file is like any other: an archive
+   * is opened with the password each time, and of a PDF there is a temporary copy that has none.
+   */
+  async unlock(uploadId: string, password: string, signal?: AbortSignal): Promise<StoredUpload | null> {
+    const upload = this.uploads.get(uploadId);
+    if (!upload) throw new ConversionValidationError('源文件已失效，请重新添加', 404);
+    if (signal?.aborted) throw new ConversionCancelledError();
+    if (!upload.locked) throw new ConversionValidationError('文件未锁定', 400);
+    if (this.unlocking.has(uploadId)) throw new ConversionValidationError('正在验证这个文件的密码', 409);
+    const requireCurrent = () => {
+      if (signal?.aborted || this.uploads.get(uploadId) !== upload) throw new ConversionCancelledError();
+    };
+    this.unlocking.add(uploadId);
+    try {
+      await checkSource(upload);
+      requireCurrent();
+      if (upload.sourceFormat === 'pdf') {
+        const source = upload.filePath;
+        const { pages, bytes } = await withPdfDocument(await fs.readFile(source), (doc) => ({
+          pages: doc.pageCount,
+          bytes: doc.saveDecrypted(),
+        }), password);
+        requireCurrent();
+        const copy = path.join(this.uploadsDir, `opened-${nanoid(12)}.pdf`);
+        const handle = await fs.open(copy, 'wx', 0o600);
+        try {
+          try {
+            await handle.writeFile(bytes);
+          } finally {
+            await handle.close();
+          }
+          await checkSource(upload);
+          requireCurrent();
+          // The original on disk belongs to the user. Only retire a temporary upload at the commit point.
+          if (!upload.nativeVersion && this.isTemporary(source)) {
+            await this.removeTemporary(source);
+            // The upload may have been released while the old file was being retired.
+            if (this.uploads.get(uploadId) !== upload) throw new ConversionCancelledError();
+          }
+          delete upload.nativeVersion; // the opened PDF is a private snapshot owned by this session
+          Object.assign(upload, { filePath: copy, opened: true, locked: false, metadata: { format: 'PDF', pages } });
+        } catch (err) {
+          await fs.rm(copy, { force: true, maxRetries: 3 });
+          throw err;
+        }
+      } else {
+        const verified = await verifyArchivePassword(upload.filePath, upload.sourceFormat, password, signal);
+        await checkSource(upload);
+        if (!verified) return null;
+        requireCurrent();
+        Object.assign(upload, { password, locked: false, metadata: { ...upload.metadata, entries: verified.entries } });
+      }
+      delete upload.inspectionError;
+    } catch (err) {
+      if (err instanceof LockedFileError) return null;
+      throw err;
+    } finally {
+      this.unlocking.delete(uploadId);
+    }
+    return upload;
+  }
+
   async registerOutputAsNewUpload(jobId: string): Promise<StoredUpload> {
     const out = this.outputs.get(jobId);
     if (!out) throw new Error('找不到对应的转换产物');
-    const copyPath = path.join(this.uploadsDir, `chain-${Date.now()}-${path.basename(out.outputPath)}`);
+    const copyPath = path.join(this.uploadsDir, `chain-${nanoid()}${path.extname(out.outputPath)}`);
     await fs.copyFile(out.outputPath, copyPath);
     const sniffed = await sniffFileFormat(copyPath, out.outputName, out.mimeType);
     return this.registerUpload(copyPath, out.outputName, sniffed.formatId, out.mimeType, sniffed.detection);
@@ -252,9 +337,9 @@ export class ConversionManager {
 
   cancelJob(jobId: string): boolean {
     const controller = this.activeJobs.get(jobId);
-    if (!controller) return false;
+    if (!controller || controller.signal.aborted) return false;
+    // The owner keeps the ID until its worker and all temporary writes have stopped.
     controller.abort();
-    this.activeJobs.delete(jobId);
     return true;
   }
 
@@ -331,11 +416,12 @@ export class ConversionManager {
     };
 
     const controller = new AbortController();
+    if (this.activeJobs.has(jobId)) throw new ConversionValidationError('这次运行已经在进行中', 409);
     this.activeJobs.set(jobId, controller);
 
     try {
       await checkSource(upload);
-      emitProgress(5, `已接管任务 (${upload.sourceFormat.toUpperCase()} -> ${targetFormat.toUpperCase()})`);
+      emitProgress(5, '正在准备');
 
       const srcCat = getCategoryForFormat(upload.sourceFormat);
       let engineUsed = targetDef.engine;
@@ -379,7 +465,8 @@ export class ConversionManager {
           this.tempRoot,
           emitProgress,
           controller.signal,
-          upload.originalName
+          upload.originalName,
+          upload.password
         );
         engineUsed = res.engineUsed;
         metadata = res.metadata;
@@ -512,6 +599,7 @@ export class ConversionManager {
 
       await checkSource(upload);
       const outStat = await fs.stat(outputPath);
+      if (controller.signal.aborted) throw new ConversionCancelledError();
       const durationMs = Math.max(1, Date.now() - started);
       const sizeDeltaPercent =
         upload.size > 0
@@ -571,7 +659,8 @@ export class ConversionManager {
       return result;
     } catch (thrown) {
       const err = plainFailure(thrown, upload.sourceFormat);
-      await fs.rm(outputPath, { recursive: true, force: true }).catch(() => {});
+      if (err instanceof LockedFileError) Object.assign(upload, { locked: true, password: undefined }); // it can be tried again
+      await this.removeTemporary(outputPath);
       const msg = err instanceof Error ? err.message : String(err);
       this.events.emit(jobId, {
         jobId,
@@ -592,21 +681,21 @@ export class ConversionManager {
   }
 
   private async removeTemporary(filePath: string): Promise<void> {
-    if (this.isTemporary(filePath)) await fs.rm(filePath, { recursive: true, force: true }).catch(() => {});
+    if (this.isTemporary(filePath) && !this.nativeFiles.has(path.resolve(filePath))) await fs.rm(filePath, { force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   /** Forgets an upload and the job made from it, for callers that have stored the result elsewhere. */
   async release(uploadId: string, jobId?: string): Promise<void> {
     const upload = this.uploads.get(uploadId);
     const files = [!upload?.nativeVersion && upload?.filePath, jobId && this.outputs.get(jobId)?.outputPath];
+    for (const file of files) if (file) await this.removeTemporary(file);
     this.uploads.delete(uploadId);
     if (jobId) this.outputs.delete(jobId);
-    for (const file of files) if (file) await this.removeTemporary(file);
   }
 
   /** Frees temporary files nobody has used for `maxAgeMs`; results that were saved to disk stay available from there. */
   async releaseOldFiles(maxAgeMs: number): Promise<void> {
-    if (this.activeJobs.size > 0) return; // their inputs and work folders may be older than the limit
+    if (this.activeJobs.size > 0 || this.unlocking.size > 0) return; // their inputs and work folders may be older than the limit
     const cutoff = Date.now() - maxAgeMs;
     for (const output of [...this.outputs.values()]) {
       if (output.createdAt >= cutoff || !this.isTemporary(output.outputPath)) continue;
@@ -617,7 +706,7 @@ export class ConversionManager {
     }
     const inUse = new Set([...this.outputs.values()].filter((o) => o.createdAt >= cutoff).map((o) => o.uploadId));
     for (const upload of [...this.uploads.values()]) {
-      if (upload.nativeVersion || upload.createdAt >= cutoff || inUse.has(upload.id) || !this.isTemporary(upload.filePath)) continue;
+      if (upload.nativeVersion || upload.createdAt >= cutoff || inUse.has(upload.id) || upload.opened || !this.isTemporary(upload.filePath)) continue;
       this.uploads.delete(upload.id);
       await this.removeTemporary(upload.filePath);
     }
@@ -631,16 +720,16 @@ export class ConversionManager {
       ...[...this.outputs.values()].map((o) => o.outputPath),
       ...[...this.uploads.values()].filter((u) => !u.nativeVersion).map((u) => u.filePath),
     ];
+    await Promise.all(files.map((f) => this.removeTemporary(f)));
     this.outputs.clear();
     this.uploads.clear();
-    await Promise.all(files.map((f) => this.removeTemporary(f)));
   }
 
-  private sanitizeToolboxFilename(rawName: string | undefined, fallbackStem: string, ext: 'pdf' | 'zip'): string {
+  private sanitizeToolboxFilename(rawName: string | undefined, fallbackStem: string, ext: string): string {
     const base = path.basename((rawName || '').replace(/\0/g, '').trim());
     const stripped = base
       .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
-      .replace(/\.+(pdf|zip)$/i, '')
+      .replace(new RegExp(`\\.+${ext}$`, 'i'), '')
       .replace(/^\.+|\.+$/g, '')
       .trim()
       .slice(0, 120);
@@ -648,10 +737,10 @@ export class ConversionManager {
     return `${stem}.${ext}`;
   }
 
-  private async runPdfToolboxJob(params: {
+  private async runToolboxJob(params: {
     sources: StoredUpload[];
     sourceSize: number;
-    outputExt: 'pdf' | 'zip';
+    outputExt: string;
     outputName: string;
     providedJobId?: string;
     executor: (
@@ -685,11 +774,12 @@ export class ConversionManager {
     };
 
     const controller = new AbortController();
+    if (this.activeJobs.has(jobId)) throw new ConversionValidationError('这次运行已经在进行中', 409);
     this.activeJobs.set(jobId, controller);
 
     try {
       await checkSources(sources);
-      emitProgress(5, '正在启动 PDF 工具箱引擎');
+      emitProgress(5, '正在准备');
       const res = await executor(outputPath, emitProgress, controller.signal);
       await checkSources(sources);
 
@@ -698,13 +788,14 @@ export class ConversionManager {
       }
 
       const outStat = await fs.stat(outputPath);
+      if (controller.signal.aborted) throw new ConversionCancelledError();
       const durationMs = Math.max(1, Date.now() - started);
       const sizeDeltaPercent =
         sourceSize > 0
           ? Math.round(((outStat.size - sourceSize) / sourceSize) * 1000) / 10
           : 0;
 
-      const outputCategory = res.outputFormat === 'zip' ? 'archive' : 'document';
+      const outputCategory = getCategoryForFormat(res.outputFormat);
       const result: ConversionResult = {
         jobId,
         outputName,
@@ -745,7 +836,7 @@ export class ConversionManager {
 
       return result;
     } catch (err) {
-      await fs.rm(outputPath, { recursive: true, force: true }).catch(() => {});
+      await this.removeTemporary(outputPath);
       const wrapped =
         err instanceof RangeValidationError
           ? new ConversionValidationError(err.message, 400)
@@ -791,7 +882,7 @@ export class ConversionManager {
       'pdf'
     );
 
-    return this.runPdfToolboxJob({
+    return this.runToolboxJob({
       sources: records,
       sourceSize: totalSourceSize,
       outputExt: 'pdf',
@@ -804,6 +895,48 @@ export class ConversionManager {
           emitProgress,
           signal
         ),
+    });
+  }
+
+  /** Puts videos or sound files one after another into one. */
+  async runMediaMerge(
+    uploadIds: string[],
+    options: MediaMergeOptions & { outputName?: string },
+    providedJobId?: string
+  ): Promise<ConversionResult> {
+    const kind = MERGE_TARGETS.video.includes(options.target) ? 'video' : 'audio';
+    if (kind === 'audio' && !MERGE_TARGETS.audio.includes(options.target)) {
+      throw new ConversionValidationError(`未知目标格式: ${options.target}`, 400);
+    }
+    const records = uploadIds.map((id) => {
+      const rec = this.uploads.get(id);
+      if (!rec) throw new ConversionValidationError(`找不到待合并的文件 (${id})，请重新添加`, 404);
+      if (getCategoryForFormat(rec.sourceFormat) !== kind) {
+        throw new ConversionValidationError(kind === 'video' ? `“${rec.originalName}”不是视频，不能和视频合并` : `“${rec.originalName}”不是音频，不能和音频合并`, 400);
+      }
+      return rec;
+    });
+    if (records.length < 2) throw new ConversionValidationError('至少要有 2 个文件才能合并', 400);
+
+    const target = FORMAT_BY_ID[options.target];
+    return this.runToolboxJob({
+      sources: records,
+      sourceSize: records.reduce((sum, r) => sum + r.size, 0),
+      outputExt: target.ext,
+      outputName: this.sanitizeToolboxFilename(options.outputName, `${records[0].originalName.replace(/\.[^.]+$/, '')}-merged-${records.length}files`, target.ext),
+      providedJobId,
+      executor: async (outputPath, emitProgress, signal) => ({
+        ...(await mergeMedia(
+          records.map((r) => ({ filePath: r.filePath, originalName: r.originalName })),
+          options,
+          outputPath,
+          this.tempRoot,
+          emitProgress,
+          signal
+        )),
+        outputFormat: target.id,
+        mimeType: target.mimeTypes[0],
+      }),
     });
   }
 
@@ -834,7 +967,7 @@ export class ConversionManager {
       'pdf'
     );
 
-    return this.runPdfToolboxJob({
+    return this.runToolboxJob({
       sources: records,
       sourceSize: totalSourceSize,
       outputExt: 'pdf',
@@ -888,7 +1021,7 @@ export class ConversionManager {
           })
         : this.sanitizeToolboxFilename(undefined, `${baseStem}-${suffix}`, outputExt);
 
-    return this.runPdfToolboxJob({
+    return this.runToolboxJob({
       sources: [rec],
       sourceSize: rec.size,
       outputExt,
@@ -924,7 +1057,7 @@ export class ConversionManager {
           })
         : this.sanitizeToolboxFilename(undefined, `${baseStem}-compressed`, 'pdf');
 
-    return this.runPdfToolboxJob({
+    return this.runToolboxJob({
       sources: [rec],
       sourceSize: rec.size,
       outputExt: 'pdf',

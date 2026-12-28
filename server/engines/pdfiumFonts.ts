@@ -36,7 +36,8 @@ function windowsFonts(...names: string[]): string[] {
   return names.flatMap((n) => [windowsFont(n), userWindowsFont(n)]);
 }
 
-const LINUX_CJK = [
+const FALLBACK_CJK = [
+  ...windowsFonts('NotoSansCJK-Regular.ttc'),
   '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
   '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
   '/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc',
@@ -66,9 +67,9 @@ function candidatesFor(charset: number, style: FontStyle): string[] {
   const simplified = SIMPLIFIED[style];
   switch (charset) {
     case CHARSET_GB2312:
-      return [...simplified, ...(style === 'serif' ? ['/System/Library/Fonts/Supplemental/Songti.ttc'] : []), ...MAC_CJK, ...LINUX_CJK];
+      return [...simplified, ...(style === 'serif' ? ['/System/Library/Fonts/Supplemental/Songti.ttc'] : []), ...MAC_CJK, ...FALLBACK_CJK];
     case CHARSET_BIG5:
-      return [...windowsFonts('msjh.ttc', 'mingliu.ttc'), ...simplified, ...MAC_CJK, ...LINUX_CJK];
+      return [...windowsFonts('msjh.ttc', 'mingliu.ttc'), ...simplified, ...MAC_CJK, ...FALLBACK_CJK];
     case CHARSET_SHIFTJIS:
       return [
         ...(style === 'serif' ? windowsFonts('msmincho.ttc', 'yumin.ttf') : []),
@@ -77,14 +78,14 @@ function candidatesFor(charset: number, style: FontStyle): string[] {
         '/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc',
         ...MAC_CJK,
         '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf',
-        ...LINUX_CJK,
+        ...FALLBACK_CJK,
       ];
     case CHARSET_HANGUL:
       return [
         ...windowsFonts('malgun.ttf', 'batang.ttc', 'gulim.ttc'),
         '/System/Library/Fonts/AppleSDGothicNeo.ttc',
         ...MAC_CJK,
-        ...LINUX_CJK,
+        ...FALLBACK_CJK,
       ];
     default:
       return [

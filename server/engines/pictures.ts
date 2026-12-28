@@ -33,8 +33,10 @@ export class PictureStore {
   async dispose(): Promise<void> {
     this.closed = true;
     await Promise.allSettled(this.making.values());
-    await Promise.all([...this.files].map((file) => fs.rm(file, { force: true }).catch(() => {})));
-    this.files.clear();
+    await Promise.all([...this.files].map(async (file) => {
+      await fs.rm(file, { force: true });
+      this.files.delete(file);
+    }));
   }
 
   async pictureOf(id: string, filePath: string, format: string, size: PictureSize = 'small', limitInputPixels?: number): Promise<string> {

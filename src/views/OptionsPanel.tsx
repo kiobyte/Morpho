@@ -16,6 +16,7 @@ import {
   fitAudioBitrate,
   fitSampleRate,
   hasChannelChoice,
+  MAX_VOLUME,
   REMUX_TARGETS,
   remuxOptions,
   sampleRatesFor,
@@ -237,50 +238,7 @@ function ImageOptions({ item, target, opts, set }: GroupProps) {
           </div>
         )}
       </Setting>
-      <Setting label={tr('裁剪', 'Crop')}>
-        <Choice
-          label={tr('裁剪', 'Crop')}
-          value={opts.cropAspect ?? 'none'}
-          options={(
-            [
-              ['none', tr('不裁', 'None')],
-              ['1:1', '1:1'],
-              ['4:3', '4:3'],
-              ['3:2', '3:2'],
-              ['16:9', '16:9'],
-              ['9:16', '9:16'],
-              ['4:5', '4:5'],
-              ['custom', tr('自定', 'Other')],
-            ] as Array<[CropAspectPreset, string]>
-          ).map(([value, label]) => ({ value, label }))}
-          onChange={(cropAspect) => set({ cropAspect, ...(cropAspect === 'custom' && !opts.cropCustomRatio ? { cropCustomRatio: '21:9' } : {}) })}
-        />
-        {opts.cropAspect === 'custom' && (
-          <input
-            className="field"
-            aria-label={tr('宽高比', 'Aspect ratio')}
-            value={opts.cropCustomRatio ?? '21:9'}
-            placeholder="21:9"
-            onChange={(e) => set({ cropCustomRatio: e.target.value })}
-          />
-        )}
-        {opts.cropAspect && opts.cropAspect !== 'none' && (
-          <Choice
-            label={tr('保留哪一部分', 'Part to keep')}
-            value={opts.cropGravity ?? 'center'}
-            options={(
-              [
-                ['center', tr('中间', 'Middle')],
-                ['top', tr('上边', 'Top')],
-                ['bottom', tr('下边', 'Bottom')],
-                ['left', tr('左边', 'Left')],
-                ['right', tr('右边', 'Right')],
-              ] as Array<[CropGravity, string]>
-            ).map(([value, label]) => ({ value, label }))}
-            onChange={(cropGravity) => set({ cropGravity })}
-          />
-        )}
-      </Setting>
+      <CropSetting opts={opts} set={set} />
       <Setting label={tr('文字水印', 'Text watermark')} now={watermark || tr('没有', 'None')}>
         <input
           className="field"
@@ -353,6 +311,99 @@ function ImageOptions({ item, target, opts, set }: GroupProps) {
   );
 }
 
+/** For pictures and videos alike. */
+function CropSetting({ opts, set }: Pick<GroupProps, 'opts' | 'set'>) {
+  return (
+    <Setting label={tr('裁剪', 'Crop')}>
+      <Choice
+        label={tr('裁剪', 'Crop')}
+        value={opts.cropAspect ?? 'none'}
+        options={(
+          [
+            ['none', tr('不裁', 'None')],
+            ['1:1', '1:1'],
+            ['4:3', '4:3'],
+            ['3:2', '3:2'],
+            ['16:9', '16:9'],
+            ['9:16', '9:16'],
+            ['4:5', '4:5'],
+            ['custom', tr('自定', 'Other')],
+          ] as Array<[CropAspectPreset, string]>
+        ).map(([value, label]) => ({ value, label }))}
+        onChange={(cropAspect) => set({ cropAspect, ...(cropAspect === 'custom' && !opts.cropCustomRatio ? { cropCustomRatio: '21:9' } : {}) })}
+      />
+      {opts.cropAspect === 'custom' && (
+        <input
+          className="field"
+          aria-label={tr('宽高比', 'Aspect ratio')}
+          value={opts.cropCustomRatio ?? '21:9'}
+          placeholder="21:9"
+          onChange={(e) => set({ cropCustomRatio: e.target.value })}
+        />
+      )}
+      {opts.cropAspect && opts.cropAspect !== 'none' && (
+        <Choice
+          label={tr('保留哪一部分', 'Part to keep')}
+          value={opts.cropGravity ?? 'center'}
+          options={(
+            [
+              ['center', tr('中间', 'Middle')],
+              ['top', tr('上边', 'Top')],
+              ['bottom', tr('下边', 'Bottom')],
+              ['left', tr('左边', 'Left')],
+              ['right', tr('右边', 'Right')],
+            ] as Array<[CropGravity, string]>
+          ).map(([value, label]) => ({ value, label }))}
+          onChange={(cropGravity) => set({ cropGravity })}
+        />
+      )}
+    </Setting>
+  );
+}
+
+function VideoEdits({ opts, set }: Pick<GroupProps, 'opts' | 'set'>) {
+  const on = [opts.rotate && `${opts.rotate}°`, opts.flop && tr('左右翻转', 'Mirror')].filter(Boolean);
+  return (
+    <>
+      <CropSetting opts={opts} set={set} />
+      <Setting label={tr('转个方向', 'Turn')} now={on.join(tr('、', ', ')) || tr('不转', 'As it is')}>
+        <div className="flex flex-wrap gap-1.5">
+          <TurnButtons opts={opts} set={set} />
+        </div>
+      </Setting>
+    </>
+  );
+}
+
+function TurnButtons({ opts, set }: Pick<GroupProps, 'opts' | 'set'>) {
+  return (
+    <>
+      <Toggle
+        label={opts.rotate ? tr(`旋转 ${opts.rotate}°`, `Turned ${opts.rotate}°`) : tr('旋转 90°', 'Turn 90°')}
+        on={Boolean(opts.rotate)}
+        onChange={() => set({ rotate: (((opts.rotate ?? 0) + 90) % 360) as 0 | 90 | 180 | 270 })}
+      />
+      <Toggle label={tr('左右翻转', 'Mirror')} on={Boolean(opts.flop)} onChange={(flop) => set({ flop })} />
+    </>
+  );
+}
+
+function VolumeRuler({ opts, set }: Pick<GroupProps, 'opts' | 'set'>) {
+  const volume = opts.volume ?? 100;
+  return (
+    <Ruler
+      label={tr('音量', 'Volume')}
+      value={volume}
+      min={0}
+      max={MAX_VOLUME}
+      unit="%"
+      note={volume === 100 ? tr('原样', 'As it is') : volume === 0 ? tr('没有声音', 'Silent') : volume > 100 ? tr('更响', 'Louder') : tr('更轻', 'Quieter')}
+      marks={[50, 100, 200]}
+      onChange={(v) => set({ volume: v === 100 ? undefined : v })}
+    />
+  );
+}
+
 function Adjustments({ opts, set }: Pick<GroupProps, 'opts' | 'set'>) {
   const on = [
     opts.grayscale && tr('黑白', 'Black and white'),
@@ -366,12 +417,7 @@ function Adjustments({ opts, set }: Pick<GroupProps, 'opts' | 'set'>) {
       <div className="flex flex-wrap gap-1.5">
         <Toggle label={tr('黑白', 'Black and white')} on={Boolean(opts.grayscale)} onChange={(grayscale) => set({ grayscale })} />
         <Toggle label={tr('锐化', 'Sharpen')} on={Boolean(opts.sharpen)} onChange={(sharpen) => set({ sharpen })} />
-        <Toggle
-          label={opts.rotate ? tr(`旋转 ${opts.rotate}°`, `Turned ${opts.rotate}°`) : tr('旋转 90°', 'Turn 90°')}
-          on={Boolean(opts.rotate)}
-          onChange={() => set({ rotate: (((opts.rotate ?? 0) + 90) % 360) as 0 | 90 | 180 | 270 })}
-        />
-        <Toggle label={tr('左右翻转', 'Mirror')} on={Boolean(opts.flop)} onChange={(flop) => set({ flop })} />
+        <TurnButtons opts={opts} set={set} />
         <Toggle
           label={tr('去掉拍摄信息', 'Remove photo details')}
           title={tr('拍摄地点、时间、相机型号等', 'Place, time, camera and so on')}
@@ -412,23 +458,26 @@ function PageImageOptions({ item, target, opts, set }: GroupProps) {
 function FrameOptions({ item, opts, set }: GroupProps) {
   const length = item.metadata?.duration;
   return (
-    <Setting
-      label={tr('取哪一秒的画面', 'Which moment')}
-      now={opts.frameTime === undefined ? tr('自动', 'Automatic') : tr(`第 ${opts.frameTime} 秒`, `At ${opts.frameTime} s`)}
-      value={length ? tr(`全长 ${length} 秒`, `${length} s long`) : undefined}
-    >
-      <NumberField
-        aria-label={tr('秒', 'Seconds')}
-        min={0}
-        max={length ?? 36000}
-        step={0.1}
-        integer={false}
-        clearable
-        placeholder={tr('留空取前四分之一处', 'Empty: a quarter of the way in')}
-        value={opts.frameTime}
-        onCommit={(frameTime) => set({ frameTime })}
-      />
-    </Setting>
+    <>
+      <Setting
+        label={tr('取哪一秒的画面', 'Which moment')}
+        now={opts.frameTime === undefined ? tr('自动', 'Automatic') : tr(`第 ${opts.frameTime} 秒`, `At ${opts.frameTime} s`)}
+        value={length ? tr(`全长 ${length} 秒`, `${length} s long`) : undefined}
+      >
+        <NumberField
+          aria-label={tr('秒', 'Seconds')}
+          min={0}
+          max={length ?? 36000}
+          step={0.1}
+          integer={false}
+          clearable
+          placeholder={tr('留空取前四分之一处', 'Empty: a quarter of the way in')}
+          value={opts.frameTime}
+          onCommit={(frameTime) => set({ frameTime })}
+        />
+      </Setting>
+      <VideoEdits opts={opts} set={set} />
+    </>
   );
 }
 
@@ -459,6 +508,8 @@ function VideoOptions({ item, target, opts, set, capabilities }: GroupProps & { 
   const codec = codecs.includes(opts.videoCodec ?? 'auto') ? (opts.videoCodec ?? 'auto') : 'auto';
   const gpus = capabilities.hwEncoders ?? [];
   const crf = opts.crf ?? 23;
+  const limit = opts.targetSizeKB && opts.targetSizeKB / 1024;
+  const shownLimit = limit && Math.round(limit * 10) / 10;
   return (
     <>
       {canCopy && (
@@ -471,7 +522,37 @@ function VideoOptions({ item, target, opts, set, capabilities }: GroupProps & { 
       )}
       {(!canCopy || !opts.remuxCopy) && (
         <>
-          {['mp4', 'webm', 'mkv', 'mov', 'flv', 'm4v', 'mpegts', '3gp'].includes(target) && (
+          {!animated && (
+            <Setting
+              label={tr('文件不超过', 'File size at most')}
+              now={shownLimit ? `${shownLimit} MB` : undefined}
+              hint={
+                limit
+                  ? tr('按片长算出放得下的画质，必要时缩小画面，要多花一倍时间。', 'Works out the quality that fits its length, and scales down if it has to. Takes twice as long.')
+                  : undefined
+              }
+            >
+              <Choice
+                label={tr('文件不超过', 'File size at most')}
+                value={limit}
+                options={[
+                  { value: undefined, label: tr('不限', 'Any') },
+                  ...[10, 25, 50, 100].map((value) => ({ value, label: `${value} MB` })),
+                ]}
+                onChange={(mb) => set({ targetSizeKB: mb && mb * 1024 })}
+              />
+              <NumberField
+                aria-label={tr('自定大小，单位 MB', 'Own limit in MB')}
+                min={1}
+                max={51200}
+                clearable
+                placeholder={tr('或者填一个 MB 数', 'Or type a number of MB')}
+                value={shownLimit || undefined}
+                onCommit={(mb) => set({ targetSizeKB: mb && mb * 1024 })}
+              />
+            </Setting>
+          )}
+          {!limit && ['mp4', 'webm', 'mkv', 'mov', 'flv', 'm4v', 'mpegts', '3gp'].includes(target) && (
             // CRF counts the other way round; what people set is quality
             <Ruler
               label={tr('画质', 'Quality')}
@@ -529,6 +610,8 @@ function VideoOptions({ item, target, opts, set, capabilities }: GroupProps & { 
         </>
       )}
       <TrimFields item={item} opts={opts} set={set} />
+      {(!canCopy || !opts.remuxCopy) && <VideoEdits opts={opts} set={set} />}
+      {!animated && !opts.muteAudio && <VolumeRuler opts={opts} set={set} />}
       {!animated && <SwitchLine label={tr('去掉声音', 'Remove the sound')} checked={Boolean(opts.muteAudio)} onChange={(muteAudio) => set({ muteAudio })} />}
     </>
   );
@@ -570,6 +653,7 @@ function AudioOptions({ item, target, opts, set }: GroupProps) {
         <Choice label={tr('速度', 'Speed')} value={opts.tempo ?? 1} options={[0.5, 0.75, 1, 1.25, 1.5, 2].map((value) => ({ value, label: `${value}×` }))} onChange={(tempo) => set({ tempo })} />
       </Setting>
       <TrimFields item={item} opts={opts} set={set} />
+      {!opts.normalizeAudio && <VolumeRuler opts={opts} set={set} />}
       <SwitchLine
         label={tr('音量拉平', 'Even out the volume')}
         hint={tr('统一到广播常用的响度', 'To the loudness used in broadcasting')}

@@ -18,8 +18,10 @@ import {
   CONVERSION_MAP,
   SAMPLE_PRESETS,
   detectFormatFromFilename,
+  findFormatByFilename,
   detectFormatFromTextContent,
   getDefaultTargetForSource,
+  validatePreferredTargets,
   getCommonTargetsForSources,
 } from '../dist-server/server/registry/formats.js';
 import { sniffFileFormat } from '../dist-server/server/registry/fileSniffer.js';
@@ -71,6 +73,11 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
     }
   });
 
+  it('rejects an unsupported preference before it can silently fall back', () => {
+    assert.throws(() => validatePreferredTargets({ png: 'mp3' }), /png -> mp3/);
+    validatePreferredTargets({ png: 'webp' });
+  });
+
   it('getCommonTargetsForSources computes strict intersection', () => {
     const imgCommon = getCommonTargetsForSources(['png', 'jpg', 'webp'], 8);
     assert.ok(imgCommon.targets.length > 0);
@@ -78,7 +85,16 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
     assert.equal(getCommonTargetsForSources(['unknown'], 8).targets.length, 0);
   });
 
-  it('identifies 22 binary & container signatures accurately', async () => {
+  it('resolves every input extension and alias, even when outputs have the same extension', () => {
+    for (const format of FORMAT_REGISTRY.filter((f) => f.canInput)) {
+      for (const extension of [format.ext, ...(format.aliases ?? [])]) {
+        const name = `report.v2.${extension.toUpperCase()}`;
+        assert.equal(findFormatByFilename(name), format.id, name);
+      }
+    }
+  });
+
+  it('identifies 22 binary & container signatures without loading whole archives', async (t) => {
     const pngBuf = await sharp({
       create: { width: 16, height: 16, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } },
     }).png().toBuffer();
@@ -142,6 +158,7 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
       ['a.ppm', ppmBuf, 'ppm'],
     ];
 
+    const read = t.mock.method(fs, 'readFile');
     for (const [fname, buf, expected] of cases) {
       const p = path.join(workDir, fname);
       await fs.writeFile(p, buf);
@@ -149,6 +166,33 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
     }
     assert.equal((await sniffFileFormat(tarPath, 'test.tar')).formatId, 'tar');
     assert.equal((await sniffFileFormat(targzPath, 'test.tar.gz')).formatId, 'targz');
+    const loaded = read.mock.calls.map((call) => call.arguments[0]).filter((file) => path.dirname(String(file)) === workDir);
+    assert.deepEqual(loaded, [], 'sniffing must use bounded reads, even for ZIP and GZIP');
+  });
+
+  it('limits actual reads to the header, ZIP trailer and directory on large inputs', async t => {
+    const open = fs.open;
+    const reads = [];
+    t.mock.method(fs, 'open', async (...args) => {
+      const handle = await open(...args);
+      const read = handle.read.bind(handle);
+      handle.read = (...params) => {
+        reads.push(params[2] ?? params[0].length);
+        return read(...params);
+      };
+      return handle;
+    });
+    const data = Buffer.alloc(4 * 1024 * 1024, 65);
+    const zip = await new JSZip().file('large.txt', data).generateAsync({ type: 'nodebuffer', compression: 'STORE' });
+    for (const [type, input] of [['zip', zip], ['gz', zlib.gzipSync(data, { level: 0 })]]) {
+      const name = `large.${type}`;
+      const file = path.join(workDir, name);
+      await fs.writeFile(file, input);
+      reads.length = 0;
+      assert.equal((await sniffFileFormat(file, name)).formatId, type);
+      const total = reads.reduce((a, b) => a + b, 0);
+      assert.ok(total > 0 && total <= 96 * 1024, `${name} requested ${total} bytes`);
+    }
   });
 
   it('detects disguised extensions and prevents .txt/P1-text misclassifications', async () => {

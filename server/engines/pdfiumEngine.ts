@@ -1,16 +1,8 @@
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import sharp from 'sharp';
+import { LockedFileError } from './lockedFile.js';
 import { installSystemFontBridge, type PdfiumModule } from './pdfiumFonts.js';
-
-/** Thrown when a PDF cannot be opened without its user password. */
-export class PdfPasswordRequiredError extends Error {
-  readonly statusCode = 422;
-  constructor(fileName?: string) {
-    super(`${fileName ? `「${fileName}」` : '该 PDF '}设置了打开密码，无法读取内容。请先用阅读器解除密码后再转换。`);
-    this.name = 'PdfPasswordRequiredError';
-  }
-}
 
 export interface RenderedPdfPage {
   /** Tightly packed RGB (or single-channel grey) pixels. */
@@ -78,18 +70,18 @@ export class PdfiumDocument {
     if (this.formHandle) m.FPDF_SetFormFieldHighlightAlpha(this.formHandle, 0);
   }
 
-  static async open(bytes: Uint8Array): Promise<PdfiumDocument> {
+  static async open(bytes: Uint8Array, password = ''): Promise<PdfiumDocument> {
     const instance = await getInstance();
     const m = instance.module;
     return guard(() => {
       const ptr = m.pdfium.wasmExports.malloc(Math.max(1, bytes.length));
       if (!ptr) throw new Error('PDF 文件过大，内存不足');
       m.pdfium.HEAPU8.set(bytes, ptr);
-      const handle = m.FPDF_LoadMemDocument(ptr, bytes.length, '');
+      const handle = m.FPDF_LoadMemDocument(ptr, bytes.length, password);
       if (!handle) {
         const code = m.FPDF_GetLastError();
         m.pdfium.wasmExports.free(ptr);
-        if (code === FPDF_ERR_PASSWORD) throw new PdfPasswordRequiredError();
+        if (code === FPDF_ERR_PASSWORD) throw new LockedFileError();
         if (code === FPDF_ERR_SECURITY) throw new Error('该 PDF 使用了不受支持的加密方式');
         throw new Error('PDF 文件已损坏或不是有效的 PDF');
       }
@@ -369,8 +361,8 @@ function joinLines(lines: TextLine[]): string {
 }
 
 /** Opens a PDF, runs `fn`, and always releases the native document. */
-export async function withPdfDocument<T>(bytes: Uint8Array, fn: (doc: PdfiumDocument) => T | Promise<T>): Promise<T> {
-  const doc = await PdfiumDocument.open(bytes);
+export async function withPdfDocument<T>(bytes: Uint8Array, fn: (doc: PdfiumDocument) => T | Promise<T>, password?: string): Promise<T> {
+  const doc = await PdfiumDocument.open(bytes, password);
   try {
     return await fn(doc);
   } finally {

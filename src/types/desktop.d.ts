@@ -11,6 +11,8 @@ export interface BackgroundSettings {
   canOpenAtLogin: boolean;
   /** Decided in the settings of Windows, so it cannot be changed here. */
   loginLocked?: boolean;
+  /** "Convert with Mutabo" in the menu that File Explorer shows for files. Missing where there can be none. */
+  explorerMenu?: boolean;
 }
 
 export interface MutaboDesktopAPI {

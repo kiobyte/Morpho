@@ -21,112 +21,116 @@ permissions:
   contents: read
 
 jobs:
+  # Windows cannot deliver POSIX signals and has no guaranteed Office or OCR installation.
+  integrations:
+    name: Linux CLI, LibreOffice and OCR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg 7zip fonts-dejavu-core fonts-noto-cjk libreoffice-writer tesseract-ocr tesseract-ocr-eng
+      - run: pnpm install --frozen-lockfile
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: pnpm run lint
+      - run: pnpm exec tsc -p tsconfig.server.json
+      - run: pnpm run test:integrations
+      - name: Recheck audio with libvorbis unavailable
+        run: bash scripts/test-without-vorbis.sh
+      - name: Check production dependency advisories
+        run: pnpm audit --prod
+
   windows-test:
     name: Windows Build & Full Test Suite
     runs-on: windows-latest
     timeout-minutes: 40
     env:
       CI: true
+      REQUIRE_AUDIO_ENCODERS: '1'
       FORCE_COLOR: '1'
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
       npm_config_node_linker: hoisted
 
     steps:
+      - name: Identify the disposable Windows account
+        shell: pwsh
+        run: |
+          if ('${{ runner.environment }}' -ne 'github-hosted') { throw 'A disposable Windows runner is required' }
+          Add-Content -Path $env:GITHUB_ENV -Value 'MUTABO_RUNNER=github-hosted'
+
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: 12
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: 'pnpm'
 
-      - name: Cache Windows FFmpeg binaries
-        id: cache-ffmpeg
-        uses: actions/cache@v4
-        with:
-          path: C:\mutabo-ci-ffmpeg
-          key: win-ffmpeg-essentials-9.1
-
-      - name: Install FFmpeg (Gyan essentials) if not cached
-        shell: pwsh
-        run: |
-          $binDir = 'C:\mutabo-ci-ffmpeg'
-          $ffmpegExe = Join-Path $binDir 'ffmpeg.exe'
-          $ffprobeExe = Join-Path $binDir 'ffprobe.exe'
-          if (-not (Test-Path $ffmpegExe) -or -not (Test-Path $ffprobeExe)) {
-            New-Item -ItemType Directory -Force -Path $binDir | Out-Null
-            $zipPath = Join-Path $env:RUNNER_TEMP 'ffmpeg-essentials.zip'
-            $urls = @(
-              'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip',
-              'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip'
-            )
-            $downloaded = $false
-            foreach ($url in $urls) {
-              try {
-                Write-Host "Downloading FFmpeg from $url ..."
-                Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -MaximumRedirection 10
-                if ((Get-FileHash $zipPath -Algorithm SHA256).Hash -eq 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd') {
-                  $downloaded = $true
-                  break
-                }
-              } catch {
-                Write-Warning "Failed to download from ${url}: $($_.Exception.Message)"
-              }
-            }
-            if (-not $downloaded) {
-              throw 'Unable to download Windows FFmpeg archive from any mirror'
-            }
-            Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-            try {
-              foreach ($entry in $zip.Entries) {
-                if ($entry.Name -ieq 'ffmpeg.exe' -or $entry.Name -ieq 'ffprobe.exe') {
-                  $dest = Join-Path $binDir $entry.Name
-                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
-                }
-              }
-            } finally {
-              $zip.Dispose()
-              Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
-            }
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value $binDir
-
-      - name: Verify Windows toolchain (Node, pnpm, FFmpeg, Chromium/Edge)
-        shell: pwsh
-        run: |
-          node -v
-          pnpm -v
-          ffmpeg -version | Select-Object -First 2
-          ffprobe -version | Select-Object -First 1
-          $browsers = @(
-            'C:\Program Files\Google\Chrome\Application\chrome.exe',
-            'C:\Program Files (x86)\Google\Chrome\Application\chrome.exe',
-            'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe',
-            'C:\Program Files\Microsoft\Edge\Application\msedge.exe'
-          )
-          $found = $browsers | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $found) {
-            throw 'No Chrome/Edge headless browser detected on runner'
-          }
-          Write-Host "Headless PDF browser: $found"
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Run typecheck, build, and full test suite (including Windows Explorer Bridge)
+      - uses: ./.github/actions/windows-tools
+
+      - name: Run lint, typecheck, build, and full test suite (including Windows Explorer Bridge)
         run: pnpm test
 
-      - name: Build Windows installers (optional manual dispatch)
-        if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
+  windows-package:
+    name: Windows installed app and upgrade
+    if: github.event_name != 'workflow_dispatch' || inputs.build_dist
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ELECTRON_BUILDER_ALLOW_UNRESOLVED_DEPENDENCIES: 'true'
+      npm_config_node_linker: hoisted
+    steps:
+      - name: Identify the disposable Windows account
+        shell: pwsh
+        run: |
+          if ('${{ runner.environment }}' -ne 'github-hosted') { throw 'A disposable Windows runner is required' }
+          Add-Content -Path $env:GITHUB_ENV -Value 'MUTABO_RUNNER=github-hosted'
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 12
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build Windows installers
         run: pnpm run dist:installer
+
+      - name: Verify the actual desktop package before any installation
+        run: node scripts/check-windows-package.mjs
+
+      - name: Start the program and convert with it
+        run: node scripts/test-program.mjs release\win-unpacked\Mutabo.exe
+
+      - name: Start the portable app and convert with it
+        shell: pwsh
+        run: node scripts/test-program.mjs (Get-Item 'release\Mutabo-Portable-*.exe').FullName
+
+      - name: Upgrade the last Morpho installer and check login after the rename
+        shell: pwsh
+        run: node scripts/test-upgrade.mjs (Get-Item 'release\Mutabo-Setup-*.exe').FullName --from-morpho
 
       - name: Upgrade test — latest release, then this installer over it (optional manual dispatch)
         if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
@@ -137,7 +141,7 @@ jobs:
 
       - name: Upload Windows package artifact (optional manual dispatch)
         if: github.event_name == 'workflow_dispatch' && inputs.build_dist == true
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mutabo-win-unpacked
           path: release/win-unpacked

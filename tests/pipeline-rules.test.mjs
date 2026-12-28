@@ -54,6 +54,16 @@ describe('Pipelines', () => {
     assert.match(JSON.stringify(run.skippedFiles), /t\.csv/);
   });
 
+  it('keeps unmatched inputs for steps following a merge', async () => {
+    const { run } = await post('/api/pipelines/run', {
+      uploadIds: ids,
+      steps: [{ id: 'photos', type: 'images-to-pdf' }, { id: 'table', type: 'data-convert', targetFormat: 'json' }],
+    });
+    assert.deepEqual(run.outputs.map((o) => o.outputFormat), ['pdf', 'json']);
+    assert.deepEqual(run.skippedFiles, []);
+    assert.deepEqual(await (await fetch(server.url + run.outputs[1].downloadUrl)).json(), [{ a: 1, b: 2 }]);
+  });
+
   it('fails when no file suits the step instead of passing files through', async () => {
     const res = await post('/api/pipelines/run', { uploadIds: [ids[0]], steps: [{ id: 's1', type: 'pdf-compress' }] });
     assert.ok(res.status >= 400);
@@ -155,6 +165,78 @@ describe('Pipelines', () => {
     });
   }
 
+  it('retains a cancelled run ID until work has stopped and rejects any competing conversion', async (t) => {
+    const runId = 'same-run-while-cleaning';
+    const order = { runId, uploadIds: ids.slice(0, 1), steps: [{ id: 's1', type: 'image-convert', targetFormat: 'webp' }] };
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const remove = fs.rm;
+    let held = false;
+    t.mock.method(fs, 'rm', async (file, ...rest) => {
+      if (!held && path.dirname(file) === server.manager.tempRoot && path.basename(file).startsWith('pipe-')) {
+        held = true;
+        entered.resolve();
+        await resume.promise;
+      }
+      return remove(file, ...rest);
+    });
+    const previous = [...server.manager.outputs.keys()];
+    const run = post('/api/pipelines/run', order);
+    try {
+      await Promise.race([entered.promise, run.then(() => assert.fail('run completed before cleanup'))]);
+      assert.equal((await post('/api/cancel/' + runId, {})).cancelled, true);
+      assert.equal((await post('/api/cancel/' + runId, {})).cancelled, false);
+      assert.equal((await post('/api/pipelines/run', order)).status, 409);
+      assert.equal((await post('/api/convert', { jobId: runId, uploadId: ids[0], targetFormat: 'webp' })).status, 409);
+    } finally {
+      resume.resolve();
+    }
+    assert.equal((await run).status, 499);
+    assert.deepEqual([...server.manager.outputs.keys()], previous);
+    assert.ok(!server.manager.activeJobs.has(runId));
+  });
+
+  it('rolls back pending outputs and reports a work directory cleanup error', async (t) => {
+    const remove = fs.rm;
+    const before = await fs.readdir(server.manager.outputsDir);
+    let denied;
+    t.mock.method(fs, 'rm', async (file, ...rest) => {
+      if (!denied && path.dirname(file) === server.manager.tempRoot && path.basename(file).startsWith('pipe-')) {
+        denied = file;
+        throw Object.assign(new Error('cannot remove workspace'), { code: 'EACCES' });
+      }
+      return remove(file, ...rest);
+    });
+    const res = await post('/api/pipelines/run', {
+      runId: 'cleanup-error', uploadIds: ids.slice(0, 1), steps: [{ id: 's1', type: 'image-convert', targetFormat: 'webp' }],
+    });
+    assert.equal(res.status, 500);
+    assert.match(res.error, /cannot remove workspace/);
+    await assert.rejects(fs.access(denied), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readdir(server.manager.outputsDir), before);
+  });
+
+  it('waits for sibling writers before propagating the first error', async () => {
+    const { mapAtOnce } = await import('../dist-server/server/engines/mapAtOnce.js');
+    const release = Promise.withResolvers();
+    const started = [];
+    let writing = false;
+    const result = mapAtOnce([0, 1, 2], 2, async index => {
+      started.push(index);
+      if (index === 0) throw new Error('disk full');
+      writing = true;
+      await release.promise;
+      writing = false;
+    });
+    const done = result.catch(err => ({ err, writing }));
+    await new Promise(setImmediate);
+    release.resolve();
+    const outcome = await done;
+    assert.match(outcome.err.message, /disk full/);
+    assert.equal(outcome.writing, false);
+    assert.deepEqual(started, [0, 1]);
+  });
+
   it('refuses more steps than it would carry out', async () => {
     const steps = Array.from({ length: 13 }, (_, i) => ({ id: `s${i}`, type: 'image-convert', targetFormat: 'png' }));
     const res = await post('/api/pipelines/run', { uploadIds: ids, steps });
@@ -169,23 +251,30 @@ describe('Pipelines', () => {
     const { files } = await post('/api/register-paths', { paths: [big] });
     const events = new AbortController();
     const seen = [];
-    const progress = await fetch(`${server.url}/api/pipelines/progress/run-cancel`, { signal: events.signal });
+    const progress = await fetch(`${server.url}/api/events`, { signal: events.signal });
     const reading = (async () => {
       for await (const chunk of progress.body) seen.push(Buffer.from(chunk).toString());
     })().catch(() => {});
 
-    const running = post('/api/pipelines/run', {
-      uploadIds: [files[0].id],
-      steps: [{ id: 's1', type: 'image-convert', targetFormat: 'avif', options: { quality: 90 } }],
-      runId: 'run-cancel',
+    const { status } = await fetch(`${server.url}/api/pipelines/run`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Prefer: 'respond-async' },
+      body: JSON.stringify({
+        uploadIds: [files[0].id],
+        steps: [{ id: 's1', type: 'image-convert', targetFormat: 'avif', options: { quality: 90 } }],
+        runId: 'run-cancel',
+      }),
     });
+    assert.equal(status, 202);
     for (let i = 0; i < 100 && !/"percent":/.test(seen.join('')); i++) await new Promise((r) => setTimeout(r, 50));
     assert.match(seen.join(''), /"percent":\d/);
     const cancelledAt = Date.now();
     assert.equal((await post('/api/cancel/run-cancel', {})).cancelled, true);
-    const res = await running;
+    let res;
+    do res = await fetch(`${server.url}/api/answers/run-cancel`);
+    while (res.status === 202);
     assert.equal(res.status, 499);
-    assert.equal(res.cancelled, true);
+    assert.equal((await res.json()).cancelled, true);
     assert.ok(Date.now() - cancelledAt < 3000, 'cancelling took too long');
     assert.deepEqual((await fs.readdir(server.manager.tempRoot)).filter((name) => name.startsWith('pipe-')), []);
     events.abort();

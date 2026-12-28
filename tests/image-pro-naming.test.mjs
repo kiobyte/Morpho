@@ -274,6 +274,7 @@ describe('Image Pro (Target Size, Crop, Watermark) & Batch Naming Templates', ()
     const extremeMeta = await sharp(extremeRes.body.savedPath).metadata();
     assert.equal(extremeMeta.format, 'png');
     assert.ok(extremeMeta.width < 1400, `Expected downscaled width < 1400, got ${extremeMeta.width}`);
+    assert.match(extremeRes.body.warnings.join(), /缩小/);
 
     // 4) Already-under-budget fast path keeps full dimensions
     const tinyBuf = await sharp({

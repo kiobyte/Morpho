@@ -1,6 +1,4 @@
-import { startProgram, versionOf } from './startProgram.js';
-import { resolveFfprobeCommand } from './ffmpegLocator.js';
-import { MissingToolError } from './missingTool.js';
+import { readProbe, type ProbeResult } from './probe.js';
 
 export interface MediaStream {
   index: number;
@@ -21,9 +19,18 @@ export interface MediaStream {
   isFloat?: boolean;
 }
 
+/** The music of SACDs: single bits, millions of them a second. */
+/** FFmpeg 9 cuts FLAC into blocks as long as the first bit of sound it gets, which can be tiny, and the file grows to twice its size. */
+export const flacEncoder = (bitDepth: number): string[] => ['-c:a', 'flac', '-sample_fmt', bitDepth > 16 ? 's32' : 's16', '-frame_size', '4608'];
+
+export const isDsd = (codec: string): boolean => codec.startsWith('dsd_');
+/** What it becomes: more than anybody hears, and a rate that players know. */
+export const DSD_SAMPLE_RATE = 88_200;
+
 function audioDepth(stream: Record<string, unknown>): Pick<MediaStream, 'bitDepth' | 'isFloat'> {
   const codec = String(stream.codec_name ?? '');
   if (/^pcm_f/.test(codec)) return { bitDepth: 32, isFloat: true };
+  if (isDsd(codec)) return { bitDepth: 24 };
   const lossless = /^(pcm_|flac$|alac$|ape$|wavpack$|tta$|truehd$|mlp$)/.test(codec);
   if (!lossless) return {};
   const bits = Number(stream.bits_per_raw_sample) || Number(codec.match(/^pcm_[su](\d+)/)?.[1]) || 16;
@@ -31,42 +38,29 @@ function audioDepth(stream: Record<string, unknown>): Pick<MediaStream, 'bitDept
 }
 
 export async function probeStreams(filePath: string): Promise<MediaStream[]> {
-  const json = await new Promise<string>((resolve, reject) => {
-    const proc = startProgram(resolveFfprobeCommand(), ['-v', 'quiet', '-print_format', 'json', '-show_streams', filePath], {
-      windowsHide: true,
-      timeout: 20_000,
-    });
-    const chunks: Buffer[] = [];
-    proc.stdout.on('data', (d: Buffer) => chunks.push(d));
-    // Without this a file with sound would be reported as one without
-    proc.on('error', (err: NodeJS.ErrnoException) => reject(new MissingToolError('ffmpeg', err.code !== 'ENOENT')));
-    proc.on('close', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+  return streamsOf(await readProbe(filePath, 'streams'));
+}
+
+export function streamsOf({ streams }: ProbeResult): MediaStream[] {
+  return streams.map((s) => {
+    const codec = String(s.codec_name ?? 'unknown');
+    const language = s.tags?.language && s.tags.language !== 'und' ? s.tags.language : '';
+    const codecLabel = codec === 'subrip' ? 'SRT' : codec.toUpperCase();
+    const name = [s.tags?.title, language].filter(Boolean).join(' ');
+    return {
+      index: Number(s.index),
+      type: String(s.codec_type ?? ''),
+      codec,
+      isCover: Boolean(s.disposition?.attached_pic),
+      isDefault: Boolean(s.disposition?.default),
+      label: name ? `${name} (${codecLabel})` : codecLabel,
+      ...(Number(s.duration) > 0 ? { duration: Number(s.duration) } : {}),
+      ...((s.side_data_list ?? []).some((d: Record<string, unknown>) => Number(d.rotation ?? 0) % 360 !== 0) ? { isTurned: true } : {}),
+      ...(['smpte2084', 'arib-std-b67'].includes(s.color_transfer) ? { hdr: s.color_transfer } : {}),
+      ...(/^(yuva|gbrap|rgba|bgra|argb|abgr|pal8|ya)/.test(s.pix_fmt ?? '') ? { isTransparent: true } : {}),
+      ...(s.codec_type === 'audio' ? audioDepth(s) : {}),
+    };
   });
-  if (!json.trim() && !(await versionOf(resolveFfprobeCommand()))) throw new MissingToolError('ffmpeg', true);
-  try {
-    const streams = (JSON.parse(json).streams ?? []) as Array<Record<string, any>>;
-    return streams.map((s) => {
-      const codec = String(s.codec_name ?? 'unknown');
-      const language = s.tags?.language && s.tags.language !== 'und' ? s.tags.language : '';
-      const codecLabel = codec === 'subrip' ? 'SRT' : codec.toUpperCase();
-      const name = [s.tags?.title, language].filter(Boolean).join(' ');
-      return {
-        index: Number(s.index),
-        type: String(s.codec_type ?? ''),
-        codec,
-        isCover: Boolean(s.disposition?.attached_pic),
-        isDefault: Boolean(s.disposition?.default),
-        label: name ? `${name} (${codecLabel})` : codecLabel,
-        ...(Number(s.duration) > 0 ? { duration: Number(s.duration) } : {}),
-        ...((s.side_data_list ?? []).some((d: Record<string, unknown>) => Number(d.rotation ?? 0) % 360 !== 0) ? { isTurned: true } : {}),
-        ...(['smpte2084', 'arib-std-b67'].includes(s.color_transfer) ? { hdr: s.color_transfer } : {}),
-        ...(/^(yuva|gbrap|rgba|bgra|argb|abgr|pal8|ya)/.test(s.pix_fmt ?? '') ? { isTransparent: true } : {}),
-        ...(s.codec_type === 'audio' ? audioDepth(s) : {}),
-      };
-    });
-  } catch {
-    return [];
-  }
 }
 
 const TEXT_SUBTITLES = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
@@ -110,6 +104,18 @@ function subtitleCodec(codec: string, target: string): string | null {
   return null;
 }
 
+/**
+ * What a file that must not get large can do without: further sound tracks, subtitles that are stored as pictures, and
+ * the fonts for others.
+ */
+export function onlyWhatMatters(streams: MediaStream[]): { streams: MediaStream[]; warnings: string[] } {
+  const sound = streams.filter((s) => s.type === 'audio');
+  const main = sound.find((s) => s.isDefault) ?? sound[0];
+  const kept = streams.filter((s) => (s.type === 'audio' ? s === main : s.type === 'subtitle' ? TEXT_SUBTITLES.has(s.codec) : s.type !== 'attachment'));
+  const left = streams.filter((s) => !kept.includes(s) && s.type !== 'attachment').map((s) => s.label);
+  return { streams: kept, warnings: left.length > 0 ? [`为了压到指定的大小，这些音轨或字幕没有保留：${left.join('、')}`] : [] };
+}
+
 export interface StreamPlan {
   /** -map arguments plus the codec of every audio and subtitle track; the video codec is the caller's business. */
   args: string[];
@@ -123,7 +129,7 @@ export interface StreamPlan {
 export function planStreams(
   streams: MediaStream[],
   target: string,
-  options: { mute?: boolean; copy: boolean; audioArgs: (track: number) => string[] }
+  options: { mute?: boolean; copy: boolean; editsSound?: boolean; audioArgs: (track: number) => string[] }
 ): StreamPlan {
   const args: string[] = [];
   const warnings: string[] = [];
@@ -142,10 +148,10 @@ export function planStreams(
     kept.forEach((track, i) => {
       args.push('-map', `0:${track.index}`);
       const copyable = options.copy && (target === 'mkv' || COPYABLE[target]?.audio.includes(track.codec));
-      if (copyable) args.push(`-c:a:${i}`, 'copy');
+      if (copyable && !options.editsSound) args.push(`-c:a:${i}`, 'copy');
       else {
         args.push(...options.audioArgs(i));
-        if (options.copy) converted.push(track.label);
+        if (options.copy && !copyable) converted.push(track.label);
       }
     });
     if (converted.length > 0) warnings.push(`${target.toUpperCase()} 不能直接存放这些音轨，已转为 AAC：${converted.join('、')}`);
