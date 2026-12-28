@@ -208,6 +208,18 @@ describe('Pictures', () => {
     assert.deepEqual((await fs.readdir(c.manager.tempRoot)).filter(name => name.startsWith('image-')), []);
   });
 
+  it('keeps the original two-second wall-clock limit through cancellation and cleanup', async () => {
+    const upload = await c.manager.registerUpload(largePhoto, 'large.jpg', 'jpg', '');
+    const run = c.manager.runConversion(upload.id, 'avif', {}, 'job-large').then(() => 'finished', (err) => err.name);
+    await new Promise((r) => setTimeout(r, 1500));
+    const cancelled = Date.now();
+    assert.equal(c.manager.cancelJob('job-large'), true);
+    assert.equal(await run, 'ConversionCancelledError');
+    assert.ok(Date.now() - cancelled < 2000);
+    assert.deepEqual(await fs.readdir(c.manager.outputsDir).then((l) => l.filter((f) => f.includes('large'))), []);
+    assert.deepEqual((await fs.readdir(c.manager.tempRoot)).filter((f) => f.startsWith('image-')), []);
+  });
+
   it('really stops a long encoding when it is cancelled', { timeout: 60_000 }, async (t) => {
     const upload = await c.manager.registerUpload(largePhoto, 'large.jpg', 'jpg', '');
     const encoding = Promise.withResolvers();

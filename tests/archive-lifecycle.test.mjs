@@ -230,3 +230,19 @@ it('reports a denied extraction cleanup and does not publish the result', async 
   await manager.cleanupStaleTempFiles(86_400_000);
   await assert.rejects(fs.access(denied), { code: 'ENOENT' });
 });
+
+it('retains the missing ZIP directory diagnosis as the cause of an incomplete archive', async t => {
+  const work = await sandbox(t);
+  const manager = new ConversionManager(work);
+  await manager.init();
+  const file = path.join(work, 'incomplete.zip');
+  const zip = await new JSZip().file('a.txt', 'a').generateAsync({ type: 'nodebuffer' });
+  await fs.writeFile(file, zip.subarray(0, -22));
+  const record = await manager.registerUpload(file, 'incomplete.zip', 'zip', '');
+  await assert.rejects(manager.runConversion(record.id, 'targz'), err => {
+    assert.equal(err.message, '压缩包已损坏或不完整，无法完整解压');
+    assert.match(err.cause.message, /ZIP 目录缺失/);
+    return true;
+  });
+  assert.equal(manager.outputs.size, 0);
+});
