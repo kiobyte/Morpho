@@ -236,6 +236,30 @@ describe('The programs on this computer at startup', () => {
     await damaged;
   });
 
+  it('stops FFmpeg even if it cannot handle a graceful quit and only completes after close', async t => {
+    const { runFfmpeg } = await import('../dist-server/server/engines/mediaEngine.js');
+    const child = Object.assign(new EventEmitter(), {
+      pid: 7000, stderr: new PassThrough(), kill: t.mock.fn(() => true),
+    });
+    const stub = t.mock.method(childProcess, 'spawn', () => child);
+    syncBuiltinESMExports();
+    try {
+      const controller = new AbortController();
+      let settled = false;
+      const request = runFfmpeg(['-i', 'blocked.wav', 'result.aac'], 0, undefined, controller.signal);
+      const cancelled = assert.rejects(request, { name: 'ConversionCancelledError' }).then(() => { settled = true; });
+      controller.abort();
+      assert.deepEqual(child.kill.mock.calls.map(c => c.arguments), [['SIGKILL']]);
+      await new Promise(setImmediate);
+      assert.equal(settled, false);
+      child.emit('close', null, 'SIGKILL');
+      await cancelled;
+    } finally {
+      stub.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+
   it('offers to install a program only once it is known to be missing', async () => {
     globalThis.window ??= new EventTarget();
     const { Tools } = await tsImport('../src/views/Settings.tsx', import.meta.url);

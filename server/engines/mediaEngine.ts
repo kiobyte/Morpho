@@ -59,11 +59,11 @@ async function findFfmpeg(): Promise<FfmpegDetection> {
 
 function findToneMapping(): Promise<boolean> {
   return new Promise((resolve) => {
-    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-filters'], { timeout: 30_000 });
+    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-filters'], { timeout: 30_000, killSignal: 'SIGKILL' });
     let out = '';
     proc.stdout.on('data', (d) => (out += d.toString()));
     proc.on('error', () => resolve(false));
-    proc.on('close', () => resolve(/ zscale /.test(out) && / tonemap /.test(out)));
+    proc.on('close', (code) => resolve(code === 0 && !proc.killed && / zscale /.test(out) && / tonemap /.test(out)));
   });
 }
 
@@ -93,22 +93,10 @@ async function probeHardwareEncoderUsable(encoderName: string): Promise<boolean>
         'null',
         '-',
       ],
-      { windowsHide: true }
+      { timeout: 3500, killSignal: 'SIGKILL' }
     );
-    const timer = setTimeout(() => {
-      try {
-        proc.kill();
-      } catch {}
-      resolve(false);
-    }, 3500);
-    proc.on('error', () => {
-      clearTimeout(timer);
-      resolve(false);
-    });
-    proc.on('close', (code) => {
-      clearTimeout(timer);
-      resolve(code === 0);
-    });
+    proc.on('error', () => resolve(false));
+    proc.on('close', (code) => resolve(code === 0 && !proc.killed));
   });
 }
 
@@ -118,11 +106,11 @@ async function findHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
 
   // First inspect ffmpeg -encoders list so we only probe encoders compiled into this binary
   const encoderListText = await new Promise<string>((resolve) => {
-    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-encoders'], { windowsHide: true });
+    const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', '-encoders'], { timeout: 30_000, killSignal: 'SIGKILL' });
     let out = '';
     proc.stdout.on('data', (d) => (out += d.toString()));
     proc.on('error', () => resolve(''));
-    proc.on('close', () => resolve(out));
+    proc.on('close', (code) => resolve(code === 0 && !proc.killed ? out : ''));
   });
 
   const specs: Array<{
@@ -233,15 +221,16 @@ export async function runFfmpeg(
   return new Promise((resolve, reject) => {
     const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', ...args], { windowsHide: true, cwd });
     let stderrTail = '';
-    let aborted = false;
-
+    // This process owns only a temporary output. A graceful quit can wait forever on a blocked input.
     const onAbort = () => {
-      aborted = true;
       try {
-        proc.kill();
-      } catch {}
+        proc.kill('SIGKILL');
+      } catch (err) {
+        reject(err);
+      }
     };
     signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
 
     proc.stderr.on('data', (chunk) => {
       const str = chunk.toString();
@@ -258,13 +247,13 @@ export async function runFfmpeg(
 
     proc.on('error', (err) => {
       signal?.removeEventListener('abort', onAbort);
-      if (aborted) reject(new ConversionCancelledError());
+      if (proc.pid !== undefined) reject(err);
       else if ((err as NodeJS.ErrnoException).code === 'ENOENT') reject(new MissingToolError('ffmpeg'));
       else reject(new MissingToolError('ffmpeg', true)); // there, but Windows cannot start it
     });
     proc.on('close', (code) => {
       signal?.removeEventListener('abort', onAbort);
-      if (aborted || signal?.aborted) {
+      if (signal?.aborted) {
         reject(new ConversionCancelledError());
       } else if (code === 0) {
         resolve();
