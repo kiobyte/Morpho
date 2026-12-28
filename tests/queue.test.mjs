@@ -135,6 +135,50 @@ describe('Work in the window', () => {
     assert.ok(!storage.raw.includes('PRIVATE'));
   });
 
+  it('reads the current policy inside the same exclusive lock used for additions, retries and deletions', async (t) => {
+    const storage = historyStorage(t, JSON.stringify([previous]));
+    const state = await mount(t);
+    const requests = [];
+    let held = false;
+    const nav = window.navigator;
+    const previousLocks = Object.getOwnPropertyDescriptor(nav, 'locks');
+    Object.defineProperty(nav, 'locks', { configurable: true, value: {
+      async request(key, run) {
+        requests.push(key);
+        await Promise.resolve();
+        held = true;
+        try { return run(); } finally { held = false; }
+      },
+    } });
+    t.after(() => {
+      if (previousLocks) Object.defineProperty(nav, 'locks', previousLocks);
+      else delete nav.locks;
+    });
+    const outside = [];
+    for (const name of ['getItem', 'setItem', 'removeItem']) {
+      const original = storage[name].bind(storage);
+      storage[name] = (...args) => {
+        if (args[0] === historyKey && !held) outside.push(name);
+        return original(...args);
+      };
+    }
+    await React.act(async () => {
+      const writing = state.conv.recordResults([], [resultOf('queued')]);
+      // The other writer cleared all previous history while this job was waiting.
+      storage.raw = JSON.stringify({ records: [], metadataOnly: true });
+      await writing;
+    });
+    assert.equal(JSON.parse(storage.raw).metadataOnly, true);
+    assert.deepEqual(state.conv.history.map(r => r.id), ['queued']);
+    assert.ok(!storage.raw.includes('PRIVATE'));
+    await React.act(() => state.conv.retryHistory());
+    await React.act(() => state.conv.removeHistory('queued'));
+    await React.act(() => state.conv.setMetadataOnly(false));
+    await React.act(() => state.conv.clearHistory());
+    assert.deepEqual(requests, Array(5).fill(historyKey));
+    assert.deepEqual(outside, []);
+  });
+
   it('reflects a storage notification even before this window writes again', async (t) => {
     const storage = historyStorage(t, JSON.stringify([previous]));
     const state = await mount(t);

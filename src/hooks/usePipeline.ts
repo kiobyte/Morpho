@@ -198,7 +198,7 @@ export function usePipeline(conv: Converter) {
       // One result per file came from that file; otherwise from all of them together
       const sources = outputs.length === inputs.length ? inputs : [{ ...inputs[0], originalName: shownName }];
       // A saved result re-opened by path can be private even when it has a new upload ID.
-      recordResults(sources, inputs.some((input) => input.sensitive) ? outputs.map((r) => ({ ...r, sensitive: true })) : outputs);
+      await recordResults(sources, inputs.some((input) => input.sensitive) ? outputs.map((r) => ({ ...r, sensitive: true })) : outputs);
       soundEngine.playComplete();
     } catch (err) {
       setError(reasonOf(err, String(err)));

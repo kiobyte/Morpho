@@ -116,7 +116,7 @@ interface State extends Snapshot {
   raw?: string | null;
   pending?: Set<string>;
   replaced?: Set<string>;
-  issue?: 'read' | 'save' | 'remove' | 'policy';
+  issue?: 'read' | 'save' | 'remove' | 'policy' | 'lock';
   reason?: string;
 }
 
@@ -193,44 +193,54 @@ export function useHistory() {
     update({ ...next, raw });
   }, [update]);
 
+  // A storage event can arrive after another tab has already read the old value. Hold the
+  // same origin-wide lock from the fresh read through the write, including retries and clears.
+  const modify = useCallback(async (apply: (current: State) => void) => {
+    const run = () => apply(readCurrent(latest.current));
+    try {
+      const locks = window.navigator?.locks;
+      if (locks) await locks.request(HISTORY_STORAGE_KEY, run);
+      else run();
+    } catch (error) {
+      update({ ...latest.current, paused: sessionPause(true), issue: 'lock', reason: reason(error) });
+    }
+  }, [update]);
+
   const addHistory = useCallback((added: HistoryRecord[], replaces?: string) => {
     if (!added.length || latest.current.paused) return;
-    const current = readCurrent(latest.current);
-    const records = compactHistory([...added, ...current.records.filter((r) => r.id !== replaces)], current.metadataOnly);
-    const pending = new Set(records.filter((r, i) => i < added.length || current.pending?.has(r.id)).map((r) => r.id));
-    const replaced = new Set(current.replaced);
-    if (replaces) {
-      if (!current.pending?.has(replaces)) replaced.add(replaces);
-    }
-    const staged = { ...current, records, pending, replaced };
-    if (current.issue === 'read') update(staged);
-    else commit(staged, records, current.metadataOnly, 'save');
-  }, [commit, update]);
+    return modify((current) => {
+      if (current.paused) return;
+      const records = compactHistory([...added, ...current.records.filter((r) => r.id !== replaces)], current.metadataOnly);
+      const pending = new Set(records.filter((r, i) => i < added.length || current.pending?.has(r.id)).map((r) => r.id));
+      const replaced = new Set(current.replaced);
+      if (replaces && !current.pending?.has(replaces)) replaced.add(replaces);
+      const staged = { ...current, records, pending, replaced };
+      if (current.issue === 'read') update(staged);
+      else commit(staged, records, current.metadataOnly, 'save');
+    });
+  }, [commit, modify, update]);
 
-  const retryHistory = useCallback(() => {
-    const current = readCurrent(latest.current);
+  const retryHistory = useCallback(() => modify((current) => {
     if (current.issue === 'read' || !current.pending?.size) update(current);
     else commit(current, current.records, current.metadataOnly, 'save');
-  }, [commit, update]);
+  }), [commit, modify, update]);
 
   const setHistoryPaused = useCallback((paused: boolean) => update({ ...latest.current, paused: sessionPause(paused) }), [update]);
-  const setMetadataOnly = useCallback((metadataOnly: boolean) => {
-    const current = readCurrent(latest.current);
+  const setMetadataOnly = useCallback((metadataOnly: boolean) => modify((current) => {
     if (current.issue === 'read') update(current);
     else commit(current, current.records, metadataOnly, 'policy');
-  }, [commit, update]);
-  const clearHistory = useCallback(() => {
-    const current = readCurrent(latest.current);
+  }), [commit, modify, update]);
+  const clearHistory = useCallback(() => modify((current) => {
     if (current.issue === 'read' && latest.current.issue !== 'read') update(current);
     else commit(current, [], current.metadataOnly, 'remove');
-  }, [commit, update]);
-  const removeHistory = useCallback((id: string) => {
-    const current = readCurrent(latest.current);
+  }), [commit, modify, update]);
+  const removeHistory = useCallback((id: string) => modify((current) => {
     if (current.issue === 'read') update(current);
     else commit(current, current.records.filter((r) => r.id !== id), current.metadataOnly, 'remove');
-  }, [commit, update]);
+  }), [commit, modify, update]);
 
   const messages = {
+    lock: tr('无法安全更新记录，已暂停记录。', 'Could not safely update history. Recording paused.'),
     read: tr('无法完整读取原记录。新记录仅暂存于本次会话。', 'Cannot read all of the history. New entries are held in memory only.'),
     save: tr('转换记录未保存，关闭后可能丢失。', 'History was not saved. New entries may be lost on exit.'),
     remove: tr('未能删除记录，请重新操作。', 'Could not delete history. Try deleting again.'),

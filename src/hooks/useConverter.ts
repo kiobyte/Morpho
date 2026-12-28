@@ -640,7 +640,7 @@ export function useConverter() {
   const recordResults = useCallback(
     (sources: Array<Partial<QuickInspectFile> & { id?: string }>, results: ConversionResult[]) => {
       const now = Date.now();
-      addHistory(
+      return addHistory(
         results.map((result, i) => {
           const src = sources[i] ?? sources[0];
           const uploadId = src?.uploadId ?? src?.id;
@@ -816,7 +816,7 @@ export function useConverter() {
               : it
           )
         );
-        addHistory([{
+        await addHistory([{
           id: result.jobId,
           uploadId: item.id,
           originalName: item.originalName,
@@ -1101,7 +1101,7 @@ export function useConverter() {
           result,
           completedAt: Date.now(),
         };
-        addHistory([record]);
+        await addHistory([record]);
         soundEngine.playComplete();
         return record;
       } catch (err) {
@@ -1164,7 +1164,7 @@ export function useConverter() {
           result,
           completedAt: Date.now(),
         };
-        addHistory([record]);
+        await addHistory([record]);
         soundEngine.playComplete();
         return record;
       } catch (err) {
@@ -1208,7 +1208,7 @@ export function useConverter() {
           result,
           completedAt: Date.now(),
         };
-        addHistory([record]);
+        await addHistory([record]);
         soundEngine.playComplete();
         return record;
       } catch (err) {
