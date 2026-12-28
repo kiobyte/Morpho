@@ -5,6 +5,7 @@
  *
  *   node scripts/test-store-package.mjs release/Mutabo-Store-….appx
  */
+import { checkStorePermissions } from './check-store-permissions.mjs';
 import { requireDisposableWindows } from './windows-test-account.mjs';
 import assert from 'node:assert/strict';
 import { extractFile, listPackage } from '@electron/asar';
@@ -66,6 +67,10 @@ powershell(`
 const installed = JSON.parse(powershell(`Get-AppxPackage -Name '${identityName}' | Select-Object PackageFamilyName, InstallLocation, @{ n = 'Version'; e = { [string]$_.Version } } | ConvertTo-Json`));
 console.log('Installed:', installed);
 assert.equal(installed.Version, `${version}.0`);
+const manifest = await fs.readFile(path.join(installed.InstallLocation, 'AppxManifest.xml'));
+await fs.writeFile(path.join(path.dirname(appx), 'installed-AppxManifest.xml'), manifest);
+checkStorePermissions(manifest.toString('utf8'));
+console.log('Verified the installed manifest: runFullTrust, startup off, Explorer COM and file menu only');
 for (const file of ['THIRD_PARTY_NOTICES.txt', 'LICENSE.txt']) assert.ok(existsSync(path.join(installed.InstallLocation, 'app', file)), `Missing ${file}`);
 
 // Check the installed files, including leftovers from older builds. WACK reports the entire ASAR as one file.

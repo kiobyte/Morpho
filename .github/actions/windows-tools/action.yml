@@ -39,7 +39,7 @@ runs:
         $fonts = Join-Path $env:LOCALAPPDATA 'Microsoft\Windows\Fonts'
         New-Item -ItemType Directory -Force -Path $fonts | Out-Null
         $font = Join-Path $fonts 'NotoSansCJK-Regular.ttc'
-        Invoke-WebRequest 'https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTC/NotoSansCJK-Regular.ttc' -OutFile $font
+        Invoke-WebRequest 'https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/OTC/NotoSansCJK-Regular.ttc' -OutFile $font -MaximumRetryCount 3 -RetryIntervalSec 5
         if ((Get-FileHash $font).Hash -ne 'b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a') { throw 'Unexpected font checksum' }
         $office = Join-Path $env:ProgramFiles 'LibreOffice\program\soffice.com'
         if (-not (Test-Path $office)) {

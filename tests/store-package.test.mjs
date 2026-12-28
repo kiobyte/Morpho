@@ -207,3 +207,21 @@ it('uses the same release and CI preflight and rejects missing helpers and old s
   await fs.writeFile(path.join(work, 'dist-electron/explorer-helper.ps1'), 'legacy');
   assert.throws(() => verifyResources(work, names));
 });
+
+it('checks the generated Store capabilities and refuses extra privileges, login and other handlers', async () => {
+  const { checkStorePermissions } = await import('../scripts/check-store-permissions.mjs');
+  const template = await fs.readFile('build/appxmanifest.xml', 'utf8');
+  const manifest = template.replace('${capabilities}', '<Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>')
+    .replaceAll('${executable}', 'app\\Mutabo.exe').replaceAll('${applicationId}', 'Mutabo');
+  checkStorePermissions(manifest);
+  for (const changed of [
+    manifest.replace('</Capabilities>', '<DeviceCapability Name="webcam" /></Capabilities>'),
+    manifest.replace('</Capabilities>', '<rescap:Capability Name="allowElevation" /></Capabilities>'),
+    manifest.replace('Enabled="false"', 'Enabled="true"'),
+    manifest.replace('</Extensions>', '<uap:Extension Category="windows.protocol" /></Extensions>'),
+    manifest.replace('explorer-menu.dll', 'another.dll'),
+    manifest.replace('Id="MutaboConvert"', 'Id="OtherCommand"'),
+  ]) assert.throws(() => checkStorePermissions(changed));
+  const workflow = await fs.readFile('.github/workflows/store-windows.yml', 'utf8');
+  assert.match(workflow, /mutabo-certification-evidence[\s\S]*installed-AppxManifest\.xml[\s\S]*certification-report\.xml/);
+});
