@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createPackage } from '@electron/asar';
 import JSZip from 'jszip';
+import { load } from 'js-yaml';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -73,11 +74,55 @@ it('distinguishes WACK string matches from new executable names and native launc
   for (const error of ['app.js refers to cmd.exe', 'new.dll', 'powershell.exe']) assert.ok(changed.stderr.includes(error), changed.stderr);
 });
 
-it('keeps failed WACK subtests visible even when the overall verdict passes', async () => {
+it('retains WACK diagnostics, checks the tracer exit code and always uploads the raw report', async () => {
   const workflow = await fs.readFile('.github/workflows/store-windows.yml', 'utf8');
-  assert.match(workflow, /if \(\$test\.RESULT\.InnerText -eq 'FAIL'\) \{ \$failures \+= \$test\.NAME \}/);
-  assert.match(workflow, /if \(\$blocked\[0\]\.RESULT\.InnerText -ne 'PASS'\) \{\s*throw/);
+  assert.match(workflow, /if \(\$result -eq 'FAIL'\) \{ \$failures \+= \$test\.NAME \}/);
+  assert.match(workflow, /::warning::WACK reported/);
+  assert.match(workflow, /node scripts\/trace-store\.mjs \$package \$messages\s+if \(\$LASTEXITCODE\) \{ throw/);
   assert.match(workflow, /if: always\(\)[\s\S]*certification-report\.xml/);
+});
+
+it('allows only reviewed, optional Blocked executables failures when WACK passes', async (t) => {
+  if (process.platform !== 'win32' && spawnSync('pwsh', ['-Version']).error?.code === 'ENOENT') return t.skip('requires PowerShell 7');
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-certification-'));
+  t.after(() => fs.rm(work, { recursive: true, force: true }));
+  const { steps } = load(await fs.readFile('.github/workflows/store-windows.yml', 'utf8')).jobs['store-package'];
+  const step = steps.find(s => s.name === 'Windows App Certification Kit');
+  const start = step.run.indexOf('[xml]$xml = Get-Content $report');
+  assert.ok(start >= 0);
+  // Supply the kit's XML and exit code. Run the actual verdict logic and trace-store.mjs.
+  const script = path.join(work, 'check.ps1');
+  await fs.writeFile(script, `param([int]$exitCode)
+$ErrorActionPreference = 'Stop'
+$report = Join-Path $PSScriptRoot 'report.xml'
+$package = Join-Path $PSScriptRoot 'test.appx'
+${step.run.slice(start)}`);
+  const zip = new JSZip().file('app/Mutabo.exe', 'cmd.exe');
+  await fs.writeFile(path.join(work, 'test.appx'), await zip.generateAsync({ type: 'nodebuffer' }));
+  const known = '<MESSAGE TEXT="File Mutabo.exe contains a blocked executable reference to &quot;cmd.exe&quot;."/>';
+  const check = async ({ overall = 'PASS', optional = 'TRUE', result = 'FAIL', messages = known, extra = '', exit = 0 } = {}) => {
+    const test = `<TEST NAME="Blocked executables" OPTIONAL="${optional}"><MESSAGES>${messages}</MESSAGES><RESULT><![CDATA[${result}]]></RESULT></TEST>`;
+    const xml = `<REPORT OVERALL_RESULT="${overall}">${test}${extra}</REPORT>`;
+    const report = path.join(work, 'report.xml');
+    await fs.writeFile(report, xml);
+    const run = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', script, String(exit)], {
+      encoding: 'utf8', timeout: 30_000, env: { ...process.env, RUNNER_TEMP: work },
+    });
+    assert.ifError(run.error);
+    assert.equal(await fs.readFile(report, 'utf8'), xml);
+    return run;
+  };
+  const reviewed = await check();
+  assert.equal(reviewed.status, 0, reviewed.stderr);
+  assert.match(reviewed.stdout, /FAIL  Blocked executables/);
+  assert.match(reviewed.stdout, /::warning::WACK reported 1/);
+  assert.match(reviewed.stdout, /app\/Mutabo\.exe.+cmd\.exe/);
+  assert.equal((await check({ result: 'PASS', messages: '' })).status, 0);
+  for (const options of [
+    { messages: known + known.replace('cmd.exe', 'powershell.exe') },
+    { optional: 'FALSE' }, { messages: '' }, { messages: '<MESSAGE TEXT=" "/>' },
+    { overall: 'FAIL' }, { exit: 1 }, { extra: '<TEST NAME="Other"><RESULT>FAIL</RESULT></TEST>' },
+  ]) assert.equal((await check(options)).status, 1, JSON.stringify(options));
 });
 
 it('keeps production JavaScript chunks within the 500 kB Vite warning threshold', async () => {

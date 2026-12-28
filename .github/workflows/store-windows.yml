@@ -60,7 +60,7 @@ jobs:
         shell: pwsh
         run: node scripts/test-store-package.mjs (Get-Item 'release\Mutabo-Store-*.appx').FullName
 
-      # Preserve every failed subtest, even when WACK reports an overall pass for a desktop runtime.
+      # Only reviewed findings in the optional S mode check can be warnings.
       - name: Windows App Certification Kit
         shell: pwsh
         timeout-minutes: 20
@@ -75,23 +75,29 @@ jobs:
           Write-Host "Overall: $($xml.REPORT.OVERALL_RESULT)"
           $failures = @()
           foreach ($test in $xml.SelectNodes('//TEST')) {
-            Write-Host "$($test.RESULT.InnerText)  $($test.NAME)"
-            if ($test.RESULT.InnerText -notmatch 'PASS') { $test.SelectNodes('MESSAGES/MESSAGE') | ForEach-Object { Write-Host "    $($_.TEXT)" } }
-            if ($test.RESULT.InnerText -eq 'FAIL') { $failures += $test.NAME }
+            $result = $test.SelectSingleNode('RESULT').InnerText
+            Write-Host "$result  $($test.NAME)"
+            if ($result -ne 'PASS') { $test.SelectNodes('MESSAGES/MESSAGE') | ForEach-Object { Write-Host "    $($_.TEXT)" } }
+            if ($result -eq 'FAIL') { $failures += $test.NAME }
           }
           $blocked = @($xml.SelectNodes('//TEST') | Where-Object { $_.NAME -eq 'Blocked executables' })
           if ($blocked.Count -ne 1) { throw 'Missing or ambiguous Blocked executables result' }
-          $references = @($blocked[0].SelectNodes('MESSAGES/MESSAGE') | ForEach-Object { $_.TEXT })
+          $blockedResult = $blocked[0].SelectSingleNode('RESULT').InnerText
+          if ($blockedResult -notin 'PASS', 'FAIL') { throw 'Invalid Blocked executables result' }
+          $references = @($blocked[0].SelectNodes('MESSAGES/MESSAGE') | ForEach-Object {
+            if ([string]::IsNullOrWhiteSpace($_.TEXT)) { throw 'Empty WACK reference' }
+            $_.TEXT
+          })
           $messages = Join-Path $env:RUNNER_TEMP 'wack-messages.txt'
           if ($references.Count) {
             Write-Host "::warning::WACK reported $($references.Count) executable references. See the certification report and docs/STORE-CERTIFICATION.md."
             $references | Set-Content -Encoding utf8 $messages
             node scripts/trace-store.mjs $package $messages
             if ($LASTEXITCODE) { throw 'WACK executable references require review' }
-          } elseif ($blocked[0].RESULT.InnerText -ne 'PASS') { throw 'Missing WACK reference details' }
-          if ($blocked[0].RESULT.InnerText -ne 'PASS') {
-            throw "Blocked executables did not pass ($($references.Count) references). See the raw certification report."
-          }
+            if ($blocked[0].OPTIONAL -eq 'TRUE' -and $blockedResult -eq 'FAIL') {
+              $failures = @($failures | Where-Object { $_ -ne 'Blocked executables' })
+            }
+          } elseif ($blockedResult -ne 'PASS') { throw 'Missing WACK reference details' }
           if ($exitCode -ne 0 -or $xml.REPORT.OVERALL_RESULT -ne 'PASS' -or $failures.Count) {
             throw "Certification failed (exit $exitCode). Failed tests: $failures"
           }
