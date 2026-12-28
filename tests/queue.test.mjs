@@ -356,6 +356,18 @@ describe('Work in the window', () => {
     assert.deepEqual(state.conv.items.map((item) => item.status), ['done', 'error']);
   });
 
+  it('keeps an inspector-only result private when resuming history after chaining it', async (t) => {
+    const storage = historyStorage(t);
+    const state = await mount(t, async () => Response.json({ result: resultOf('child') }));
+    await React.act(async () => state.conv.setHistoryPaused(true));
+    await React.act(() => state.conv.chainOutputToInput('merged', '/private/merged.pdf', true));
+    assert.equal(state.conv.selectedItem.sensitive, true);
+    await React.act(async () => state.conv.setHistoryPaused(false));
+    await React.act(() => state.conv.convertAllPending());
+    assert.equal(state.conv.history[0].result.sensitive, true);
+    assert.ok(!storage.raw.includes('PRIVATE'));
+  });
+
   it('continues from a saved result in its folder and keeps the newest thousand history entries', async (t) => {
     const state = await mount(t);
     await React.act(() => state.conv.chainOutputToInput('previous', '/photos/saved.jpg'));

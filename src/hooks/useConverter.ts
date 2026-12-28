@@ -435,11 +435,13 @@ export function useConverter() {
   );
 
   const chainOutputToInput = useCallback(
-    async (jobId: string, savedPath?: string) => {
+    async (jobId: string, savedPath?: string, sensitive?: boolean) => {
       setUploading(true);
       try {
         const parentItem = items.find((i) => i.result?.jobId === jobId);
         const parentHist = history.find((h) => h.result.jobId === jobId);
+        // A merge or pipeline may only be in the inspector, e.g. while history is paused.
+        const protectedSource = sensitive || parentItem?.result?.sensitive || parentHist?.result.sensitive;
         const parentStage = parentItem?.chainFrom?.stage ?? parentHist?.chainFrom?.stage ?? 1;
         const parentName = parentItem?.originalName ?? parentHist?.originalName ?? 'output';
         const parentFormat = parentItem?.sourceFormat ?? parentHist?.sourceFormat ?? '';
@@ -450,7 +452,7 @@ export function useConverter() {
           (await fetch('/api/register-paths', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ paths: [savedPath] }),
+            body: JSON.stringify({ paths: [savedPath], sourceJobId: jobId, sensitive: protectedSource }),
           }));
         const res = saved && saved.ok ? saved : await fetch(`/api/chain/${encodeURIComponent(jobId)}`, { method: 'POST' });
         const data = await res.json();
@@ -460,7 +462,7 @@ export function useConverter() {
           parentFormat,
           stage: parentStage + 1,
         });
-        item.sensitive = parentItem?.result?.sensitive || parentHist?.result.sensitive || item.sensitive;
+        item.sensitive = protectedSource || item.sensitive;
         addItems([item]);
       } catch (err) {
         showToast(reasonOf(err, tr('没能继续转换', 'Could not pick up the result')), 'error');

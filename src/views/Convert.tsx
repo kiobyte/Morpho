@@ -639,7 +639,7 @@ function Done({
           <Also icon={<Repeat size={18} weight="bold" />} onClick={onAgain}>
             {tr('换个格式再转', 'Another format')}
           </Also>
-          <Also icon={<ArrowClockwise size={18} weight="bold" />} onClick={() => void conv.chainOutputToInput(result.jobId, result.savedPath)}>
+          <Also icon={<ArrowClockwise size={18} weight="bold" />} onClick={() => void conv.chainOutputToInput(result.jobId, result.savedPath, result.sensitive)}>
             {tr('拿结果接着转', 'Convert the result')}
           </Also>
           {finished.length > 1 && (

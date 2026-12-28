@@ -106,6 +106,21 @@ describe('PDFs with a password', () => {
     assert.ok(!(await app.manager.runConversion(clean.id, 'txt')).sensitive);
     const merged = await app.manager.runPdfMerge([clean.id, open.id]);
     assert.equal(merged.sensitive, true);
+    const saved = (await post('/api/pdf/merge', { uploadIds: [clean.id, open.id] })).body.result;
+    assert.ok(saved.savedPath);
+    const fromPath = (await post('/api/register-paths', {
+      paths: [saved.savedPath], sourceJobId: saved.jobId, sensitive: false,
+    })).body.files[0];
+    assert.equal(fromPath.sensitive, true);
+    assert.equal((await convert(fromPath, 'txt')).result.sensitive, true);
+    const fromJob = (await post(`/api/chain/${saved.jobId}`, {})).body.file;
+    assert.equal(fromJob.sensitive, true);
+    const afterRestart = (await post('/api/register-paths', {
+      paths: [saved.savedPath], sourceJobId: 'expired', sensitive: true,
+    })).body.files[0];
+    assert.equal((await convert(afterRestart, 'txt')).result.sensitive, true);
+    const unrelated = (await post('/api/register-paths', { paths: [file], sourceJobId: saved.jobId })).body.files[0];
+    assert.ok(!unrelated.sensitive);
     const engine = new PipelineEngine(work, app.manager);
     const { outputs } = await engine.runPipeline({
       uploadIds: [clean.id, open.id],

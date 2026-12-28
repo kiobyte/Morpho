@@ -243,7 +243,7 @@ function Row({
             <IconButton
               label={tr('接着转换', 'Convert it again')}
               onClick={() => {
-                void conv.chainOutputToInput(result.jobId, state === 'saved' ? result.savedPath : undefined).then(onGoConvert);
+                void conv.chainOutputToInput(result.jobId, state === 'saved' ? result.savedPath : undefined, result.sensitive).then(onGoConvert);
               }}
             >
               <ArrowClockwise size={18} />
