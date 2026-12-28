@@ -160,7 +160,6 @@ export interface UploadedFileItem {
   inspectionError?: string;
   /** Has a password that has not been typed yet. */
   locked?: boolean;
-  sensitive?: boolean;
   nativePath?: string;
   targetFormat: string;
   options: ConversionOptions;
@@ -185,8 +184,6 @@ export interface UploadedFileItem {
 }
 
 export interface ConversionResult {
-  /** At least one source was unlocked. Do not retain any content in history. */
-  sensitive?: boolean;
   jobId: string;
   outputName: string;
   outputFormat: string;
@@ -398,7 +395,6 @@ export interface WatchActivityEvent {
   fileName: string;
   outputName?: string;
   savedPath?: string;
-  warnings?: string[];
   status: 'detected' | 'converting' | 'done' | 'error' | 'skipped';
   error?: string;
   durationMs?: number;

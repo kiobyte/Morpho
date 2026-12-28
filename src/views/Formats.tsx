@@ -1,5 +1,3 @@
-import { requiredTools, type ConversionTool } from '../../shared/conversionTools';
-import { conversionNote } from '../../shared/conversionNotes.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { MagnifyingGlass } from '@phosphor-icons/react';
 import type { FormatDefinition } from '../../shared/types';
@@ -7,7 +5,7 @@ import type { Converter } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
 import { StageSlot } from '../form/StageCanvas';
 import { formatOf } from '../form/formats';
-import { CATEGORIES, categoryName, said, tr } from '../i18n/lang';
+import { CATEGORIES, categoryName, tr } from '../i18n/lang';
 import { useAccent } from '../ui/accent';
 import { Digits, Swap } from '../ui/motion';
 import { useLens } from '../ui/useLens';
@@ -34,14 +32,6 @@ export function Formats({ conv, reaching, dropRef, onBrowse, onGoConvert }: Form
   const reachable = useMemo(() => new Set(from ? caps.conversionMap[from] : []), [caps, from]);
   const source = from ? formatOf(from)! : null;
   const target = to ? formatOf(to)! : null;
-  const note = source && target ? conversionNote(source.id, target.id) : undefined;
-  const tools: Record<ConversionTool, [string, boolean | undefined]> = {
-    ffmpeg: ['FFmpeg', caps.ffmpegAvailable],
-    '7zip': ['7-Zip', caps.sevenZipAvailable],
-    ocr: ['OCR', caps.ocrAvailable],
-    libreoffice: ['LibreOffice', caps.libreOfficeAvailable],
-  };
-  const required = source && target ? requiredTools(source, target.id) : [];
 
   useAccent(target?.category ?? source?.category);
   const wall = useRef<HTMLDivElement>(null);
@@ -105,7 +95,7 @@ export function Formats({ conv, reaching, dropRef, onBrowse, onGoConvert }: Form
                         key={f.id}
                         type="button"
                         aria-pressed={chosen !== null}
-                        title={[tr(f.descriptionZh, f.descriptionEn), f.canInput && tr('可读取', 'Input'), f.canOutput && tr('可写入', 'Output')].filter(Boolean).join(' · ')}
+                        title={tr(f.descriptionZh, f.descriptionEn)}
                         onClick={() => pick(f)}
                         className={`relative flex flex-col items-center gap-1.5 rounded-[18px] py-2.5 transition-[background-color,color,scale] duration-200 ease-out active:scale-95 ${chosen ? (chosen === 'from' ? 'bg-ink text-sheet' : 'bg-tint text-hue-ink') : ''}`}
                       >
@@ -143,15 +133,8 @@ export function Formats({ conv, reaching, dropRef, onBrowse, onGoConvert }: Form
         {source ? (
           <div className="relative z-10 w-full px-3">
             <Swap id={to ?? source.id} block inner="flex min-h-[66px] items-start justify-center text-soft">
-              {note ? said(note) : target ? tr(target.descriptionZh, target.descriptionEn) : tr(`${source.descriptionZh}。它能变成 ${reachable.size} 种格式，点一个亮着的。`, `${source.descriptionEn}. It can become ${reachable.size} formats. Pick one that is lit.`)}
+              {target ? tr(target.descriptionZh, target.descriptionEn) : tr(`${source.descriptionZh}。它能变成 ${reachable.size} 种格式，点一个亮着的。`, `${source.descriptionEn}. It can become ${reachable.size} formats. Pick one that is lit.`)}
             </Swap>
-            {required.map((id) => {
-              const [name, available] = tools[id];
-              const looking = caps.looking?.includes(id);
-              return <p key={id} className={`pb-2 text-[13px] ${looking || available ? 'text-soft' : 'text-warn'}`}>
-                {name} · {looking ? tr('检查中', 'Checking') : available ? tr('已安装', 'Installed') : tr('需要安装', 'Required, missing')}
-              </p>;
-            })}
             <div className={`flex w-full flex-col gap-2 transition-[opacity,translate] duration-300 ease-out ${target ? '' : 'pointer-events-none translate-y-3 opacity-0'}`} aria-hidden={!target}>
               <button type="button" disabled={!target} className="btn btn-main h-[52px] rounded-full text-[15px]" onClick={() => onBrowse(target!.id, source)}>
                 {tr(`选择 ${source.label} 文件`, `Choose ${source.label} files`)}

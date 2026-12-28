@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nanoid } from 'nanoid';
 import type { ConversionOptions } from '../../shared/types.js';
-import { usesImageProgram } from '../../shared/conversionTools.js';
+import { usesImageProgram } from './imagePrograms.js';
 import { documentPrinter } from './docEngine.js';
 import { getManagedBinDir } from './ffmpegLocator.js';
 import { ConversionCancelledError } from './mediaEngine.js';

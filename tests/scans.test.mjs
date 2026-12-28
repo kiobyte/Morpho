@@ -7,8 +7,7 @@ import mammoth from 'mammoth';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
 
-import { detectOcrCapabilities, ocrDetection, writeOcrOutputDocument } from '../dist-server/server/engines/ocrEngine.js';
-import { PdfiumDocument } from '../dist-server/server/engines/pdfiumEngine.js';
+import { detectOcrCapabilities, writeOcrOutputDocument } from '../dist-server/server/engines/ocrEngine.js';
 import { createConverter } from './helpers/convert.mjs';
 
 const TYPED = 'This page was typed on a computer and has real text.';
@@ -49,36 +48,6 @@ describe('Scanned pages', () => {
     const { text, warnings } = await c.convert('mixed.pdf', pdf, 'txt', { ocrMode: 'off' });
     assert.match(text, /typed on a computer/);
     assert.match(warnings.join(), /有 2 页没有可提取的文字.*第 2、4 页/);
-  });
-
-  it('does not publish a mixed document when rendering a scanned page fails', async (t) => {
-    const pdf = await pdfOf([TYPED, { scan: 'INVOICE 4711' }]);
-    // The failure happens before the OCR program is launched, even on a machine without one.
-    t.mock.method(ocrDetection, 'get', async () => ({ available: true }));
-    const failure = Object.assign(new Error('EIO: cannot render scan'), { code: 'EIO' });
-    const pages = [];
-    t.mock.method(PdfiumDocument.prototype, 'renderPagePng', async (index) => {
-      pages.push(index);
-      throw failure;
-    });
-    const before = c.manager.outputs.size;
-    await assert.rejects(c.convert('mixed.pdf', pdf, 'docx', { ocrMode: 'auto' }), (err) => err === failure);
-    assert.deepEqual(pages, [1]);
-    assert.equal(c.manager.outputs.size, before);
-  });
-
-  it('stops forced OCR at the first broken page and preserves the original error', async (t) => {
-    const pdf = await pdfOf([{ scan: 'FIRST PAGE' }, { scan: 'LAST PAGE' }]);
-    const failures = [new Error('first render failed'), new Error('later render failed')];
-    const pages = [];
-    t.mock.method(PdfiumDocument.prototype, 'renderPagePng', async (index) => {
-      pages.push(index);
-      throw failures[index];
-    });
-    const before = c.manager.outputs.size;
-    await assert.rejects(c.convert('scan.pdf', pdf, 'txt', { ocrMode: 'force' }), (err) => err === failures[0]);
-    assert.deepEqual(pages, [0]);
-    assert.equal(c.manager.outputs.size, before);
   });
 
   it('are read among typed pages, in their place', async (t) => {

@@ -62,7 +62,6 @@ export class PipelineValidationError extends Error {
 }
 
 interface PipelineArtifact {
-  sensitive?: boolean;
   filePath: string;
   originalName: string;
   format: string;
@@ -297,7 +296,6 @@ export class PipelineEngine {
         metadata: rec.metadata,
         engineUsed: 'Source',
         uploadId: rec.id,
-        sensitive: rec.sensitive,
         sourceSize: rec.size,
         untouched: true,
       });
@@ -385,7 +383,6 @@ export class PipelineEngine {
                   warnings: [...(art.warnings ?? []), ...(res.warnings ?? [])],
                   engineUsed: res.engineUsed,
                   uploadId: art.uploadId,
-                  sensitive: art.sensitive,
                   sourceSize: art.sourceSize,
                   untouched: false,
                 });
@@ -427,7 +424,6 @@ export class PipelineEngine {
               warnings: [...inputs.flatMap((a) => a.warnings ?? []), ...(res.warnings ?? [])],
               engineUsed: res.engineUsed,
               uploadId: first.uploadId,
-              sensitive: inputs.some((a) => a.sensitive) || undefined,
               sourceSize: inputs.reduce((sum, a) => sum + a.sourceSize, 0),
               untouched: false,
             };
@@ -569,7 +565,6 @@ export class PipelineEngine {
             const usedNames = new Set<string>();
             const packed = {
               uploadId: artifacts[0].uploadId,
-              sensitive: artifacts.some((a) => a.sensitive) || undefined,
               warnings: artifacts.flatMap((a) => a.warnings ?? []),
               sourceSize: artifacts.reduce((sum, a) => sum + a.sourceSize, 0),
               untouched: false,
@@ -744,7 +739,6 @@ export class PipelineEngine {
           mimeType,
           metadata: art.metadata,
           textPreview: art.textPreview,
-          sensitive: art.sensitive,
           warnings: art.warnings?.length ? [...new Set(art.warnings)] : undefined,
           commandSummary: `pipeline [${steps.map((s) => s.type).join(' -> ')}]`,
         };

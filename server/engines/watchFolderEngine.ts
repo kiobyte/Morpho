@@ -1414,7 +1414,6 @@ export class WatchFolderManager {
         outputName: path.basename(savedPath),
         savedPath,
         status: 'done',
-        warnings: result.warnings,
         durationMs: result.durationMs,
         sizeDeltaPercent: result.sizeDeltaPercent,
       });

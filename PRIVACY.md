@@ -35,8 +35,7 @@ Mutabo 是由个人开发者 kiobyte 制作的软件，用来在你自己的电�
 下面这些内容只保存在你的电脑上，我看不到：
 
 - **设置：** 语言、外观、窗口的大小和位置、保存位置、快捷键、预设、流水线和监控规则。
-- **转换记录**最多保留最近 1000 条，包括文件名、保存位置、格式和大小。仅最近 100 条记录可能在本机保存原文件和转换结果的文本预览，每段最多 3000 个字符。记录还可能包含转换警告。用密码解锁的文件及其在应用内继续转换、合并或经流水线生成的结果默认只保留文件信息和警告数量。
-- 在“设置 → 保存和命名”中打开“仅保存文件信息”，会从已有和后续记录中移除文字摘要、压缩包清单和警告详情。关闭后不会恢复已移除的内容。“本次不记录”暂停新增记录，适用于开启期间完成的普通转换、合并、快转和流水线，重启后恢复记录。两个选项都不影响当前预览、实际保存的文件、临时文件或独立的监控记录。
+- **转换记录**最多保留最近 1000 条，包括文件名、保存位置、格式和大小。仅最近 100 条记录可能在本机保存原文件和转换结果的文本预览，每段最多 3000 个字符。
 - **监控记录**包括源文件和转换结果的名称、位置、大小、文件标识和时间信息，用于识别改名或替换的文件，避免重复转换或覆盖你修改过的结果。
 - **启动日志：** 启动时间、软件版本、安装位置和出错信息。安装位置里可能带有你的 Windows 用户名。
 - **临时文件：** 包括粘贴的内容、预览生成的图片和转换过程中的文件。正常退出时会清理本次生成的临时文件。意外退出留下的临时文件超过 24 小时后，Mutabo 会在运行时清理。
@@ -118,8 +117,7 @@ Text recognition runs on your computer, using the feature built into Windows or 
 The following stays on your computer. I cannot see it.
 
 - **Settings:** language, appearance, window size and position, save location, shortcut, presets, pipelines and watch rules.
-- **Conversion history** keeps up to 1000 recent entries, including file names, save locations, formats and sizes. Only the latest 100 entries may store text previews of the original file and the result locally, with up to 3000 characters per preview. Entries may also contain conversion warnings. History keeps only file information and a warning count for files unlocked with a password and for results derived from them in the app, including merges and pipelines.
-- In Settings → Saving and naming, turning on “File information only” removes text previews, archive listings and warning details from existing and future entries. Turning it off does not restore removed content. “Pause history for this session” skips conversions, merges, quick actions and pipelines completed while paused. Recording resumes on restart. Neither setting affects current previews, saved files, temporary files or separate watch records.
+- **Conversion history** keeps up to 1000 recent entries, including file names, save locations, formats and sizes. Only the latest 100 entries may store text previews of the original file and the result locally, with up to 3000 characters per preview.
 - **Watch records** include names, locations, sizes, file identifiers and timestamps for source files and results. Mutabo uses these details to recognize renamed or replaced files, avoid duplicate conversions and protect results you have edited.
 - **Startup log:** start times, app version, installation location and error details. The installation location may contain your Windows user name.
 - **Temporary files:** pasted content, images generated for previews and files used during conversion. Files from this session are removed when you quit normally. Any left behind by an unexpected exit are removed while Mutabo is running, once they are more than 24 hours old.

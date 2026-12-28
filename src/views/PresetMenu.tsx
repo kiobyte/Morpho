@@ -47,7 +47,7 @@ export function PresetMenu({
   const fits = (p: { sourceCategories: FormatCategory[]; targetFormat: string }) =>
     (p.sourceCategories.length === 0 || p.sourceCategories.includes(item.category)) && allowedTargets.includes(p.targetFormat);
   const own = presets.filter(fits);
-  const starters = STARTER_PRESET_TEMPLATES.filter(fits);
+  const starters = own.length > 0 ? [] : STARTER_PRESET_TEMPLATES.filter(fits);
   const customNaming = namingTemplate.trim() && namingTemplate.trim() !== DEFAULT_NAMING_TEMPLATE ? namingTemplate.trim() : '';
 
   const save = async () => {
@@ -108,7 +108,7 @@ export function PresetMenu({
             </IconButton>
           </div>
         ))}
-        {starters.length > 0 && <p className="px-2.5 pb-1 pt-1.5 text-[13px] text-soft">{tr('内置预设', 'Built-in presets')}</p>}
+        {starters.length > 0 && <p className="px-2.5 pb-1 pt-1.5 text-[13px] text-soft">{tr('还没有自己的预设，可以先试这些', 'No presets of your own yet. Try one of these')}</p>}
         {starters.map((preset) => (
           <button
             key={preset.id}
