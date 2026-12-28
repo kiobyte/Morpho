@@ -6,6 +6,21 @@ const HISTORY_LIMIT = 1000;
 /** Text of older results is not kept for the comparison: there is only room for about 5 MB. */
 const HISTORY_WITH_TEXT = 100;
 const HISTORY_STORAGE_KEY = 'mutabo-history-v1';
+const PAUSE_KEY = 'mutabo-history-paused';
+
+/** Survives a renderer reload, but not a new app session (or a new browser tab). */
+function sessionPause(next?: boolean): boolean {
+  try {
+    if (window.mutaboDesktop?.historyPaused) return window.mutaboDesktop.historyPaused(next) !== false;
+    if (next === undefined) return window.sessionStorage?.getItem(PAUSE_KEY) === '1';
+    if (next) window.sessionStorage?.setItem(PAUSE_KEY, '1');
+    else window.sessionStorage?.removeItem(PAUSE_KEY);
+    return next;
+  } catch {
+    // If session storage is inaccessible, do not silently resume recording.
+    return true;
+  }
+}
 
 export interface HistoryRecord {
   id: string;
@@ -113,7 +128,7 @@ function reason(error: unknown): string {
 
 /** Never replay an old window's copy of the whole list after a clear or privacy change. */
 function readCurrent(previous?: State): State {
-  const paused = previous?.paused ?? false;
+  const paused = previous?.paused ?? sessionPause();
   const pending = previous?.pending;
   const replaced = previous?.replaced;
   try {
@@ -171,7 +186,7 @@ export function useHistory() {
         ...current,
         issue: current.issue === 'read' ? 'read' : operation,
         reason: reason(error),
-        paused: current.paused || (operation === 'policy' && metadataOnly),
+        paused: current.paused || (operation === 'policy' && metadataOnly && sessionPause(true)),
       });
       return;
     }
@@ -198,7 +213,7 @@ export function useHistory() {
     else commit(current, current.records, current.metadataOnly, 'save');
   }, [commit, update]);
 
-  const setHistoryPaused = useCallback((paused: boolean) => update({ ...latest.current, paused }), [update]);
+  const setHistoryPaused = useCallback((paused: boolean) => update({ ...latest.current, paused: sessionPause(paused) }), [update]);
   const setMetadataOnly = useCallback((metadataOnly: boolean) => {
     const current = readCurrent(latest.current);
     if (current.issue === 'read') update(current);

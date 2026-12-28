@@ -16,6 +16,7 @@ export interface BackgroundSettings {
 }
 
 export interface MutaboDesktopAPI {
+  historyPaused: (next?: boolean) => boolean;
   getInfo: () => Promise<{
     isElectron: boolean;
     platform: string;

@@ -7,6 +7,7 @@ import type {
 } from './quickTypes';
 
 export interface MutaboDesktopAPI {
+  historyPaused: (next?: boolean) => boolean;
   getInfo: () => Promise<{
     isElectron: boolean;
     platform: string;
@@ -57,6 +58,7 @@ export interface MutaboDesktopAPI {
 }
 
 const api: MutaboDesktopAPI = {
+  historyPaused: (next) => ipcRenderer.sendSync('mutabo:history-paused', next),
   getInfo: () => ipcRenderer.invoke('mutabo:get-info'),
   minimize: () => ipcRenderer.invoke('mutabo:window-minimize'),
   toggleMaximize: () => ipcRenderer.invoke('mutabo:window-toggle-maximize'),

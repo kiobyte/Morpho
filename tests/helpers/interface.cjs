@@ -252,7 +252,7 @@ async function checkHistoryAudio(main, work, ui) {
   await run('window.restoreDecode()');
 }
 
-async function checkHistoryPrivacy({ run, click, wait, find }) {
+async function checkHistoryPrivacy(main, { run, click, wait, find }) {
   const key = 'mutabo-history-v1';
   const stored = `localStorage.getItem('${key}')`;
   const before = await run(stored);
@@ -284,8 +284,20 @@ async function checkHistoryPrivacy({ run, click, wait, find }) {
   await run('window.restoreStorage()');
   await confirm();
   await wait('atomic policy change', `JSON.parse(${stored}).metadataOnly && !document.querySelector('[role=alert]')`);
+  // Restart just the renderer. The app session and the automatic pause after a failed policy write continue.
+  const reload = async () => {
+    const loaded = new Promise(resolve => main.webContents.once('did-finish-load', resolve));
+    main.webContents.reload();
+    await loaded;
+    await click(/^(Settings|设置)$/);
+    await wait('pause control after reload', switchFor(pause));
+  };
+  await reload();
+  assert.equal(await run(`${switchFor(pause)}.ariaChecked`), 'true');
   await click(pause, '[role=switch]');
   await wait('resuming history', `${switchFor(pause)}.ariaChecked === 'false'`);
+  await reload();
+  assert.equal(await run(`${switchFor(pause)}.ariaChecked`), 'false');
   await run(`{
     const original = window.fetch;
     window.fetch = (url, opts) => url === '/api/results/check'
@@ -329,6 +341,6 @@ exports.checkInterface = async (main, work, until) => {
   await checkWindow(main, until, ui);
   await checkImage(main, work, ui);
   await checkHistoryAudio(main, work, ui);
-  await checkHistoryPrivacy(ui);
+  await checkHistoryPrivacy(main, ui);
   await checkWatchReview(work, ui);
 };
