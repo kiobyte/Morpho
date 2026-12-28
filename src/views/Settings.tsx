@@ -98,6 +98,7 @@ function Block({ title, hint, children }: { title: string; hint?: ReactNode; chi
 }
 
 function Saving({ conv }: { conv: Converter }) {
+  const [confirmPrivacy, setConfirmPrivacy] = useState(false);
   return (
     <>
       {window.mutaboDesktop && (
@@ -111,6 +112,34 @@ function Saving({ conv }: { conv: Converter }) {
           </button>
         </Block>
       )}
+      <Block
+        title={tr('转换记录与隐私', 'Conversion history and privacy')}
+        hint={tr('最多保留 1000 条。最近 100 条默认可保存原文和结果摘要，各 3000 字。解锁过的文件和衍生结果不留摘要。', 'Up to 1000 entries. The latest 100 can keep 3000 characters each of input and output text. Unlocked files and their results are excluded from previews.')}
+      >
+        <div className="space-y-4">
+          <SwitchLine
+            label={tr('仅保存文件信息', 'File information only')}
+            hint={tr('保留名称、位置、格式、大小和用时等信息，移除已有文字摘要和警告详情。', 'Keep details such as names, paths, formats, sizes and times. Remove saved previews and warning details.')}
+            disabled={conv.historyUnreadable}
+            checked={conv.metadataOnly}
+            onChange={(value) => value && conv.history.length ? setConfirmPrivacy(true) : conv.setMetadataOnly(value)}
+          />
+          <SwitchLine
+            label={tr('本次不记录', 'Pause history for this session')}
+            hint={tr('开启期间完成的转换、合并、快转和流水线不加入记录。重启后恢复。已保存的文件和监控文件夹记录不受影响。', 'Skip conversions, merges, quick actions and pipelines completed while paused. Recording resumes on restart. Saved files and watch folder records are unaffected.')}
+            checked={conv.historyPaused}
+            onChange={conv.setHistoryPaused}
+          />
+        </div>
+        <Confirm
+          open={confirmPrivacy}
+          title={tr('移除记录中的摘要？', 'Remove saved previews?')}
+          text={tr('已有摘要和警告详情将从记录中永久移除。原文件和转换结果不会改动。', 'This permanently removes previews and warning details from history. Original files and results stay intact.')}
+          action={tr('仅保存文件信息', 'Keep file information only')}
+          onConfirm={() => conv.setMetadataOnly(true)}
+          onClose={() => setConfirmPrivacy(false)}
+        />
+      </Block>
       <Block title={tr('转好的文件叫什么', 'What results are called')} hint={tr('已经有同名文件时会自动加编号，不会覆盖。', 'If the name is taken a number is added. Nothing is overwritten.')}>
         <div className="-mx-2.5">
           <NamingChoice conv={conv} />

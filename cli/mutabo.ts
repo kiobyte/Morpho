@@ -7,6 +7,12 @@ import { parseArgs, type ParseArgsOptionsConfig } from 'node:util';
 import type { ConversionOptions, ConversionResult, CropAspectPreset, FormatDefinition, OcrLanguage } from '../shared/types.js';
 import { CONVERSION_MAP, FORMAT_BY_ID, FORMAT_REGISTRY } from '../server/registry/formats.js';
 import { sniffFileFormat } from '../server/registry/fileSniffer.js';
+import { conversionNote } from '../shared/conversionNotes.js';
+import { requiredTools } from '../shared/conversionTools.js';
+import { ffmpegDetection } from '../server/engines/mediaEngine.js';
+import { sevenZipDetection } from '../server/engines/sevenZipLocator.js';
+import { ocrDetection } from '../server/engines/ocrEngine.js';
+import { libreOfficeDetection } from '../server/engines/officeLocator.js';
 import { ConversionManager } from '../server/engines/router.js';
 
 function printHelp(): void {
@@ -224,6 +230,13 @@ async function runInfo(args: string[], manager: ConversionManager): Promise<void
   if (values.help) return printHelp();
   const file = requireFile(positionals[0]);
   const rec = await register(manager, file);
+  const targets = CONVERSION_MAP[rec.sourceFormat] ?? [];
+  const [ffmpeg, sevenZip, ocr, office] = await Promise.all([
+    ffmpegDetection.get(), sevenZipDetection.get(), ocrDetection.get(), libreOfficeDetection.get(),
+  ]);
+  const tools = { ffmpeg: ffmpeg.available, '7zip': sevenZip.available, ocr: ocr.available, libreoffice: office.available };
+  const requirements = Object.fromEntries(targets.map((target) => [target, requiredTools(FORMAT_BY_ID[rec.sourceFormat], target)]));
+  const limitations = Object.fromEntries(targets.map((target) => [target, conversionNote(rec.sourceFormat, target)]));
   const info = {
     path: file,
     name: rec.originalName,
@@ -231,6 +244,10 @@ async function runInfo(args: string[], manager: ConversionManager): Promise<void
     size: rec.size,
     detection: rec.detection,
     metadata: rec.metadata,
+    targets,
+    tools,
+    requirements,
+    limitations,
   };
   if (values.json) {
     console.log(JSON.stringify(info, null, 2));
@@ -240,6 +257,13 @@ async function runInfo(args: string[], manager: ConversionManager): Promise<void
   console.log(`Format:    ${info.format.toUpperCase()} (${info.detection?.detailEn || 'detected'})`);
   console.log(`Size:      ${info.size} bytes`);
   if (info.metadata) console.log(`Metadata:  ${JSON.stringify(info.metadata)}`);
+  console.log(`Targets:   ${targets.join(', ')}`);
+  console.log(`Tools:     ${Object.entries(tools).map(([id, available]) => `${id}=${available ? 'available' : 'missing'}`).join(', ')}`);
+  for (const target of targets) {
+    const missing = requirements[target].filter((tool) => !tools[tool]);
+    if (missing.length) console.log(`  ${target} requires ${missing.join(', ')}`);
+    if (limitations[target]) console.log(`  ${target}  ${limitations[target]}`);
+  }
 }
 
 const CROP_PRESETS: readonly CropAspectPreset[] = ['1:1', '4:3', '3:2', '16:9', '9:16', '3:4', '4:5'];
@@ -309,7 +333,8 @@ async function runPdf([sub, ...args]: string[], manager: ConversionManager): Pro
     sentence: (dest: string) => string
   ) => {
     const dest = await saveOutput(manager.outputs.get(result.jobId)!.outputPath, result, values.out, inputs, values.force);
-    console.log(values.json ? JSON.stringify({ ok: true, outputPath: dest, ...details }) : `OK  ${sentence(dest)}`);
+    console.log(values.json ? JSON.stringify({ ok: true, outputPath: dest, warnings: result.warnings, ...details }) : `OK  ${sentence(dest)}`);
+    if (!values.json) for (const warning of result.warnings ?? []) console.warn(`    注意：${warning}`);
   };
   const registerPdf = (file: string) => manager.registerUpload(file, path.basename(file), 'pdf', 'application/pdf');
 

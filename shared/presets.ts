@@ -15,9 +15,19 @@ export interface StarterPresetTemplate {
 
 export const STARTER_PRESET_TEMPLATES: StarterPresetTemplate[] = [
   {
+    id: 'starter-share',
+    nameZh: '分享照片 · 去掉定位',
+    nameEn: 'Share a photo without location',
+    descriptionZh: '导出 JPG，移除并复查拍摄信息，保留原图比例',
+    descriptionEn: 'Export a JPG at the original aspect ratio and verify removal of camera data',
+    sourceCategories: ['image'],
+    targetFormat: 'jpg',
+    options: { quality: 90, stripMetadata: true },
+  },
+  {
     id: 'starter-webp-200k',
-    nameZh: '200 KB 以内的 WEBP',
-    nameEn: 'WEBP up to 200 KB',
+    nameZh: 'WEBP · 目标 200 KB',
+    nameEn: 'WEBP · 200 KB target',
     descriptionZh: '去掉拍摄信息，适合公众号和网页',
     descriptionEn: 'Without camera data, for websites and newsletters',
     sourceCategories: ['image'],

@@ -1,3 +1,4 @@
+import { LISTED_BY_SEVEN_ZIP, usesSevenZip } from '../../shared/conversionTools.js';
 import { createReadStream, createWriteStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -241,11 +242,8 @@ function gzipContentName(archiveName: string, storedName?: string): string {
   return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/^\.+$|[. ]+$/g, '').slice(0, 200) || 'decompressed.bin';
 }
 
-/** These are read by 7-Zip as they are. */
-const LISTED_BY_SEVEN_ZIP = new Set(['7z', 'rar', 'iso', 'cab']);
 /** These hold a single file, which in most cases is a TAR with all the others. */
 const HOLDS_ONE_FILE = new Set(['xz', 'bz2', 'zst']);
-const usesSevenZip = (format: string): boolean => LISTED_BY_SEVEN_ZIP.has(format) || format === 'xz' || format === 'bz2';
 
 /** What Windows calls the encodings that names are found to be in. */
 const CODE_PAGES: Partial<Record<string, string>> = { gb18030: '936', big5: '950', shift_jis: '932', 'euc-kr': '949', 'euc-jp': '51932', 'utf-8': '65001' };

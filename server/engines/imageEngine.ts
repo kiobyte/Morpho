@@ -1,3 +1,4 @@
+import { conversionNote } from '../../shared/conversionNotes.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
@@ -9,7 +10,7 @@ import type {
   FileMetadata,
   WatermarkPosition,
 } from '../../shared/types.js';
-import { FFMPEG_IMAGES, FFMPEG_OUTPUTS, ANIMATION_OUTPUTS } from './imagePrograms.js';
+import { FFMPEG_IMAGES, FFMPEG_OUTPUTS, ANIMATION_OUTPUTS } from '../../shared/conversionTools.js';
 import { cameraPhoto } from './cameraRaw.js';
 import { computeCropRect, parseCropAspectRatio } from './cropRatio.js';
 import { ConversionCancelledError, probeMediaMetadata, runFfmpeg } from './mediaEngine.js';
@@ -175,27 +176,30 @@ function withDepth(pipe: Sharp, deep: boolean, grayscale = false): Sharp {
   return deep ? pipe.toColourspace(grayscale ? 'grey16' : 'rgb16') : pipe;
 }
 
-/** Whether a photo says where it was taken (EXIF block with a GPS latitude). */
+/** EXIF GPS tags can be present independently. Both byte orders are valid. */
 function hasGpsLocation(exif: Buffer | undefined): boolean {
   if (!exif) return false;
   const tiff = exif.subarray(0, 4).toString('latin1') === 'Exif' ? exif.subarray(6) : exif;
-  const little = tiff.subarray(0, 2).toString('latin1') === 'II';
+  const order = tiff.subarray(0, 2).toString('latin1');
+  if (tiff.length < 8 || (order !== 'II' && order !== 'MM')) return false;
+  const little = order === 'II';
   const u16 = (at: number): number => (little ? tiff.readUInt16LE(at) : tiff.readUInt16BE(at));
   const u32 = (at: number): number => (little ? tiff.readUInt32LE(at) : tiff.readUInt32BE(at));
   const valueOf = (directory: number, tag: number): number | undefined => {
-    for (let i = 0; i < u16(directory); i++) {
+    if (directory + 2 > tiff.length) return undefined;
+    const count = u16(directory);
+    for (let i = 0; i < count; i++) {
       const entry = directory + 2 + i * 12;
+      if (entry + 12 > tiff.length) return undefined;
       if (u16(entry) === tag) return u32(entry + 8);
     }
     return undefined;
   };
-  try {
-    const gps = valueOf(u32(4), 0x8825);
-    return gps !== undefined && valueOf(gps, 2) !== undefined;
-  } catch {
-    return false; // truncated or malformed block
-  }
+  const gps = valueOf(u32(4), 0x8825);
+  return gps !== undefined && [2, 4, 6, 20, 22].some((tag) => valueOf(gps, tag) !== undefined);
 }
+
+const GPS_NOTICE = '照片带有拍摄地点（GPS），结果中同样保留；分享前如需去掉，请打开“去掉拍摄信息”';
 
 function openPicture(picture: Picture): Sharp {
   return picture.frames.length > 1
@@ -608,14 +612,16 @@ export async function convertImage(
     const deep = origMeta.depth === 'ushort' && ['png', 'tiff'].includes(targetFormat);
     const keptDepth = (pipe: Sharp): Sharp =>
       withDepth(pipe, deep, options.grayscale || origMeta.space === 'grey16');
-    if (
-      !options.stripMetadata &&
-      ['jpg', 'webp', 'avif', 'png', 'pdf'].includes(targetFormat) &&
-      !(targetFormat === 'pdf' && sourceFormat !== 'jpg') &&
-      hasGpsLocation(origMeta.exif)
-    ) {
-      warnings.push('照片带有拍摄地点（GPS），结果中同样保留；分享前如需去掉，请打开“去掉拍摄信息”');
-    }
+    const hadGps = hasGpsLocation(origMeta.exif);
+    // Re-read the final encoding, including the target-size path, before any result is published.
+    const checkPhoto = async (output: string | Buffer) => {
+      if (!options.stripMetadata && !hadGps) return;
+      const written = await sharp(output).metadata();
+      if (options.stripMetadata && (written.exif || written.xmp || written.iptc)) {
+        throw new Error('结果仍包含拍摄信息，已停止保存。请检查图片或更换输出格式');
+      }
+      if (hasGpsLocation(written.exif)) warnings.push(GPS_NOTICE);
+    };
     const isPhoto = PHOTO_FORMATS.has(sourceFormat);
     const isAnimatable = sourceFormat === 'gif' || sourceFormat === 'webp';
     const sourcePages = isAnimatable || sourceFormat === 'tiff' ? (origMeta.pages ?? 1) : 1;
@@ -716,6 +722,7 @@ export async function convertImage(
       if (keepsJpeg) await sharp(norm.path).resize(64, 64, { fit: 'inside' }).toBuffer();
       let size =
         keepsJpeg ? await addOriginalJpegPage(pdfDoc, await fs.readFile(norm.path), options) : null;
+      if (size && hadGps && !options.stripMetadata) warnings.push(GPS_NOTICE);
       if (!size) {
         // Photos stay JPEG; as PNG they would grow about tenfold without looking any better
         const picture = await editPages();
@@ -784,17 +791,19 @@ export async function convertImage(
     }
 
     if (targetFormat === 'svg') {
-      // Create crisp quantized pixel/mosaic vector trace for small icons OR clean responsive SVG container with embedded lossless PNG
+      const note = conversionNote(sourceFormat, targetFormat);
+      if (note) warnings.push(note);
       const { data, info } = await pipeline.png().toBuffer({ resolveWithObject: true });
+      await checkPhoto(data);
       const b64 = data.toString('base64');
       const svgOut = [
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${info.width} ${info.height}" width="${info.width}" height="${info.height}">`,
-        `  <title>Mutabo Vector Container (${info.width}x${info.height})</title>`,
+        `  <title>Mutabo Embedded PNG (${info.width}x${info.height})</title>`,
         `  <image href="data:image/png;base64,${b64}" width="${info.width}" height="${info.height}" preserveAspectRatio="xMidYMid meet" />`,
         `</svg>`,
       ].join('\n');
       await fs.writeFile(outputPath, svgOut, 'utf-8');
-      onProgress?.(100, 'SVG 矢量容器封装完成');
+      onProgress?.(100, 'SVG 已嵌入 PNG 位图');
       return {
         outputPath,
         warnings,
@@ -870,10 +879,12 @@ export async function convertImage(
         signal
       );
       await fs.writeFile(outputPath, searched.buffer);
-      const achievedKB = Math.round((searched.buffer.length / 1024) * 10) / 10;
-      if (achievedKB > options.targetSizeKB) {
+      await checkPhoto(outputPath);
+      const achievedKB = Math.ceil((searched.buffer.length / 1024) * 10) / 10;
+      if (searched.buffer.length > options.targetSizeKB * 1024) {
         warnings.push(`已尽力压缩到 ${achievedKB} KB，仍大于目标 ${options.targetSizeKB} KB；请放宽目标，或先缩小尺寸`);
-      } else if (searched.downscaled) {
+      }
+      if (searched.downscaled) {
         warnings.push(`目标体积很小，只降画质会糊成一片，所以把尺寸从 ${picture.width}×${picture.height} 缩小为 ${searched.width}×${searched.height}`);
       }
       onProgress?.(
@@ -901,6 +912,7 @@ export async function convertImage(
     });
 
     const info = await pipeline.toFile(outputPath);
+    if (['jpg', 'webp', 'avif', 'png'].includes(targetFormat)) await checkPhoto(outputPath);
     onProgress?.(100, `Sharp 编码完成 (${info.width}×${info.pageHeight ?? info.height})`);
 
     return {

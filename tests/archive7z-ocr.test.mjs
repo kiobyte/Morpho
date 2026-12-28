@@ -285,6 +285,17 @@ describe('7-Zip (7z / RAR) Archive Engine & Offline OCR', () => {
     // 4) Scanned image-only PDF -> TXT (auto-detects zero text layer & invokes PDFium + Offline OCR)
     const scannedPdfBuf = await createScannedPdfFromPng(pngBuf);
     const pdfItem = await registerFixture('scanned-doc.pdf', scannedPdfBuf);
+    for (const ocrMode of ['force', 'auto']) {
+      const word = await fetch(`${baseUrl}/api/convert`, {
+        method: 'POST',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ uploadId: pdfItem.id, targetFormat: 'docx', options: { ocrMode, ocrLanguage: 'en' }, outputMode: 'custom', customOutputDir: customOut }),
+      });
+      assert.equal(word.status, 200);
+      const { result } = await word.json();
+      assert.match(result.warnings.join(' '), /文字.*版式/);
+      assert.match((await mammoth.extractRawText({ path: result.savedPath })).value, /MUTABO/i);
+    }
     const pdfOcrResp = await fetch(`${baseUrl}/api/convert`, {
       method: 'POST',
       headers: authHeaders({ 'Content-Type': 'application/json' }),

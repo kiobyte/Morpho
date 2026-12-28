@@ -12,7 +12,7 @@ import { useAccent } from '../ui/accent';
 import { Confirm, Popover } from '../ui/layers';
 import { Digits, SETTLE } from '../ui/motion';
 import { templateFromWords, templateInWords } from '../../shared/namingTemplate';
-import { withActivity } from '../../shared/watchActivity';
+import { needsReview, withActivity } from '../../shared/watchActivity';
 import { formatRelativeTime } from '../utils/formatUtils';
 import { listen, runJob } from '../utils/live';
 import { reasonOf } from '../utils/reason';
@@ -65,19 +65,28 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
   const caps = conv.capabilities!;
   const [rules, setRules] = useState<WatchRule[] | null>(null);
   const [activity, setActivity] = useState<WatchActivityEvent[]>([]);
+  const [reviewOnly, setReviewOnly] = useState(false);
+  const review = activity.filter(needsReview);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [saving, setSaving] = useState(false);
   const [leaving, setLeaving] = useState<WatchRule | null>(null);
   const { showToast } = conv;
 
+  const loading = useRef(0);
   const load = useCallback(async () => {
-    const res = await fetch('/api/watch/rules').catch(() => null);
-    if (!res?.ok) return;
-    const data = (await res.json()) as { rules: WatchRule[]; activity: WatchActivityEvent[] };
-    setRules(data.rules);
-    setActivity(data.activity);
-    onCount(data.rules.filter((r) => r.enabled).length);
-  }, [onCount]);
+    const id = ++loading.current;
+    try {
+      const res = await fetch('/api/watch/rules');
+      const data = (await res.json()) as { rules: WatchRule[]; activity: WatchActivityEvent[]; error?: string };
+      if (!res.ok) throw new Error(data.error || res.statusText);
+      if (id !== loading.current) return;
+      setRules(data.rules);
+      setActivity(data.activity);
+      onCount(data.rules.filter((r) => r.enabled).length);
+    } catch (error) {
+      if (id === loading.current) showToast(reasonOf(error, tr('无法读取监控记录', 'Could not read watch activity')), 'error');
+    }
+  }, [onCount, showToast]);
 
   useEffect(() => {
     void load();
@@ -127,8 +136,15 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
     const jobId = `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     const data = await settle(runJob(`${urlOf(rule)}/scan`, jobId, { jobId }));
     if (!data) return;
-    const done = (data.events ?? []).filter((e) => e.status === 'done').length;
-    showToast(done > 0 ? tr(`转换了 ${done} 个文件`, `Converted ${plural(done, 'file')}`) : tr('没有新的文件', 'Nothing new in the folder'), done > 0 ? 'success' : 'info');
+    const events = data.events ?? [];
+    const done = events.filter((e) => e.status === 'done').length;
+    const flagged = events.filter(needsReview).length;
+    const failed = events.filter((e) => e.status === 'error').length;
+    if (failed || flagged) {
+      showToast(tr(`完成 ${done} 个，其中 ${flagged} 个需复核，失败 ${failed} 个`, `${done} converted, ${flagged} need review, ${failed} failed`), failed ? 'error' : 'info');
+    } else {
+      showToast(done > 0 ? tr(`转换了 ${done} 个文件`, `Converted ${plural(done, 'file')}`) : tr('没有新的文件', 'Nothing new in the folder'), done > 0 ? 'success' : 'info');
+    }
   };
 
   const shown = draft ?? NEW_RULE;
@@ -243,15 +259,20 @@ export function Watch({ conv, presets, onCount }: WatchProps) {
             </section>
             <aside className="panel rise from-right relative z-10 flex max-h-full w-[304px] shrink-0 flex-col self-start" style={{ '--d': 2 } as React.CSSProperties} aria-label={tr('最近', 'Recent')}>
               <h2 className="heading shrink-0 px-5 pb-2 pt-5">{tr('最近发生的', 'What happened')}</h2>
+              <label className="flex cursor-pointer items-center gap-2 px-5 pb-2 text-[13px] text-soft">
+                <input type="checkbox" checked={reviewOnly} onChange={(e) => setReviewOnly(e.target.checked)} />
+                {tr('只看需复核', 'Needs review only')} ({review.length})
+              </label>
               <ul className="edge-fade min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
                 <AnimatePresence initial={false} mode="popLayout">
-                  {activity.slice(0, 40).map((event) => (
+                  {(reviewOnly ? review : activity.slice(0, 40)).map((event) => (
                     <motion.li key={event.id} layout="position" initial={{ opacity: 0, y: -16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={SETTLE}>
                       <Activity event={event} rule={rules.find((r) => r.id === event.ruleId)} />
                     </motion.li>
                   ))}
                 </AnimatePresence>
-                {activity.length === 0 && (
+                {reviewOnly && !review.length && <li className="px-2.5 text-soft">{tr('没有需要复核的结果', 'No results need review')}</li>}
+                {!reviewOnly && activity.length === 0 && (
                   <li className="px-2.5 pb-2 text-soft">{tr('还没有动静。新文件写完整以后才会开始转，不会碰到下载了一半的文件。', 'Nothing yet. A new file is converted once it is written completely, so half a download is never touched.')}</li>
                 )}
               </ul>
@@ -635,6 +656,12 @@ function Activity({ event, rule }: { event: WatchActivityEvent; rule?: WatchRule
           {event.fileName}
         </span>
         <span className={`block text-[13px] leading-snug ${event.status === 'error' ? 'text-bad' : 'text-soft'}`}>{text}</span>
+        {needsReview(event) && (
+          <span className="block break-words text-[13px] text-warn">
+            <strong>{tr('已完成，需复核', 'Done, needs review')}</strong>
+            {event.warnings?.map((w, i) => <span className="block" key={i}>{said(w)}</span>)}
+          </span>
+        )}
         <span className="block text-[13px] text-soft">{formatRelativeTime(event.timestamp)}</span>
       </span>
     </>

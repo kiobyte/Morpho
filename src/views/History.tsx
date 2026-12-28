@@ -4,10 +4,11 @@ import type { Converter, HistoryRecord } from '../hooks/useConverter';
 import { FormIcon } from '../form/FormIcon';
 import { StageSlot } from '../form/StageCanvas';
 import { labelOf } from '../form/formats';
-import { getLang, plural, tr } from '../i18n/lang';
+import { getLang, plural, said, tr } from '../i18n/lang';
 import { CheckMark, IconButton } from '../ui/controls';
 import { Confirm } from '../ui/layers';
 import { describeChange, formatBytes, formatRelativeTime } from '../utils/formatUtils';
+import { reasonOf } from '../utils/reason';
 import { pictureOf } from './FileList';
 import { parentFolder } from './Saving';
 
@@ -18,7 +19,7 @@ interface HistoryProps {
 }
 
 /** ready: this program still has it; saved: only the saved file is left; gone: neither. */
-type State = 'ready' | 'saved' | 'gone';
+type State = 'ready' | 'saved' | 'gone' | 'checking' | 'unknown';
 
 const dayOf = (time: number) => new Date(time).toDateString();
 function dayName(time: number): string {
@@ -33,23 +34,39 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [states, setStates] = useState<Record<string, State>>({});
   const [asking, setAsking] = useState(false);
+  const [problem, setProblem] = useState('');
+  const [attempt, retry] = useState(0);
 
   // Results of earlier days may have been moved or deleted since
   useEffect(() => {
-    const check = () => {
-      void fetch('/api/results/check', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ results: history.map((r) => ({ jobId: r.result.jobId, savedPath: r.result.savedPath })) }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: { states: Record<string, State> } | null) => data && setStates(data.states))
-        .catch(() => {});
+    if (!history.length) return;
+    let sequence = 0;
+    const check = async () => {
+      const id = ++sequence;
+      setProblem('');
+      setStates({});
+      try {
+        const response = await fetch('/api/results/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ results: history.map((r) => ({ jobId: r.result.jobId, savedPath: r.result.savedPath })) }),
+        });
+        const data = await response.json();
+        if (!response.ok || !history.every((r) => ['ready', 'saved', 'gone'].includes(data.states?.[r.result.jobId]))) {
+          throw new Error(data.error || tr('未返回完整的文件状态', 'Incomplete file status response'));
+        }
+        if (id === sequence) setStates(data.states);
+      } catch (error) {
+        if (id === sequence) setProblem(reasonOf(error, tr('无法检查文件', 'Cannot check files')));
+      }
     };
-    check();
+    void check();
     window.addEventListener('focus', check);
-    return () => window.removeEventListener('focus', check);
-  }, [history]);
+    return () => {
+      sequence++;
+      window.removeEventListener('focus', check);
+    };
+  }, [history, attempt]);
 
   const days = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -68,13 +85,13 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
 
   const packable = history.filter((r) => picked.has(r.id) && states[r.result.jobId] === 'ready').map((r) => r.result.jobId);
 
-  if (history.length === 0) {
+  if (history.length === 0 && !conv.historyUnreadable) {
     return (
       <section className="flex h-full flex-col items-center justify-center pb-[8vh]">
         <StageSlot id="start" className="h-[46%] w-full" />
         <div className="rise relative z-10 text-center" style={{ '--d': 2 } as React.CSSProperties}>
-          <h1 className="text-[clamp(32px,4vw,52px)] font-black leading-tight tracking-[-0.03em]">{tr('还没有转换过文件', 'Nothing converted yet')}</h1>
-          <p className="mt-3 text-[16px] text-soft">{tr('转换完的结果会按日期排在这里，最近 1000 个随时能找回。', 'The last 1000 results are kept here by date, so you can find them again.')}</p>
+          <h1 className="text-[clamp(32px,4vw,52px)] font-black leading-tight tracking-[-0.03em]">{conv.historyPaused ? tr('本次不记录', 'History is paused') : tr('还没有转换记录', 'No conversions recorded')}</h1>
+          <p className="mt-3 text-[16px] text-soft">{conv.historyPaused ? tr('可在设置中恢复记录。', 'Resume recording in Settings.') : tr('最多保留最近 1000 条记录，按日期排列。', 'Up to 1000 recent entries are listed by date.')}</p>
           <button type="button" className="btn btn-main mt-7 h-[52px] rounded-full px-8 text-[16px]" onClick={onGoConvert}>
             {tr('去转换文件', 'Convert a file')}
           </button>
@@ -87,6 +104,7 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
     <section className="panel rise from-below relative z-10 mx-auto flex h-[calc(100%-12px)] w-[calc(100%-24px)] max-w-[1120px] flex-col overflow-hidden">
       <header className="flex shrink-0 items-center gap-3 px-8 pb-2 pt-6">
         <h1 className="title mr-auto">{tr('记录', 'History')}</h1>
+        {conv.historyPaused && <span className="text-[13px] text-warn">{tr('本次不记录', 'History paused')}</span>}
         {picked.size > 0 ? (
           <>
             <button type="button" className="btn btn-main" disabled={packable.length === 0} onClick={() => void conv.downloadBatchZip(packable)}>
@@ -108,6 +126,12 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
           <input className="field pl-9" aria-label={tr('搜索记录', 'Search history')} value={query} placeholder={tr('文件名或格式', 'File name or format')} onChange={(e) => setQuery(e.target.value)} />
         </label>
       </header>
+      {problem && (
+        <div role="alert" className="flex items-center gap-3 px-8 text-warn">
+          {tr('未能核实文件是否存在', 'Could not verify file availability')} · {said(problem)}
+          <button type="button" className="btn btn-quiet" onClick={() => retry((n) => n + 1)}>{tr('重试', 'Retry')}</button>
+        </div>
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-8">
         {days.map(({ day, records }) => (
           <div key={day}>
@@ -117,7 +141,7 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
                 <Row
                   key={record.id}
                   record={record}
-                  state={states[record.result.jobId] ?? 'ready'}
+                  state={states[record.result.jobId] ?? (problem ? 'unknown' : 'checking')}
                   picked={picked.has(record.id)}
                   onPick={() =>
                     setPicked((prev) => {
@@ -134,11 +158,11 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
             </ul>
           </div>
         ))}
-        {days.length === 0 && <p className="py-20 text-center text-soft">{tr(`没有和“${query.trim()}”有关的记录`, `Nothing in the history matches "${query.trim()}"`)}</p>}
+        {history.length > 0 && days.length === 0 && <p className="py-20 text-center text-soft">{tr(`没有和“${query.trim()}”有关的记录`, `Nothing in the history matches "${query.trim()}"`)}</p>}
       </div>
       <Confirm
         open={asking}
-        title={tr(`清空 ${history.length} 条记录？`, `Clear ${plural(history.length, 'entry', 'entries')}?`)}
+        title={conv.historyUnreadable ? tr('清空无法读取的记录和本次记录？', 'Clear unreadable and current history?') : tr(`清空 ${history.length} 条记录？`, `Clear ${plural(history.length, 'entry', 'entries')}?`)}
         text={tr('只清掉这份清单，已经保存的文件不会动。', 'Only this list is cleared. The files you saved stay where they are.')}
         action={tr('清空记录', 'Clear history')}
         onConfirm={conv.clearHistory}
@@ -178,6 +202,9 @@ function Row({
       <FormIcon format={result.outputFormat} category={result.outputCategory} size={42} picture={picture} muted={state === 'gone'} />
       <div className="min-w-0 flex-1">
         <p className={`copyable truncate font-medium ${state === 'gone' ? 'text-soft' : ''}`} title={result.savedPath ?? result.outputName}>
+          {(result.warnings?.length || record.warningCount) ? (
+            <span className="mr-2 text-[13px] text-warn" title={result.warnings?.map(said).join('\n') ?? tr('隐私设置未保留详情', 'Details omitted for privacy')}>{tr('需复核', 'Review')}</span>
+          ) : null}
           {result.outputName}
         </p>
         <p className="truncate text-[13px] text-soft">
@@ -191,7 +218,9 @@ function Row({
       </div>
       <p className="w-24 shrink-0 text-right text-[13px] text-soft">{formatRelativeTime(record.completedAt)}</p>
       <div className="flex w-[142px] shrink-0 justify-end">
-        {state === 'gone' ? (
+        {state === 'unknown' || state === 'checking' ? (
+          <span className="mr-1 self-center text-[13px] text-soft">{state === 'unknown' ? tr('状态未知', 'Unknown') : tr('检查中', 'Checking')}</span>
+        ) : state === 'gone' ? (
           <span className="mr-1 self-center text-[13px] text-soft">{tr('文件已移走', 'File is gone')}</span>
         ) : (
           <>
@@ -221,9 +250,9 @@ function Row({
             </IconButton>
           </>
         )}
-        <IconButton label={tr('从记录里去掉', 'Remove from the history')} onClick={() => conv.removeHistory(record.id)}>
+        {!conv.historyUnreadable && <IconButton label={tr('从记录里去掉', 'Remove from the history')} onClick={() => conv.removeHistory(record.id)}>
           <X size={16} />
-        </IconButton>
+        </IconButton>}
       </div>
     </li>
   );

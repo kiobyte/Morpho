@@ -1,3 +1,4 @@
+import { conversionNote } from '../../shared/conversionNotes.js';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -728,7 +729,9 @@ async function ocrScannedPdfToDocument(
   onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
   const unread = indexes.filter((i) => !texts.get(i) && !blank.has(i));
   if (unread.length > 0 && unread.length < maxPages) warnings.push(unreadPages(unread));
+  const note = conversionNote('pdf', targetFormat, 'force');
   written.warnings = ocrWarnings(pages, totalPages, warnings);
+  if (note) written.warnings.push(note);
   return written;
 }
 
@@ -1030,6 +1033,8 @@ export async function convertDocument(
   }
 
   if (targetFormat === 'docx') {
+    const note = conversionNote(sourceFormat, targetFormat, options.ocrMode);
+    if (note) warnings.push(note);
     // Sources without any structure stay exactly as written: "#" or "*" at the start of a line is just text there
     if (['txt', 'rtf', 'pdf'].includes(sourceFormat)) await buildDocxFromText(plainText, outputPath);
     else warnings.push(...(await buildDocxFromHtml(styledHtml ?? htmlBody, outputPath, path.dirname(inputPath), !styledHtml)));
