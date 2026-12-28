@@ -6,7 +6,6 @@ import { pipeline } from 'node:stream/promises';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { spawn } from 'node:child_process';
-import { nanoid } from 'nanoid';
 import JSZip from 'jszip';
 import * as tar from 'tar';
 import type { ArchiveEntryInfo, ConversionOptions, FileMetadata } from '../../shared/types.js';
@@ -18,9 +17,9 @@ import { charsetOfNames, decodeText, startOf } from './textDecoding.js';
 import { UnpackBudget } from './unpackBudget.js';
 
 /** Windows writes entry names in the encoding of its language, and does not say so. */
-async function zipReadOptions(zipPath: string): Promise<JSZip.JSZipLoadOptions> {
+function zipReadOptions(directory: ZipDirectoryEntry[]): JSZip.JSZipLoadOptions {
   const names = new Map<string, string>();
-  for (const { name, storedName } of await readZipDirectory(zipPath).catch(() => [])) if (storedName) names.set(storedName.toString('latin1'), name);
+  for (const { name, storedName } of directory) if (storedName) names.set(storedName.toString('latin1'), name);
   return {
     decodeFileName: (bytes) => {
       const stored = Buffer.from(bytes as Uint8Array);
@@ -180,13 +179,10 @@ async function sanitizeExtractedTree(resolvedRoot: string, currentDir = resolved
   const items = await fs.readdir(currentDir, { withFileTypes: true });
   for (const item of items) {
     const full = path.resolve(currentDir, item.name);
-    if (!full.startsWith(resolvedRoot + path.sep)) {
-      await fs.rm(full, { recursive: true, force: true }).catch(() => {});
-      continue;
-    }
+    if (!full.startsWith(resolvedRoot + path.sep)) throw new Error('压缩包已损坏或不完整，无法完整解压');
     const lst = await fs.lstat(full);
     if (lst.isSymbolicLink()) {
-      await fs.unlink(full).catch(() => {});
+      await fs.unlink(full);
       links++;
       continue;
     }
@@ -541,8 +537,7 @@ export async function packSingleFileToArchive(
   }
 
   // tar, targz, or 7z
-  const stageDir = path.join(tempDir, `stage-${Date.now()}-${nanoid(6)}`);
-  await fs.mkdir(stageDir, { recursive: true });
+  const stageDir = await fs.mkdtemp(path.join(tempDir, 'stage-'));
   try {
     const safeName = path.basename(originalName);
     await fs.copyFile(inputPath, path.join(stageDir, safeName));
@@ -569,7 +564,7 @@ export async function packSingleFileToArchive(
       commandSummary: `tar -c${targetFormat === 'targz' ? 'z' : ''}f -> ${targetFormat}`,
     };
   } finally {
-    await fs.rm(stageDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(stageDir, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -588,22 +583,20 @@ export async function convertArchive(
   if (signal?.aborted) throw new ConversionCancelledError();
   const level = Math.min(9, Math.max(1, options.compressionLevel ?? 6));
   const modes: EntryModes = new Map();
-  const extractDir = path.join(tempDir, `extract-${Date.now()}-${nanoid(6)}`);
-  const resolvedExtractRoot = path.resolve(extractDir);
-  await fs.mkdir(extractDir, { recursive: true });
-  const budget = new UnpackBudget((await fs.stat(inputPath)).size);
-  let skippedLinks = 0;
-  let skippedEntries = 0;
-  const directory = sourceFormat === 'zip' ? await readZipDirectory(inputPath).catch(() => []) : [];
-  const bySevenZip = usesSevenZip(sourceFormat) || directory.some((entry) => entry.locked);
-
+  const extractDir = await fs.mkdtemp(path.join(tempDir, 'extract-'));
   try {
+    const resolvedExtractRoot = path.resolve(extractDir);
+    const budget = new UnpackBudget((await fs.stat(inputPath)).size);
+    let skippedLinks = 0;
+    let skippedEntries = 0;
+    const directory = sourceFormat === 'zip' ? await readZipDirectory(inputPath) : [];
+    const bySevenZip = usesSevenZip(sourceFormat) || directory.some((entry) => entry.locked);
     if (signal?.aborted) throw new ConversionCancelledError();
     onProgress?.(20, '正在解压');
 
     if (sourceFormat === 'zip' && !bySevenZip) {
       const buf = await fs.readFile(inputPath);
-      const zip = await JSZip.loadAsync(buf, await zipReadOptions(inputPath));
+      const zip = await JSZip.loadAsync(buf, zipReadOptions(directory));
       for (const [entryName, obj] of Object.entries(zip.files)) {
         budget.add(0, 1);
         if (typeof obj.unixPermissions === 'number' && (obj.unixPermissions & 0o170000) === 0o120000) {
@@ -719,7 +712,7 @@ export async function convertArchive(
 
     if (targetFormat === '7z') {
       const cmd = await resolveSevenZipCommand();
-      await fs.unlink(outputPath).catch(() => {});
+      await fs.rm(outputPath, { force: true });
       if (process.platform !== 'win32') {
         for (const { name, isDir } of entries) {
           const mode = modes.get(entryKey(name));
@@ -811,6 +804,6 @@ export async function convertArchive(
       commandSummary: `${sourceFormat} -> ${targetFormat} (${entries.length} items)`,
     };
   } finally {
-    await fs.rm(extractDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(extractDir, { recursive: true, force: true, maxRetries: 5 });
   }
 }

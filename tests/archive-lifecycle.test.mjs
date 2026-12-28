@@ -8,6 +8,8 @@ import { PassThrough } from 'node:stream';
 import { it } from 'node:test';
 import assert from 'node:assert/strict';
 import os from 'node:os';
+import JSZip from 'jszip';
+import { readZipDirectory } from '../dist-server/server/registry/containerDirectory.js';
 import { ConversionManager } from '../dist-server/server/engines/router.js';
 import { listWithSevenZip, verifyArchivePassword } from '../dist-server/server/engines/archiveEngine.js';
 import { resetSevenZipCache } from '../dist-server/server/engines/sevenZipLocator.js';
@@ -152,4 +154,79 @@ it('shows an unreadable listing without calling the file unlocked', async t => {
   assert.equal(upload.locked, undefined);
   assert.match(upload.inspectionError, /7-Zip.*exit 2/);
   assert.equal(upload.password, undefined);
+});
+
+it('cannot declare a ZIP unlocked after reading only the first of two entries', async t => {
+  const work = await sandbox(t);
+  const manager = new ConversionManager(work);
+  await manager.init();
+  const file = path.join(work, 'partial.zip');
+  const bytes = await new JSZip().file('a.txt', 'a').file('b.txt', 'b').generateAsync({ type: 'nodebuffer' });
+  const first = bytes.readUInt32LE(bytes.length - 22 + 16);
+  const second = first + 46 + Buffer.byteLength('a.txt');
+  bytes.writeUInt16LE(1, second + 8);
+  await fs.writeFile(file, bytes);
+  assert.deepEqual((await readZipDirectory(file)).map(entry => entry.locked), [false, true]);
+  bytes.writeUInt16LE(0xffff, first + 32);
+  await fs.writeFile(file, bytes);
+  const record = await manager.registerUpload(file, 'partial.zip', 'zip', '');
+  assert.equal(record.locked, undefined);
+  assert.match(record.inspectionError, /ZIP 目录已损坏/);
+  await assert.rejects(manager.runConversion(record.id, 'json'), /ZIP 目录已损坏/);
+  assert.equal(manager.outputs.size, 0);
+  assert.deepEqual((await fs.readdir(manager.tempRoot)).filter(name => name.startsWith('extract-')), []);
+});
+
+it('reads a ZIP64 directory without treating the end record as part of the listing', async t => {
+  const file = path.join(await sandbox(t), 'extended.zip');
+  const bytes = await new JSZip().file('a.txt', 'a').generateAsync({ type: 'nodebuffer' });
+  const end = Buffer.from(bytes.subarray(-22));
+  const central = end.readUInt32LE(16);
+  const record = Buffer.alloc(56);
+  record.writeUInt32LE(0x06064b50);
+  record.writeBigUInt64LE(44n, 4);
+  record.writeUInt16LE(45, 12);
+  record.writeUInt16LE(45, 14);
+  record.writeBigUInt64LE(1n, 24);
+  record.writeBigUInt64LE(1n, 32);
+  record.writeBigUInt64LE(BigInt(end.readUInt32LE(12)), 40);
+  record.writeBigUInt64LE(BigInt(central), 48);
+  const locator = Buffer.alloc(20);
+  locator.writeUInt32LE(0x07064b50);
+  locator.writeBigUInt64LE(BigInt(bytes.length - 22), 8);
+  locator.writeUInt32LE(1, 16);
+  end.fill(0xff, 8, 20);
+  await fs.writeFile(file, Buffer.concat([bytes.subarray(0, -22), record, locator, end]));
+  const [entry] = await readZipDirectory(file);
+  assert.equal(entry.name, 'a.txt');
+  assert.equal(entry.size, 1);
+  assert.equal(entry.locked, false);
+  record.writeBigUInt64LE(2n, 32);
+  await fs.writeFile(file, Buffer.concat([bytes.subarray(0, -22), record, locator, end]));
+  await assert.rejects(readZipDirectory(file), /ZIP 目录已损坏/);
+});
+
+it('reports a denied extraction cleanup and does not publish the result', async t => {
+  const work = await sandbox(t);
+  const manager = new ConversionManager(work);
+  await manager.init();
+  const file = path.join(work, 'plain.zip');
+  await fs.writeFile(file, await new JSZip().file('private.txt', 'private').generateAsync({ type: 'nodebuffer' }));
+  const record = await manager.registerUpload(file, 'plain.zip', 'zip', '');
+  const remove = fs.rm;
+  let denied;
+  const blocked = t.mock.method(fs, 'rm', async (item, options) => {
+    if (path.basename(item).startsWith('extract-')) {
+      denied = item;
+      throw Object.assign(new Error('access denied'), { code: 'EACCES' });
+    }
+    return remove(item, options);
+  });
+  await assert.rejects(manager.runConversion(record.id, 'json'), { code: 'EACCES' });
+  assert.equal(manager.outputs.size, 0);
+  assert.deepEqual(await fs.readdir(manager.outputsDir), []);
+  blocked.mock.restore();
+  await fs.utimes(denied, 1, 1);
+  await manager.cleanupStaleTempFiles(86_400_000);
+  await assert.rejects(fs.access(denied), { code: 'ENOENT' });
 });

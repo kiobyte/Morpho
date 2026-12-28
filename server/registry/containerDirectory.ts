@@ -32,19 +32,56 @@ function unicodeNameIn(extra: Buffer): Buffer | null {
   return null;
 }
 
-/** Throws when the file has no readable directory, as for a damaged or a ZIP64 archive. */
+function zip64Number(data: Buffer, offset: number): number {
+  if (offset + 8 > data.length) throw new Error('ZIP 目录已损坏');
+  const value = data.readBigUInt64LE(offset);
+  if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('ZIP 目录无法读取');
+  return Number(value);
+}
+
+/** ZIP64 stores only the fields that did not fit, in the order of the original fields. */
+function sizesOf(directory: Buffer, offset: number, extra: Buffer) {
+  let size = directory.readUInt32LE(offset + 24);
+  let compressedSize = directory.readUInt32LE(offset + 20);
+  if (size === 0xffffffff || compressedSize === 0xffffffff) {
+    for (let at = 0; at + 4 <= extra.length; at += 4 + extra.readUInt16LE(at + 2)) {
+      if (extra.readUInt16LE(at) !== 1) continue;
+      const bytes = extra.subarray(at + 4, at + 4 + extra.readUInt16LE(at + 2));
+      if (compressedSize === 0xffffffff) compressedSize = zip64Number(bytes, size === 0xffffffff ? 8 : 0);
+      if (size === 0xffffffff) size = zip64Number(bytes, 0);
+      return { size, compressedSize };
+    }
+    throw new Error('ZIP 目录已损坏');
+  }
+  return { size, compressedSize };
+}
+
+/** A partial directory cannot establish which members are encrypted or the size of the contents. */
 export async function readZipDirectory(filePath: string): Promise<ZipDirectoryEntry[]> {
   const handle = await fs.open(filePath, 'r');
   try {
     const { size: fileSize } = await handle.stat();
-    const tailLength = Math.min(fileSize, 65_535 + 22); // the end record may be followed by a comment
+    const tailLength = Math.min(fileSize, 65_535 + 22 + 20); // maximum comment, end record, optional ZIP64 locator
     const tail = await readAt(handle, fileSize - tailLength, tailLength);
     let end = tail.length - 22;
-    while (end >= 0 && tail.readUInt32LE(end) !== 0x06054b50) end--;
+    while (end >= 0 && (tail.readUInt32LE(end) !== 0x06054b50 || end + 22 + tail.readUInt16LE(end + 20) !== tail.length)) end--;
     if (end < 0) throw new Error('ZIP 目录缺失，压缩包可能不完整');
-    const directorySize = tail.readUInt32LE(end + 12);
-    // Counted back from the end record, which also holds for archives with something in front of them
-    const directoryStart = fileSize - tailLength + end - directorySize;
+    if (tail.readUInt32LE(end + 4) !== 0 || tail.readUInt16LE(end + 8) !== tail.readUInt16LE(end + 10)) throw new Error('ZIP 目录无法读取');
+    let count = tail.readUInt16LE(end + 10);
+    let directorySize = tail.readUInt32LE(end + 12);
+    let directoryEnd = fileSize - tailLength + end;
+    if (end >= 20 && tail.readUInt32LE(end - 20) === 0x07064b50) {
+      const record = zip64Number(tail, end - 12);
+      if (record + 56 > directoryEnd - 20 || tail.readUInt32LE(end - 16) !== 0 || tail.readUInt32LE(end - 4) !== 1) throw new Error('ZIP 目录已损坏');
+      const header = await readAt(handle, record, 56);
+      if (header.length !== 56 || header.readUInt32LE(0) !== 0x06064b50 || record + 12 + zip64Number(header, 4) !== directoryEnd - 20 ||
+          header.readBigUInt64LE(16) !== 0n || zip64Number(header, 24) !== zip64Number(header, 32)) throw new Error('ZIP 目录已损坏');
+      count = zip64Number(header, 32);
+      directorySize = zip64Number(header, 40);
+      directoryEnd = record;
+    }
+    // Counting backwards also supports an ordinary ZIP with a prefix.
+    const directoryStart = directoryEnd - directorySize;
     if (directorySize > MAX_DIRECTORY_BYTES || directoryStart < 0) throw new Error('ZIP 目录无法读取');
 
     const directory = await readAt(handle, directoryStart, directorySize);
@@ -52,19 +89,22 @@ export async function readZipDirectory(filePath: string): Promise<ZipDirectoryEn
     let offset = 0;
     while (offset + 46 <= directory.length && directory.readUInt32LE(offset) === 0x02014b50) {
       const nameLength = directory.readUInt16LE(offset + 28);
+      const next = offset + 46 + nameLength + directory.readUInt16LE(offset + 30) + directory.readUInt16LE(offset + 32);
+      if (next > directory.length || entries.length >= count) throw new Error('ZIP 目录已损坏');
       const rawName = directory.subarray(offset + 46, offset + 46 + nameLength);
       const extra = directory.subarray(offset + 46 + nameLength, offset + 46 + nameLength + directory.readUInt16LE(offset + 30));
       const flags = directory.readUInt16LE(offset + 8);
       const unicodeName = flags & 0x800 ? rawName : unicodeNameIn(extra);
       entries.push({
         ...(unicodeName ? { name: unicodeName.toString('utf-8') } : { name: '', storedName: rawName }),
-        compressedSize: directory.readUInt32LE(offset + 20),
-        size: directory.readUInt32LE(offset + 24),
+        ...sizesOf(directory, offset, extra),
         locked: (flags & 1) !== 0,
       });
-      offset += 46 + nameLength + directory.readUInt16LE(offset + 30) + directory.readUInt16LE(offset + 32);
+      offset = next;
     }
-    if (directorySize > 0 && entries.length === 0) throw new Error('ZIP 目录已损坏');
+    // A digital signature can follow the last file record.
+    if (offset + 6 <= directory.length && directory.readUInt32LE(offset) === 0x05054b50) offset += 6 + directory.readUInt16LE(offset + 4);
+    if (directory.length !== directorySize || offset !== directorySize || entries.length !== count) throw new Error('ZIP 目录已损坏');
     const unmarked = entries.filter((entry) => entry.storedName);
     decodeNames(unmarked.map((entry) => entry.storedName!)).forEach((name, i) => (unmarked[i].name = name));
     return entries;
