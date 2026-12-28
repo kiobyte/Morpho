@@ -1,6 +1,7 @@
 // Run against the production renderer through the same controls as the user.
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const fs = require('node:fs/promises');
 const { BrowserWindow } = require('electron');
 
 function controls(win, until) {
@@ -251,10 +252,83 @@ async function checkHistoryAudio(main, work, ui) {
   await run('window.restoreDecode()');
 }
 
+async function checkHistoryPrivacy({ run, click, wait, find }) {
+  const key = 'mutabo-history-v1';
+  const stored = `localStorage.getItem('${key}')`;
+  const before = await run(stored);
+  assert.ok(JSON.parse(before).records.length > 0);
+  const basic = /^(File information only|仅保存文件信息)$/;
+  const pause = /^(Pause history for this session|本次不记录)$/;
+  const switchFor = (label) => find(label, '[role=switch]');
+  await click(/^(Settings|设置)$/);
+  await wait('privacy controls', switchFor(basic));
+  await run(`{
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, data) {
+      if (key === '${key}') throw new DOMException('full', 'QuotaExceededError');
+      return write.call(this, key, data);
+    };
+    window.restoreStorage = () => { Storage.prototype.setItem = write; };
+    void 0;
+  }`);
+  const confirm = async () => {
+    await click(basic, '[role=switch]');
+    await click(/^(Keep file information only|仅保存文件信息)$/, '[role=dialog] button');
+    await wait('closing privacy dialog', '!document.querySelector("[role=dialog]")');
+  };
+  await confirm();
+  await wait('visible storage error', `/quota|空间不足/i.test(document.querySelector('[role=alert]')?.textContent)`);
+  assert.equal(await run(stored), before);
+  assert.equal(await run(`${switchFor(basic)}.ariaChecked`), 'false');
+  assert.equal(await run(`${switchFor(pause)}.ariaChecked`), 'true');
+  await run('window.restoreStorage()');
+  await confirm();
+  await wait('atomic policy change', `JSON.parse(${stored}).metadataOnly && !document.querySelector('[role=alert]')`);
+  await click(pause, '[role=switch]');
+  await wait('resuming history', `${switchFor(pause)}.ariaChecked === 'false'`);
+  await run(`{
+    const original = window.fetch;
+    window.fetch = (url, opts) => url === '/api/results/check'
+      ? Promise.resolve(Response.json({error: 'status unavailable'}, {status: 503})) : original(url, opts);
+    window.restoreCheck = () => { window.fetch = original; };
+    void 0;
+  }`);
+  await click(/^(History|记录)$/, 'nav button');
+  await wait('file status error', `document.querySelector('[role=alert]')?.innerText.includes('status unavailable')`);
+  assert.equal(await run('document.querySelectorAll("li [role=checkbox]:enabled").length'), 0);
+  await run('window.restoreCheck()');
+  await click(/^(Retry|重试)$/, '[role=alert] button');
+  await wait('verified files', 'document.querySelector("li [role=checkbox]:enabled")');
+}
+
+async function checkWatchReview(work, { run, click, wait }) {
+  const watchDir = path.join(work, 'watch-review');
+  await fs.mkdir(watchDir);
+  await fs.copyFile(path.join(work, 'a-long-file-name-on-a-narrow-screen.png'), path.join(watchDir, 'bitmap.png'));
+  await fs.writeFile(path.join(watchDir, 'drawing.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>');
+  const rule = { name: 'review', watchDir, targetFormat: 'svg', enabled: false };
+  const created = await run(`fetch('/api/watch/rules', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(${JSON.stringify(rule)})
+  }).then(r => r.json())`);
+  assert.ok(created.rule, JSON.stringify(created));
+  const url = '/api/watch/rules/' + created.rule.id;
+  const scanned = await run(`fetch('${url}/scan', { method: 'POST' }).then(r => r.json())`);
+  assert.equal(scanned.events.filter((e) => e.status === 'done').length, 2);
+  await click(/^(Watch|监控)$/, 'nav button');
+  const recent = `document.querySelector('aside ul')?.innerText`;
+  await wait('both watch completions', `${recent}?.includes('bitmap.png') && ${recent}?.includes('drawing.svg')`);
+  assert.match(await run(recent), /内嵌 PNG|embeds a PNG/);
+  await run(`document.querySelector('aside input[type=checkbox]').click()`);
+  await wait('only the completion with warnings', `!${recent}?.includes('drawing.svg') && ${recent}?.includes('bitmap.png')`);
+  assert.ok(await run(`fetch('${url}', { method: 'DELETE' }).then(r => r.ok)`));
+}
+
 exports.checkInterface = async (main, work, until) => {
   const ui = controls(main, until);
   await checkWebSettings(main, until);
   await checkWindow(main, until, ui);
   await checkImage(main, work, ui);
   await checkHistoryAudio(main, work, ui);
+  await checkHistoryPrivacy(ui);
+  await checkWatchReview(work, ui);
 };

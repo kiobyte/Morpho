@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 
+import { PipelineEngine } from '../dist-server/server/engines/pipelineEngine.js';
 import { ConversionManager } from '../dist-server/server/engines/router.js';
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { PdfiumDocument, withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
@@ -87,6 +88,36 @@ describe('PDFs with a password', () => {
     for (const target of ['txt', 'png', 'docx', 'pdf']) assert.equal((await convert(open, target)).status, 200, target);
     const { bytes } = await convert(open, 'pdf', { pdfOperation: 'compress' });
     assert.ok(await withPdfDocument(bytes, (doc) => doc.pageCount), 'the result opens without a password');
+  });
+
+  it('marks results of unlocked sources for private history through merges and chained conversions', async () => {
+    const [locked] = await add(FIXTURE);
+    const [open] = await unlock('open', locked);
+    const text = await app.manager.runConversion(open.id, 'txt');
+    assert.equal(text.sensitive, true);
+    const again = await app.manager.registerOutputAsNewUpload(text.jobId);
+    const second = await app.manager.runConversion(again.id, 'docx');
+    assert.equal(second.sensitive, true);
+    const pdf = await PDFDocument.create();
+    pdf.addPage().drawText('Public');
+    const file = path.join(work, 'public.pdf');
+    await fs.writeFile(file, await pdf.save());
+    const [clean] = await add(file);
+    assert.ok(!(await app.manager.runConversion(clean.id, 'txt')).sensitive);
+    const merged = await app.manager.runPdfMerge([clean.id, open.id]);
+    assert.equal(merged.sensitive, true);
+    const engine = new PipelineEngine(work, app.manager);
+    const { outputs } = await engine.runPipeline({
+      uploadIds: [clean.id, open.id],
+      steps: [
+        { id: 'merge', type: 'pdf-merge', enabled: true },
+        { id: 'word', type: 'ocr-extract', targetFormat: 'docx', options: { ocrMode: 'off' }, enabled: true },
+        { id: 'pack', type: 'archive-pack', archiveFormat: 'zip', enabled: true },
+      ],
+    });
+    assert.equal(outputs.length, 1);
+    assert.equal(outputs[0].sensitive, true);
+    assert.match(outputs[0].warnings.join(' '), /文字.*版式/);
   });
 
   it('refuses a changed original before unlocking and blocks direct previews while locked', async () => {

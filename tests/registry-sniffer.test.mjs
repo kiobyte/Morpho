@@ -24,6 +24,7 @@ import {
   validatePreferredTargets,
   getCommonTargetsForSources,
 } from '../dist-server/server/registry/formats.js';
+import { requiredTools } from '../dist-server/shared/conversionTools.js';
 import { sniffFileFormat } from '../dist-server/server/registry/fileSniffer.js';
 
 const require = createRequire(import.meta.url);
@@ -38,6 +39,19 @@ describe('Registry, Conversion Matrix & File Sniffer', () => {
 
   after(async () => {
     if (workDir) await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  });
+
+  it('lists just the mandatory programs for each default route, including utilities and combinations', () => {
+    for (const [source, target, tools] of [
+      ['bmp', 'docx', ['ffmpeg', 'ocr']], ['bmp', 'hash', []], ['heif', 'base64', []], ['gif', 'apng', ['ffmpeg']],
+      ['png', 'svg', []], ['svg', 'svg', []], ['pdf', 'docx', []], ['pdf', 'bmp', ['ffmpeg']], ['pdf', 'png', []],
+      ['doc', 'docx', ['libreoffice']], ['pptx', 'txt', ['libreoffice']], ['docx', 'txt', []],
+      ['rar', 'json', ['7zip']], ['zip', '7z', ['7zip']], ['xz', 'hash', []], ['zip', 'json', []],
+      ['wav', 'mp3', ['ffmpeg']], ['mp4', 'jpg', ['ffmpeg']],
+    ]) {
+      assert.ok(CONVERSION_MAP[source].includes(target), `${source} to ${target}`);
+      assert.deepEqual(requiredTools(FORMAT_BY_ID[source], target), tools, `${source} to ${target}`);
+    }
   });
 
   it('FORMAT_REGISTRY IDs are unique and every canOutput format is reachable', () => {

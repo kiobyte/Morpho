@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { CaretRight, Check, Lightning, SquaresFour, StackSimple, Stop, X } from '@phosphor-icons/react';
 import type { ConversionOptions, ConversionResult, FormatCategory, QuickGroup, QuickInspectFile, QuickOverlayPayload } from '../../shared/types';
+import { conversionNote } from '../../shared/conversionNotes';
 import { summarizePresetOptions } from '../../shared/presets';
 import { FormIcon, MorphIcon } from '../form/FormIcon';
 import { useTheme } from '../hooks/useTheme';
@@ -205,7 +206,7 @@ export function QuickOverlay() {
     if (onScreen()) {
       stop.current = null;
       busy.current = false;
-      closeIn(state.failed.length > 0 || movedElsewhere(state) ? 7000 : 2200);
+      closeIn(state.failed.length > 0 || needsReview(state) || movedElsewhere(state) ? 7000 : 2200);
     }
   };
 
@@ -276,7 +277,10 @@ export function QuickOverlay() {
           sweep={place.sweep}
           label={label}
           source={place.around ? undefined : { format: first.sourceFormat, category: first.category, label, hint: files.length > 1 ? undefined : first.originalName }}
-          choices={group.targets.slice(0, place.room).map((t) => ({ id: t.id, format: t.id, category: t.category, label: t.label, hint: tr(t.descriptionZh, t.descriptionEn) || shortTag(t.id) }))}
+          choices={group.targets.slice(0, place.room).map((t) => {
+            const note = members.map((file) => conversionNote(file.sourceFormat, t.id)).find(Boolean);
+            return { id: t.id, format: t.id, category: t.category, label: t.label, hint: note ? said(note) : tr(t.descriptionZh, t.descriptionEn) || shortTag(t.id) };
+          })}
           onPick={(id) => {
             soundEngine.playSnap();
             const t = group.targets.find((c) => c.id === id)!;
@@ -385,14 +389,23 @@ function movedElsewhere({ jobs, results }: Run): string | null {
   return moved?.savedPath ? parentFolder(moved.savedPath) : null;
 }
 
+const needsReview = (run: Run) => run.results.some((result) => result.warnings?.length);
+
 function summary(run: Run): { title: string; detail: string } {
   const { results, failed, kept, into } = run;
   const elsewhere = movedElsewhere(run);
   const already = kept > 0 && into ? tr(`另外 ${kept} 个本来就是 ${into.label}`, `${kept} already ${kept === 1 ? 'was' : 'were'} ${into.label}`) : '';
   if (results.length === 0) return { title: tr('没有转成', 'Could not be converted'), detail: failed[0]?.reason ?? '' };
-  if (failed.length > 0) return { title: tr(`${results.length} 个好了，${failed.length} 个没成`, `${results.length} done, ${failed.length} not`), detail: `${failed[0].file.originalName}: ${failed[0].reason}` };
+  const review = results.filter((r) => r.warnings?.length);
+  const notes = review.map((r) => `${r.outputName} · ${r.warnings!.map(said).join(' ')}`);
+  if (failed.length > 0) return { title: tr(`${results.length} 个好了，${failed.length} 个没成`, `${results.length} done, ${failed.length} not`), detail: [`${failed[0].file.originalName}: ${failed[0].reason}`, ...notes].join('\n') };
   const title = results.length === 1 ? results[0].outputName : into ? tr(`${results.length} 个已变成 ${into.label}`, `${plural(results.length, 'file')} turned into ${into.label}`) : tr(`${results.length} 个都好了`, `${plural(results.length, 'file')} done`);
-  return { title, detail: elsewhere ? tr(`原来的文件夹写不进去，放到了 ${folderName(elsewhere)}`, `The original folder is read-only, so it is in ${folderName(elsewhere)}`) : already };
+  const location = elsewhere ? tr(`原来的文件夹写不进去，放到了 ${folderName(elsewhere)}`, `The original folder is read-only, so it is in ${folderName(elsewhere)}`) : already;
+  if (review.length) return {
+    title: tr(`已完成，${review.length} 个需复核`, `Done, ${review.length} need review`),
+    detail: [...notes, location].filter(Boolean).join('\n'),
+  };
+  return { title, detail: location };
 }
 
 function Status({ run, onStop, onRetry }: { run: Run; onStop: () => void; onRetry: () => void }) {
@@ -415,7 +428,7 @@ function Status({ run, onStop, onRetry }: { run: Run; onStop: () => void; onRetr
   const { title, detail } = summary(run);
   return (
     <>
-      <span className={`ml-1.5 grid size-6 shrink-0 place-items-center rounded-full text-sheet ${run.failed.length === 0 ? 'bg-good' : run.results.length === 0 ? 'bg-bad' : 'bg-warn'}`}>
+      <span className={`ml-1.5 grid size-6 shrink-0 place-items-center rounded-full text-sheet ${run.failed.length === 0 && !needsReview(run) ? 'bg-good' : run.results.length === 0 ? 'bg-bad' : 'bg-warn'}`}>
         {run.failed.length === 0 ? <Check size={14} weight="bold" /> : <X size={13} weight="bold" />}
       </span>
       <span className="min-w-0 py-1.5 pl-1 pr-3 text-left leading-snug">
@@ -499,7 +512,7 @@ function Ring({ radius, run, open, hover, ref }: { radius: number; run: Run; ope
   const [first] = run.jobs;
   const form = run.progress > 0.5 && !none ? (run.into ?? first.action) : { format: first.file.sourceFormat, category: first.file.category };
   const [inner, outer] = [radius - 14, radius + 14];
-  const colour = none ? '--bad' : run.finished ? (run.failed.length > 0 ? '--warn' : '--good') : `--wave-${(run.into ?? first.action).category}`;
+  const colour = none ? '--bad' : run.finished ? (run.failed.length > 0 || needsReview(run) ? '--warn' : '--good') : `--wave-${(run.into ?? first.action).category}`;
   const size = 2 * outer;
   return (
     <motion.div ref={ref} initial={{ scale: 1.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ opacity: 0, scale: 0.9, transition: { duration: 0.12 } }} transition={SETTLE} className="relative grid place-items-center rounded-full" style={{ width: size, height: size }} {...hover}>

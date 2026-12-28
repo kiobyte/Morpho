@@ -5,3 +5,7 @@ export function withActivity(list: WatchActivityEvent[], event: WatchActivityEve
   const isOutdated = (e: WatchActivityEvent) => e.id === event.id || (e.status === 'converting' && e.ruleId === event.ruleId && e.sourcePath === event.sourcePath);
   return [event, ...list.filter((e) => !isOutdated(e))].slice(0, limit);
 }
+
+export function needsReview(event: WatchActivityEvent): boolean {
+  return event.status === 'done' && Boolean(event.warnings?.length);
+}

@@ -1,3 +1,4 @@
+import { conversionNote } from '../../shared/conversionNotes.js';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -642,7 +643,7 @@ const joinPages = (pages: PdfPageText[]): string =>
     .join('\n\n');
 
 interface ReadPdfPages {
-  /** Pages without an entry could not be read. */
+  /** An empty string means the engine ran but found no text on the page. */
   texts: Map<number, string>;
   /** Pages with nothing on them. */
   blank: Set<number>;
@@ -664,32 +665,32 @@ async function recognizePdfPages(
   const texts = new Map<number, string>();
   const blank = new Set<number>();
   let last: OcrRecognizeResult | undefined;
-  let failure: unknown;
+  const warnings = new Set<string>();
   await withPdfDocument(await fs.readFile(inputPath), async (doc) => {
     for (const [done, index] of indexes.entries()) {
       if (signal?.aborted) throw new ConversionCancelledError();
       onProgress?.(18 + Math.round(((done + 0.3) / indexes.length) * 70), `正在识别第 ${done + 1}/${indexes.length} 页的文字`);
       const picture = path.join(tempDir, `pdf-ocr-p${index + 1}-${Date.now()}-${nanoid(6)}.png`);
+      // A failed render or recognition would leave a hole in an otherwise plausible document.
+      const { png } = await doc.renderPagePng(index, scale);
       try {
-        await fs.writeFile(picture, (await doc.renderPagePng(index, scale)).png);
+        await fs.writeFile(picture, png);
         last = await recognizeImageFile(picture, tempDir, options.ocrLanguage || 'auto', signal);
+        for (const warning of last.warnings) warnings.add(warning);
         texts.set(index, last.text);
         if (!last.text && (await isBlankPage(doc, index))) blank.add(index);
-      } catch (err) {
-        if (signal?.aborted || err instanceof ConversionCancelledError) throw err;
-        failure = err; // the other pages are worth having
       } finally {
-        await fs.unlink(picture).catch(() => {});
+        await fs.rm(picture, { force: true, maxRetries: 3 });
       }
     }
   });
-  if (texts.size === 0 && failure) throw failure;
+  if (!last) throw new Error('源 PDF 不包含任何有效页面');
   return {
     texts,
     blank,
-    engineUsed: last ? `PDFium + ${last.engineUsed}` : 'Offline OCR',
-    languageUsed: last?.languageUsed ?? options.ocrLanguage ?? 'auto',
-    warnings: last?.warnings ?? [],
+    engineUsed: `PDFium + ${last.engineUsed}`,
+    languageUsed: last.languageUsed,
+    warnings: [...warnings],
   };
 }
 
@@ -728,7 +729,9 @@ async function ocrScannedPdfToDocument(
   onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
   const unread = indexes.filter((i) => !texts.get(i) && !blank.has(i));
   if (unread.length > 0 && unread.length < maxPages) warnings.push(unreadPages(unread));
+  const note = conversionNote('pdf', targetFormat, 'force');
   written.warnings = ocrWarnings(pages, totalPages, warnings);
+  if (note) written.warnings.push(note);
   return written;
 }
 
@@ -966,18 +969,14 @@ export async function convertDocument(
           return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
         }
         const readable = pictures.slice(0, MAX_OCR_PAGES);
-        const read = await recognizePdfPages(inputPath, readable, options, tempDir, onProgress, signal).catch((err: unknown) => {
-          // The typed text is there in any case
-          if (signal?.aborted || err instanceof ConversionCancelledError || pages.every((page) => !page.text)) throw err;
-          return { texts: new Map<number, string>(), blank: new Set<number>(), warnings: [] as string[] };
-        });
+        const read = await recognizePdfPages(inputPath, readable, options, tempDir, onProgress, signal);
         const found: number[] = [];
         const unread: number[] = [];
         for (const index of readable) {
           const typed = pages[index].text;
           pages[index].text = withReadText(typed, read.texts.get(index) ?? '');
           if (pages[index].text !== typed) found.push(index);
-          else if (!read.texts.has(index) || (!typed && !read.blank.has(index))) unread.push(index);
+          else if (!typed && !read.blank.has(index)) unread.push(index);
         }
         warnings.push(...read.warnings);
         if (found.length > 0) warnings.push(`有 ${found.length} 页是扫描的图片，文字是识别出来的，可能有错字：第 ${pageList(found)} 页`);
@@ -1030,6 +1029,8 @@ export async function convertDocument(
   }
 
   if (targetFormat === 'docx') {
+    const note = conversionNote(sourceFormat, targetFormat, options.ocrMode);
+    if (note) warnings.push(note);
     // Sources without any structure stay exactly as written: "#" or "*" at the start of a line is just text there
     if (['txt', 'rtf', 'pdf'].includes(sourceFormat)) await buildDocxFromText(plainText, outputPath);
     else warnings.push(...(await buildDocxFromHtml(styledHtml ?? htmlBody, outputPath, path.dirname(inputPath), !styledHtml)));

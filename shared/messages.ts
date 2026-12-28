@@ -3,6 +3,9 @@
  * in the same order. A test makes sure that no message is missing.
  */
 const ENGLISH: Record<string, string> = {
+  'SVG 内嵌 PNG 位图，放大后会模糊，无法编辑矢量路径': 'The SVG embeds a PNG bitmap. Enlarging it can blur the image. There are no editable vector paths.',
+  'Word 仅包含提取的文字，无法还原版式、图片和表格结构': 'Word contains only the extracted text. Layout, pictures and table structure are lost.',
+  'Word 仅包含 OCR 识别的文字，可能有错字，无法还原版式、图片和表格结构': 'Word contains only OCR text, which may contain mistakes. Layout, pictures and table structure are lost.',
   // Reading, saving and requests
   '无法读取（{}）': 'cannot be read ({})',
   '{}（另有 {} 个文件也无法使用）': '{} ({} more files cannot be used either)',
@@ -356,6 +359,7 @@ const ENGLISH: Record<string, string> = {
   'CSS 里的大括号不成对，请检查结果': 'The braces in this CSS do not match. Check the result',
 
   // Pictures
+  '结果仍包含拍摄信息，已停止保存。请检查图片或更换输出格式': 'Camera data remains in the result. Saving stopped. Check the image or choose a different output format.',
   '照片带有拍摄地点（GPS），结果中同样保留；分享前如需去掉，请打开“去掉拍摄信息”':
     'The photo says where it was taken, and so does the result. Switch on “Remove photo details” before sharing it, if you like',
   '这是 {} 帧的动图，{} 只保存了第 1 帧；要保留动画请选 GIF 或 WEBP': 'Of {} frames, {} keeps the first. GIF and WEBP keep the animation',

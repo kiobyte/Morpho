@@ -85,16 +85,19 @@ The app comes in English and Chinese; you can switch in the settings.
 | Archives | ZIP, TAR, TAR.GZ, GZ, 7Z | RAR, XZ, BZ2, ZST, ISO, CAB |
 | Code and encodings | CSS, Base64, hex dump; can also make SQL, TypeScript types, data URIs, checksums and ASCII art | |
 
-Some formats need a separate program. If it is missing, Mutabo tells you when it is needed:
+An SVG made from a bitmap embeds a PNG and retains its pixel limits. Converting an existing SVG to SVG optimizes it. PDF to DOCX extracts text and loses page layout, pictures and table structure.
+
+Choose the input and output in Formats or run `info --json` to see which programs a route requires.
 
 | Program | Used for | How to get it |
 | --- | --- | --- |
-| FFmpeg | Video and audio | One click in Mutabo |
+| FFmpeg | Video, audio and some picture formats | One click in Mutabo |
 | 7-Zip | 7Z, RAR, XZ, BZ2, ISO and CAB, and archives with a password | One click in Mutabo |
 | LibreOffice | PPTX, DOC, ODT | [Install it yourself](https://www.libreoffice.org/) |
 
 ## Privacy and security
 
+- In Settings, “File information only” removes history previews. You can also pause history for this session. The photo sharing preset exports a JPG without location data.
 - Everything is converted on your computer. Mutabo only goes online when you click to install FFmpeg or 7-Zip; their versions are fixed and their SHA-256 is checked.
 - Web pages and Markdown are turned into PDF without a network connection and without running their scripts.
 - The local interface only answers requests from this computer, from the same origin, with the token of the session. The window runs sandboxed, with a content security policy.
