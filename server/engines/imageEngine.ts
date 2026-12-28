@@ -9,6 +9,7 @@ import type {
   FileMetadata,
   WatermarkPosition,
 } from '../../shared/types.js';
+import { FFMPEG_IMAGES, FFMPEG_OUTPUTS, ANIMATION_OUTPUTS } from './imagePrograms.js';
 import { cameraPhoto } from './cameraRaw.js';
 import { computeCropRect, parseCropAspectRatio } from './cropRatio.js';
 import { ConversionCancelledError, probeMediaMetadata, runFfmpeg } from './mediaEngine.js';
@@ -422,9 +423,6 @@ async function takeCameraPhoto(inputPath: string, outputPath: string): Promise<R
   return { path: outputPath, cleanup: outputPath, ...(isSmall ? { smallPhoto: `${photo.width} × ${photo.height}` } : {}) };
 }
 
-/** Makes a file that sharp can open out of the pictures that it does not know. */
-const FFMPEG_IMAGES = ['bmp', 'ico', 'tga', 'ppm', 'heif', 'qoi', 'jp2'];
-
 /** Limit the decoder itself, before it allocates a frame or writes a temporary PNG. */
 export async function normalizeInputForSharp(
   inputPath: string,
@@ -546,7 +544,7 @@ export async function convertImage(
   }
 
   // Special case: GIF -> MP4 / WEBM / MOV / MKV / APNG via FFmpeg
-  if (sourceFormat === 'gif' && ['mp4', 'webm', 'mov', 'mkv', 'apng'].includes(targetFormat)) {
+  if (sourceFormat === 'gif' && ANIMATION_OUTPUTS.includes(targetFormat)) {
     onProgress?.(20, `正在把动图变成 ${targetFormat.toUpperCase()}`);
     if (targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'mkv') {
       const args = [
@@ -839,7 +837,7 @@ export async function convertImage(
       };
     }
 
-    if (['bmp', 'tga', 'ppm', 'qoi', 'jp2'].includes(targetFormat)) {
+    if (FFMPEG_OUTPUTS.includes(targetFormat)) {
       const tmpPng = path.join(tempDir, `tmp-${Date.now()}-${nanoid(6)}.png`);
       // PPM has no transparency, and hardly any program looks at that of BMP: they would show the black behind it
       if (targetFormat === 'bmp' || targetFormat === 'ppm') pipeline = pipeline.flatten({ background: options.background || '#ffffff' });

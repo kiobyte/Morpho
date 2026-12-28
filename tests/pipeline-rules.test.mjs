@@ -165,6 +165,78 @@ describe('Pipelines', () => {
     });
   }
 
+  it('retains a cancelled run ID until work has stopped and rejects any competing conversion', async (t) => {
+    const runId = 'same-run-while-cleaning';
+    const order = { runId, uploadIds: ids.slice(0, 1), steps: [{ id: 's1', type: 'image-convert', targetFormat: 'webp' }] };
+    const entered = Promise.withResolvers();
+    const resume = Promise.withResolvers();
+    const remove = fs.rm;
+    let held = false;
+    t.mock.method(fs, 'rm', async (file, ...rest) => {
+      if (!held && path.dirname(file) === server.manager.tempRoot && path.basename(file).startsWith('pipe-')) {
+        held = true;
+        entered.resolve();
+        await resume.promise;
+      }
+      return remove(file, ...rest);
+    });
+    const previous = [...server.manager.outputs.keys()];
+    const run = post('/api/pipelines/run', order);
+    try {
+      await Promise.race([entered.promise, run.then(() => assert.fail('run completed before cleanup'))]);
+      assert.equal((await post('/api/cancel/' + runId, {})).cancelled, true);
+      assert.equal((await post('/api/cancel/' + runId, {})).cancelled, false);
+      assert.equal((await post('/api/pipelines/run', order)).status, 409);
+      assert.equal((await post('/api/convert', { jobId: runId, uploadId: ids[0], targetFormat: 'webp' })).status, 409);
+    } finally {
+      resume.resolve();
+    }
+    assert.equal((await run).status, 499);
+    assert.deepEqual([...server.manager.outputs.keys()], previous);
+    assert.ok(!server.manager.activeJobs.has(runId));
+  });
+
+  it('rolls back pending outputs and reports a work directory cleanup error', async (t) => {
+    const remove = fs.rm;
+    const before = await fs.readdir(server.manager.outputsDir);
+    let denied;
+    t.mock.method(fs, 'rm', async (file, ...rest) => {
+      if (!denied && path.dirname(file) === server.manager.tempRoot && path.basename(file).startsWith('pipe-')) {
+        denied = file;
+        throw Object.assign(new Error('cannot remove workspace'), { code: 'EACCES' });
+      }
+      return remove(file, ...rest);
+    });
+    const res = await post('/api/pipelines/run', {
+      runId: 'cleanup-error', uploadIds: ids.slice(0, 1), steps: [{ id: 's1', type: 'image-convert', targetFormat: 'webp' }],
+    });
+    assert.equal(res.status, 500);
+    assert.match(res.error, /cannot remove workspace/);
+    await assert.rejects(fs.access(denied), { code: 'ENOENT' });
+    assert.deepEqual(await fs.readdir(server.manager.outputsDir), before);
+  });
+
+  it('waits for sibling writers before propagating the first error', async () => {
+    const { mapAtOnce } = await import('../dist-server/server/engines/mapAtOnce.js');
+    const release = Promise.withResolvers();
+    const started = [];
+    let writing = false;
+    const result = mapAtOnce([0, 1, 2], 2, async index => {
+      started.push(index);
+      if (index === 0) throw new Error('disk full');
+      writing = true;
+      await release.promise;
+      writing = false;
+    });
+    const done = result.catch(err => ({ err, writing }));
+    await new Promise(setImmediate);
+    release.resolve();
+    const outcome = await done;
+    assert.match(outcome.err.message, /disk full/);
+    assert.equal(outcome.writing, false);
+    assert.deepEqual(started, [0, 1]);
+  });
+
   it('refuses more steps than it would carry out', async () => {
     const steps = Array.from({ length: 13 }, (_, i) => ({ id: `s${i}`, type: 'image-convert', targetFormat: 'png' }));
     const res = await post('/api/pipelines/run', { uploadIds: ids, steps });

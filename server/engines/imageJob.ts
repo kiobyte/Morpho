@@ -3,6 +3,7 @@ import sharp from 'sharp';
 import type { ConversionOptions } from '../../shared/types.js';
 import { convertImage, type ImageConvertResult } from './imageEngine.js';
 import { ConversionCancelledError } from './mediaEngine.js';
+import { ANIMATION_OUTPUTS } from './imagePrograms.js';
 import { runInOwnProcess } from './ownProcess.js';
 
 /** Encoding effort per pixel, compared with JPEG. */
@@ -11,7 +12,7 @@ const LONG_JOB_EFFORT = 40_000_000;
 
 /** An encoder that has started cannot be interrupted, so whatever may take long runs where it can be ended from outside. */
 async function isLongJob(inputPath: string, targetFormat: string, options: ConversionOptions): Promise<boolean> {
-  if (['mp4', 'webm', 'mov', 'mkv', 'apng'].includes(targetFormat)) return false; // done by FFmpeg, which can be stopped
+  if (ANIMATION_OUTPUTS.includes(targetFormat)) return false; // done by FFmpeg, which can be stopped
   const meta = await sharp(inputPath).metadata().catch(() => null);
   if (!meta) return (await fs.stat(inputPath)).size > 8_000_000; // read by FFmpeg first; bigger file, bigger picture
   let pixels = meta.width * meta.height * (meta.pages ?? 1);
@@ -33,13 +34,12 @@ export async function runImageJob(
 ): Promise<ImageConvertResult> {
   if (signal?.aborted) throw new ConversionCancelledError();
   if (signal && (await isLongJob(inputPath, targetFormat, options))) {
-    const result = await runInOwnProcess<ImageConvertResult>(
+    return runInOwnProcess<ImageConvertResult>(
       { engine: 'image', inputPath, sourceFormat, targetFormat, outputPath, options, tempDir },
       (reason) => `图片转换进程意外退出（${reason}），可能是图片过大、内存不足`,
       onProgress,
       signal
     );
-    if (result) return result;
   }
   return convertImage(inputPath, sourceFormat, targetFormat, outputPath, options, tempDir, onProgress, signal);
 }

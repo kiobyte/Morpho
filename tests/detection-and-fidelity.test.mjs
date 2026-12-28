@@ -180,6 +180,34 @@ describe('Pictures', () => {
     assert.deepEqual((await fs.readdir(c.manager.tempRoot)).filter(f => f.startsWith('image-')), []);
   });
 
+  it('refuses to move an uninterruptible job back into the app if the worker cannot start', async t => {
+    t.mock.method(ChildProcess.prototype, 'spawn', function () {
+      process.nextTick(() => this.emit('error', Object.assign(new Error('cannot start worker'), { code: 'EACCES' })));
+    });
+    const upload = await c.manager.registerUpload(largePhoto, 'large.jpg', 'jpg', '');
+    await assert.rejects(c.manager.runConversion(upload.id, 'avif', {}, 'no-worker'), { code: 'EACCES' });
+    assert.ok(!c.manager.outputs.has('no-worker'));
+    assert.deepEqual((await fs.readdir(c.manager.tempRoot)).filter(name => name.startsWith('image-')), []);
+  });
+
+  it('terminates a native-only image worker at the cancellation request and waits for it to close', async t => {
+    const kill = t.mock.method(ChildProcess.prototype, 'kill');
+    const controller = new AbortController();
+    let sent;
+    const result = runInOwnProcess({
+      engine: 'image', sourceFormat: 'jpg', targetFormat: 'avif', options: {},
+      tempDir: c.manager.tempRoot, inputPath: largePhoto, outputPath: path.join(c.work, 'stopped.avif'),
+    }, String, () => {
+      if (controller.signal.aborted) return;
+      controller.abort();
+      sent = kill.mock.calls.find(call => call.arguments[0] === 'SIGKILL');
+    }, controller.signal);
+    await assert.rejects(result, { name: 'ConversionCancelledError' });
+    assert.ok(sent?.result, 'the encoder must be signalled before abort returns');
+    assert.ok(sent.this.exitCode !== null || sent.this.signalCode !== null);
+    assert.deepEqual((await fs.readdir(c.manager.tempRoot)).filter(name => name.startsWith('image-')), []);
+  });
+
   it('really stops a long encoding when it is cancelled', { timeout: 60_000 }, async (t) => {
     const upload = await c.manager.registerUpload(largePhoto, 'large.jpg', 'jpg', '');
     const encoding = Promise.withResolvers();

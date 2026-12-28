@@ -337,9 +337,9 @@ export class ConversionManager {
 
   cancelJob(jobId: string): boolean {
     const controller = this.activeJobs.get(jobId);
-    if (!controller) return false;
+    if (!controller || controller.signal.aborted) return false;
+    // The owner keeps the ID until its worker and all temporary writes have stopped.
     controller.abort();
-    this.activeJobs.delete(jobId);
     return true;
   }
 
@@ -416,6 +416,7 @@ export class ConversionManager {
     };
 
     const controller = new AbortController();
+    if (this.activeJobs.has(jobId)) throw new ConversionValidationError('这次运行已经在进行中', 409);
     this.activeJobs.set(jobId, controller);
 
     try {
@@ -598,6 +599,7 @@ export class ConversionManager {
 
       await checkSource(upload);
       const outStat = await fs.stat(outputPath);
+      if (controller.signal.aborted) throw new ConversionCancelledError();
       const durationMs = Math.max(1, Date.now() - started);
       const sizeDeltaPercent =
         upload.size > 0
@@ -658,7 +660,7 @@ export class ConversionManager {
     } catch (thrown) {
       const err = plainFailure(thrown, upload.sourceFormat);
       if (err instanceof LockedFileError) Object.assign(upload, { locked: true, password: undefined }); // it can be tried again
-      await fs.rm(outputPath, { recursive: true, force: true }).catch(() => {});
+      await this.removeTemporary(outputPath);
       const msg = err instanceof Error ? err.message : String(err);
       this.events.emit(jobId, {
         jobId,
@@ -772,6 +774,7 @@ export class ConversionManager {
     };
 
     const controller = new AbortController();
+    if (this.activeJobs.has(jobId)) throw new ConversionValidationError('这次运行已经在进行中', 409);
     this.activeJobs.set(jobId, controller);
 
     try {
@@ -785,6 +788,7 @@ export class ConversionManager {
       }
 
       const outStat = await fs.stat(outputPath);
+      if (controller.signal.aborted) throw new ConversionCancelledError();
       const durationMs = Math.max(1, Date.now() - started);
       const sizeDeltaPercent =
         sourceSize > 0
@@ -832,7 +836,7 @@ export class ConversionManager {
 
       return result;
     } catch (err) {
-      await fs.rm(outputPath, { recursive: true, force: true }).catch(() => {});
+      await this.removeTemporary(outputPath);
       const wrapped =
         err instanceof RangeValidationError
           ? new ConversionValidationError(err.message, 400)

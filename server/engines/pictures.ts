@@ -34,7 +34,7 @@ export class PictureStore {
     this.closed = true;
     await Promise.allSettled(this.making.values());
     await Promise.all([...this.files].map(async (file) => {
-      await fs.rm(file, { force: true, recursive: true, maxRetries: 3 });
+      await fs.rm(file, { force: true });
       this.files.delete(file);
     }));
   }

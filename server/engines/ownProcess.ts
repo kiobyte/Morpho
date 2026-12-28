@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nanoid } from 'nanoid';
 import type { ConversionOptions } from '../../shared/types.js';
+import { usesImageProgram } from './imagePrograms.js';
 import { documentPrinter } from './docEngine.js';
 import { getManagedBinDir } from './ffmpegLocator.js';
 import { ConversionCancelledError } from './mediaEngine.js';
@@ -58,13 +59,12 @@ process.once('exit', () => {
 /** Node would stop at a quarter of the memory, although nothing else in this process needs any. */
 const heapLimitMb = (): number => Math.max(2048, Math.min(8192, Math.round((os.totalmem() / 1024 / 1024) * 0.6)));
 
-/** Resolves to null when the separate process could not be started at all. */
 function start<Result>(
   job: EngineJob,
   crashed: (reason: string | number | null) => string,
   onProgress: ((percent: number, message: string) => void) | undefined,
   signal: AbortSignal | undefined
-): Promise<Result | null> {
+): Promise<Result> {
   return new Promise((resolve, reject) => {
     const print = documentPrinter();
     const child = fork(WORKER_PATH, [String(process.pid)], {
@@ -76,9 +76,16 @@ function start<Result>(
     workers.add(child);
     let started = false;
     let settled = false;
+    let outcome: Extract<WorkerMessage<Result>, { type: 'done' | 'failed' }> | undefined;
+    let failure: Error | undefined;
     let grace: NodeJS.Timeout | undefined;
     const send = (message: WorkerRequest): void => {
-      if (child.connected) child.send(message, () => {});
+      if (child.connected) child.send(message, (error) => {
+        if (error && !signal?.aborted && !outcome) {
+          failure = error;
+          child.kill('SIGKILL');
+        }
+      });
     };
     const settle = (finish: () => void): void => {
       if (settled) return;
@@ -87,10 +94,17 @@ function start<Result>(
       finish();
     };
     const onAbort = (): void => {
+      // A native encoder inside this process cannot read a cancellation message while it is busy.
+      // Only jobs that could have launched another program need time to stop it first.
+      if (!started || (job.engine === 'image' && !usesImageProgram(job.sourceFormat, job.targetFormat))) {
+        child.kill('SIGKILL');
+        return;
+      }
       send({ type: 'cancel' });
-      grace = setTimeout(() => child.kill('SIGKILL'), started ? CANCEL_GRACE_MS : 0);
+      grace = setTimeout(() => child.kill('SIGKILL'), CANCEL_GRACE_MS);
     };
     signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
 
     child.on('message', (message: WorkerMessage<Result>) => {
       switch (message.type) {
@@ -110,23 +124,27 @@ function start<Result>(
           );
           break;
         case 'done':
-          if (!signal?.aborted) settle(() => resolve(message.result));
-          break;
         case 'failed':
-          if (!signal?.aborted) settle(() => reject(fromPlainError(message.error)));
+          outcome = message;
           break;
       }
     });
-    child.on('error', () => {
-      if (child.pid === undefined) workers.delete(child);
-      if (!started) settle(() => signal?.aborted ? reject(new ConversionCancelledError()) : resolve(null));
+    child.on('error', (err) => {
+      failure = err;
+      if (child.pid === undefined) {
+        workers.delete(child);
+        settle(() => reject(signal?.aborted ? new ConversionCancelledError() : err));
+      }
     });
-    child.on('exit', (code, exitSignal) => {
+    // IPC may deliver a result before the OS releases the files. Wait for both before removing the directory.
+    child.on('close', (code, exitSignal) => {
       clearTimeout(grace);
       workers.delete(child);
       settle(() => {
-        if (signal?.aborted) reject(new ConversionCancelledError());
-        else if (!started) resolve(null);
+        if (failure) reject(failure);
+        else if (signal?.aborted) reject(new ConversionCancelledError());
+        else if (outcome?.type === 'failed') reject(fromPlainError(outcome.error));
+        else if (code === 0 && outcome?.type === 'done') resolve(outcome.result);
         else reject(new Error(crashed(exitSignal ?? code)));
       });
     });
@@ -135,14 +153,14 @@ function start<Result>(
 
 /**
  * Runs a conversion in a process of its own: the app stays usable meanwhile, cancelling ends the work at once, and when
- * the memory runs out, only this conversion is lost. Resolves to null when no process could be started.
+ * the memory runs out, only this conversion is lost. A failed launch must never move heavy work back into the app.
  */
 export async function runInOwnProcess<Result>(
   job: EngineJob,
   crashed: (reason: string | number | null) => string,
   onProgress?: (percent: number, message: string) => void,
   signal?: AbortSignal
-): Promise<Result | null> {
+): Promise<Result> {
   const tempDir = path.join(job.tempDir, `${job.engine}-${nanoid(8)}`);
   await fs.mkdir(tempDir, { recursive: true });
   try {
@@ -150,6 +168,6 @@ export async function runInOwnProcess<Result>(
     if (signal?.aborted) throw new ConversionCancelledError();
     return await start<Result>({ ...job, tempDir }, crashed, onProgress, signal);
   } finally {
-    await fs.rm(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
+    await fs.rm(tempDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }

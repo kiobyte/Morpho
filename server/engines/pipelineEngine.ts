@@ -310,6 +310,8 @@ export class PipelineEngine {
       if (signal.aborted) throw new ConversionCancelledError();
     };
     const pending: StoredOutput[] = [];
+    const clean = () => fs.rm(workDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    let cleaned = false;
     const failedFiles: PipelineRunResult['failedFiles'] = [];
 
     try {
@@ -756,6 +758,8 @@ export class PipelineEngine {
         stopIfCancelled();
       }
 
+      await clean();
+      cleaned = true;
       await checkSources(sources);
       stopIfCancelled();
       // Make the entire run available at once, only after its last copy has succeeded.
@@ -770,12 +774,14 @@ export class PipelineEngine {
         failedFiles,
       };
     } catch (err) {
-      await Promise.allSettled(pending.map((output) => fs.unlink(output.outputPath)));
+      const rollback = pending.map(output => fs.rm(output.outputPath, { force: true }));
+      if (!cleaned) rollback.push(clean());
+      const failures = (await Promise.allSettled(rollback)).flatMap(r => r.status === 'rejected' ? [r.reason] : []);
+      if (failures.length) throw new AggregateError([err, ...failures], reasonOf(failures[0], '流水线步骤失败'));
       stopIfCancelled();
       throw err;
     } finally {
       if (activeJobs.get(runId) === controller) activeJobs.delete(runId);
-      await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 }
