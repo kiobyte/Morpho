@@ -220,6 +220,14 @@ describe('The programs on this computer at startup', () => {
         await check;
       }
     }
+    const controller = new AbortController();
+    const before = started.length;
+    const cancelled = assert.rejects(readProbe('cancel.wav', 'merge', controller.signal), { name: 'ConversionCancelledError' });
+    const child = await until(() => started.slice(before).find(probe));
+    controller.abort();
+    assert.equal(child.killed, true);
+    await answer(probe, '{"streams":[]}', 1);
+    await cancelled;
     const interrupted = assert.rejects(probeStreams('lost.wav'), /意外退出/);
     await answer(probe, '{"streams":[]}', null);
     await interrupted;

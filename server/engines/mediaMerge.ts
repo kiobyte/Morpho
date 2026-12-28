@@ -4,15 +4,16 @@ import { MERGE_TARGETS, type MediaMergeOptions } from '../../shared/mediaLimits.
 import {
   ConversionCancelledError,
   cutShort,
+  metadataOf,
   probeMediaMetadata,
   runFfmpeg,
   toneMapping,
   toneMappingDetection,
   type MediaConvertResult,
 } from './mediaEngine.js';
-import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, probeStreams, type MediaStream } from './mediaStreams.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, streamsOf, type MediaStream } from './mediaStreams.js';
 import { plainFailure } from './plainFailure.js';
-import { readProbe } from './probe.js';
+import { readProbe, UnreadableMediaError } from './probe.js';
 
 export interface MediaMergeInput {
   filePath: string;
@@ -48,8 +49,14 @@ const fraction = (text: unknown): number => {
   return n > 0 && d > 0 ? n / d : 0;
 };
 
-async function look(input: MediaMergeInput, isVideo: boolean): Promise<Clip> {
-  const [streams, { streams: raw }, meta] = await Promise.all([probeStreams(input.filePath), readProbe(input.filePath, 'merge'), probeMediaMetadata(input.filePath)]);
+async function look(input: MediaMergeInput, isVideo: boolean, signal?: AbortSignal): Promise<Clip> {
+  const probe = await readProbe(input.filePath, 'merge', signal).catch((err) => {
+    if (err instanceof UnreadableMediaError) throw new Error(`“${input.originalName}”已损坏或不完整，读不出内容`, { cause: err });
+    throw err;
+  });
+  const raw = probe.streams;
+  const streams = streamsOf(probe);
+  const meta = metadataOf(probe);
   const picture = isVideo ? (streams.find((s) => s.type === 'video' && !s.isCover && s.isDefault) ?? streams.find((s) => s.type === 'video' && !s.isCover)) : undefined;
   const sound = streams.find((s) => s.type === 'audio' && s.isDefault) ?? streams.find((s) => s.type === 'audio');
   if (streams.length === 0) throw new Error(`“${input.originalName}”已损坏或不完整，读不出内容`);
@@ -122,7 +129,7 @@ export async function mergeMedia(
   const clips: Clip[] = [];
   for (const input of inputs) {
     if (signal?.aborted) throw new ConversionCancelledError();
-    clips.push(await look(input, isVideo));
+    clips.push(await look(input, isVideo, signal));
   }
   const [first] = clips;
   const total = clips.reduce((sum, c) => sum + c.seconds, 0);
@@ -133,7 +140,7 @@ export async function mergeMedia(
   const work = await fs.mkdtemp(path.join(path.resolve(tempDir), 'merge-'));
   const done = async (engineUsed: string, summary: string): Promise<MediaConvertResult> => {
     onProgress?.(100, '合并完成');
-    const metadata = await probeMediaMetadata(outputPath);
+    const metadata = await probeMediaMetadata(outputPath, signal);
     return { outputPath, engineUsed, metadata, warnings: [...warnings, ...cutShort(total, metadata?.duration)], commandSummary: summary };
   };
   try {

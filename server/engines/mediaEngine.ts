@@ -1,4 +1,5 @@
-import { readProbe } from './probe.js';
+import { ConversionCancelledError } from './cancellation.js';
+import { readProbe, type ProbeResult } from './probe.js';
 import { MissingToolError } from './missingTool.js';
 import { startProgram, versionOf } from './startProgram.js';
 import fs from 'node:fs/promises';
@@ -14,7 +15,7 @@ import {
 } from './ffmpegLocator.js';
 import { REMUX_TARGETS, fitAudioBitrate, fitSampleRate, videoCodecsFor } from '../../shared/mediaLimits.js';
 import { editedSize, pictureFilters, volumeFilters } from './mediaEdits.js';
-import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, onlyWhatMatters, planStreams, probeStreams } from './mediaStreams.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, onlyWhatMatters, planStreams, streamsOf } from './mediaStreams.js';
 import { chooseVideoEncoder, efficiencyOf, type VideoEncoder, type VideoRate } from './videoEncoder.js';
 import { leastMegabytes, lowerRate, planSize } from './videoSize.js';
 
@@ -26,12 +27,7 @@ export interface MediaConvertResult {
   commandSummary?: string;
 }
 
-export class ConversionCancelledError extends Error {
-  constructor(message = '转换任务已由用户取消') {
-    super(message);
-    this.name = 'ConversionCancelledError';
-  }
-}
+export { ConversionCancelledError };
 
 interface FfmpegDetection {
   available: boolean;
@@ -186,9 +182,12 @@ async function findHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
   return found;
 }
 
-export async function probeMediaMetadata(filePath: string): Promise<FileMetadata | undefined> {
-  const parsed = await readProbe(filePath, 'metadata');
-  if (!parsed) return undefined;
+export async function probeMediaMetadata(filePath: string, signal?: AbortSignal): Promise<FileMetadata | undefined> {
+  const parsed = await readProbe(filePath, 'metadata', signal);
+  return parsed && metadataOf(parsed);
+}
+
+export function metadataOf(parsed: ProbeResult): FileMetadata {
   const { streams } = parsed;
   const vStream = streams.find((s) => s.codec_type === 'video');
   const aStream = streams.find((s) => s.codec_type === 'audio');
@@ -384,7 +383,9 @@ export async function convertMedia(
 ): Promise<MediaConvertResult> {
   if (signal?.aborted) throw new ConversionCancelledError();
 
-  const [meta, streams] = await Promise.all([probeMediaMetadata(inputPath), probeStreams(inputPath)]);
+  const probe = await readProbe(inputPath, 'streams', signal);
+  const meta = metadataOf(probe);
+  const streams = streamsOf(probe);
   const duration = meta?.duration;
   const audioTracks = streams.filter((st) => st.type === 'audio').length;
   const hdr = streams.find((st) => st.type === 'video' && !st.isCover)?.hdr;
@@ -493,7 +494,7 @@ export async function convertMedia(
     }
 
     onProgress?.(100, '高清调色板 GIF 生成完成');
-    const outMeta = await probeMediaMetadata(outputPath);
+    const outMeta = await probeMediaMetadata(outputPath, signal);
     return {
       outputPath,
       engineUsed: 'FFmpeg (2-Pass PaletteGen)',
@@ -530,7 +531,7 @@ export async function convertMedia(
 
     await runFfmpeg(args, outputDuration, onProgress, signal);
     onProgress?.(100, `${targetFormat.toUpperCase()} 动图编码完成`);
-    const outMeta = await probeMediaMetadata(outputPath);
+    const outMeta = await probeMediaMetadata(outputPath, signal);
     return {
       outputPath,
       engineUsed: `FFmpeg (${targetFormat === 'webp' ? 'libwebp_anim' : 'apng'})`,
@@ -658,7 +659,7 @@ export async function convertMedia(
       await run([]);
     }
     onProgress?.(100, `${targetFormat.toUpperCase()} 音频转码完成`);
-    const outMeta = await probeMediaMetadata(outputPath);
+    const outMeta = await probeMediaMetadata(outputPath, signal);
     const trackDuration = outputDuration && Math.min(outputDuration, (source.duration ?? Infinity) - (options.trimStart || 0));
     warnings.push(...cutShort(trackDuration && trackDuration / (options.tempo || 1), outMeta?.duration));
     return {
@@ -719,7 +720,7 @@ export async function convertMedia(
       }
       if (copied && !(await isTooLarge(outputPath))) {
         onProgress?.(100, `无损换封装完成 (${targetFormat.toUpperCase()})`);
-        const outMeta = await probeMediaMetadata(outputPath);
+        const outMeta = await probeMediaMetadata(outputPath, signal);
         return {
           outputPath,
           engineUsed: 'FFmpeg Remux (Stream Copy)',
@@ -846,7 +847,7 @@ export async function convertMedia(
   let done: { engineTag: string; warnings: string[]; kbps?: number } | undefined;
   if (!mustShrink || !outputDuration) done = await encodeAnyhow({ crf }, chosenShort, streams);
   if (!done || (await isTooLarge(outputPath))) {
-    const seconds = outputDuration || (await probeMediaMetadata(outputPath))?.duration;
+    const seconds = outputDuration || (await probeMediaMetadata(outputPath, signal))?.duration;
     if (seconds) done = await encodeToSize(seconds);
     else done!.warnings.push('读不出这段视频有多长，没法压到指定的大小');
   }
@@ -854,7 +855,7 @@ export async function convertMedia(
   warnings.push(...done!.warnings);
 
   onProgress?.(100, `${targetFormat.toUpperCase()} 视频封装完成`);
-  const outMeta = await probeMediaMetadata(outputPath);
+  const outMeta = await probeMediaMetadata(outputPath, signal);
   warnings.push(...cutShort(outputDuration, outMeta?.duration));
 
   return {

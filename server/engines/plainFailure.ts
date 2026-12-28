@@ -1,5 +1,5 @@
 import { FORMAT_BY_ID } from '../registry/formats.js';
-import { ConversionCancelledError } from './mediaEngine.js';
+import { ConversionCancelledError } from './cancellation.js';
 
 const DISK_FULL = '磁盘空间不足';
 const DAMAGED_ARCHIVE = '压缩包已损坏或不完整，无法完整解压';

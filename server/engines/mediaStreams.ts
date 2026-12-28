@@ -1,4 +1,4 @@
-import { readProbe } from './probe.js';
+import { readProbe, type ProbeResult } from './probe.js';
 
 export interface MediaStream {
   index: number;
@@ -38,7 +38,10 @@ function audioDepth(stream: Record<string, unknown>): Pick<MediaStream, 'bitDept
 }
 
 export async function probeStreams(filePath: string): Promise<MediaStream[]> {
-  const { streams } = await readProbe(filePath, 'streams');
+  return streamsOf(await readProbe(filePath, 'streams'));
+}
+
+export function streamsOf({ streams }: ProbeResult): MediaStream[] {
   return streams.map((s) => {
     const codec = String(s.codec_name ?? 'unknown');
     const language = s.tags?.language && s.tags.language !== 'und' ? s.tags.language : '';
