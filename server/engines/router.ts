@@ -177,7 +177,12 @@ export class ConversionManager {
   async probeFile(filePath: string, formatId: string): Promise<Pick<StoredUpload, 'metadata' | 'textSnippet' | 'locked' | 'inspectionError'>> {
     const cat = getCategoryForFormat(formatId);
     if (cat === 'image') {
-      const metadata = await probeImageMetadata(filePath, formatId);
+      let metadata: FileMetadata | undefined;
+      try {
+        metadata = await probeImageMetadata(filePath, formatId);
+      } catch (err) {
+        return { metadata: { format: formatId.toUpperCase() }, inspectionError: reasonOf(plainFailure(err, formatId), '打不开这个文件') };
+      }
       if (formatId === 'svg') {
         const text = await readTextStart(filePath, 16_004);
         const textSnippet = startOf(text, 4000);
@@ -186,8 +191,12 @@ export class ConversionManager {
       return { metadata };
     }
     if (cat === 'video' || cat === 'audio') {
-      const metadata = await probeMediaMetadata(filePath);
-      return { metadata };
+      try {
+        const metadata = await probeMediaMetadata(filePath);
+        return metadata ? { metadata } : { inspectionError: '无法读取媒体信息' };
+      } catch (err) {
+        return { inspectionError: reasonOf(plainFailure(err, formatId), '无法读取媒体信息') };
+      }
     }
     if (formatId === 'pdf') {
       try {

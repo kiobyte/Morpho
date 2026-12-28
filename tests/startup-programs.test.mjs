@@ -199,6 +199,35 @@ describe('The programs on this computer at startup', () => {
     }
   });
 
+  it('never accepts interrupted, truncated or malformed probes as a file with no tracks', async () => {
+    const { readProbe } = await import('../dist-server/server/engines/probe.js');
+    const { probeMediaMetadata } = await import('../dist-server/server/engines/mediaEngine.js');
+    const { probeStreams } = await import('../dist-server/server/engines/mediaStreams.js');
+    for (const inspect of [probeMediaMetadata, probeStreams, path => readProbe(path, 'merge')]) {
+      for (const [code, signal] of [[null, 'SIGTERM'], [1, null]]) {
+        const before = started.length;
+        const check = assert.rejects(inspect('slow.wav'), /超时/);
+        const child = await until(() => started.slice(before).find(probe));
+        child.stdout.emit('data', Buffer.from('{"streams":[]}'));
+        child.kill();
+        child.ended = true;
+        child.emit('close', code, signal);
+        await check;
+      }
+      for (const json of ['{"streams":', '{}', '{"streams":[null]}', '{"streams":[{}]}']) {
+        const check = assert.rejects(inspect('bad.wav'), /无效数据/);
+        await answer(probe, json);
+        await check;
+      }
+    }
+    const interrupted = assert.rejects(probeStreams('lost.wav'), /意外退出/);
+    await answer(probe, '{"streams":[]}', null);
+    await interrupted;
+    const damaged = assert.rejects(probeStreams('broken.wav'), /损坏/);
+    await answer(probe, '{"streams":[]}', 1);
+    await damaged;
+  });
+
   it('offers to install a program only once it is known to be missing', async () => {
     globalThis.window ??= new EventTarget();
     const { Tools } = await tsImport('../src/views/Settings.tsx', import.meta.url);

@@ -200,6 +200,10 @@ const ENGLISH: Record<string, string> = {
 
   // Archives
   '这个压缩包用了少见的压缩方法，解不开': 'This archive uses a rare way of packing that cannot be unpacked here',
+  '读取媒体信息超时': 'Reading media information timed out',
+  '读取媒体信息时进程意外退出': 'The media probe stopped unexpectedly',
+  '媒体探测程序返回了无效数据': 'The media probe returned invalid data',
+  '无法读取媒体信息': 'Could not read media information',
   '压缩包验证超时，文件仍处于锁定状态': 'Archive verification timed out. The file remains locked.',
   '压缩包内容未通过验证': 'Could not verify the contents of the archive',
   '密码不正确': 'Incorrect password',

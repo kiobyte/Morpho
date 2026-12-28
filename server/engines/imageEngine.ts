@@ -13,6 +13,8 @@ import { cameraPhoto } from './cameraRaw.js';
 import { computeCropRect, parseCropAspectRatio } from './cropRatio.js';
 import { ConversionCancelledError, probeMediaMetadata, runFfmpeg } from './mediaEngine.js';
 import { addOriginalJpegPage, pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
+import { MissingToolError } from './missingTool.js';
+import { ProbeError } from './probe.js';
 import { photoshopSize, photoshopToTiff } from './photoshop.js';
 import { readTextFile, startOf } from './textDecoding.js';
 
@@ -495,7 +497,8 @@ export async function probeImageMetadata(
       hasAlpha: meta.hasAlpha,
       pages: meta.pages,
     };
-  } catch {
+  } catch (err) {
+    if (err instanceof ProbeError || err instanceof MissingToolError) throw err;
     return { format: sourceFormat.toUpperCase() };
   }
 }

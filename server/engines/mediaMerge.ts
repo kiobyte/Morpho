@@ -12,8 +12,7 @@ import {
 } from './mediaEngine.js';
 import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, probeStreams, type MediaStream } from './mediaStreams.js';
 import { plainFailure } from './plainFailure.js';
-import { startProgram } from './startProgram.js';
-import { resolveFfprobeCommand } from './ffmpegLocator.js';
+import { readProbe } from './probe.js';
 
 export interface MediaMergeInput {
   filePath: string;
@@ -44,30 +43,13 @@ const DECISIVE = [
   ...['sample_fmt', 'sample_rate', 'channels', 'channel_layout', 'extradata_hash'],
 ];
 
-function probeRaw(filePath: string): Promise<Array<Record<string, any>>> {
-  return new Promise((resolve) => {
-    const args = ['-v', 'quiet', '-print_format', 'json', '-show_data_hash', 'md5', '-show_streams', filePath];
-    const proc = startProgram(resolveFfprobeCommand(), args, { timeout: 20_000 });
-    const chunks: Buffer[] = [];
-    proc.stdout.on('data', (d: Buffer) => chunks.push(d));
-    proc.on('error', () => resolve([]));
-    proc.on('close', () => {
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8')).streams ?? []);
-      } catch {
-        resolve([]);
-      }
-    });
-  });
-}
-
 const fraction = (text: unknown): number => {
   const [n, d] = String(text ?? '').split(/[/:]/).map(Number);
   return n > 0 && d > 0 ? n / d : 0;
 };
 
 async function look(input: MediaMergeInput, isVideo: boolean): Promise<Clip> {
-  const [streams, raw, meta] = await Promise.all([probeStreams(input.filePath), probeRaw(input.filePath), probeMediaMetadata(input.filePath)]);
+  const [streams, { streams: raw }, meta] = await Promise.all([probeStreams(input.filePath), readProbe(input.filePath, 'merge'), probeMediaMetadata(input.filePath)]);
   const picture = isVideo ? (streams.find((s) => s.type === 'video' && !s.isCover && s.isDefault) ?? streams.find((s) => s.type === 'video' && !s.isCover)) : undefined;
   const sound = streams.find((s) => s.type === 'audio' && s.isDefault) ?? streams.find((s) => s.type === 'audio');
   if (streams.length === 0) throw new Error(`“${input.originalName}”已损坏或不完整，读不出内容`);

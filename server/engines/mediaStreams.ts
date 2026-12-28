@@ -1,6 +1,4 @@
-import { startProgram, versionOf } from './startProgram.js';
-import { resolveFfprobeCommand } from './ffmpegLocator.js';
-import { MissingToolError } from './missingTool.js';
+import { readProbe } from './probe.js';
 
 export interface MediaStream {
   index: number;
@@ -40,42 +38,26 @@ function audioDepth(stream: Record<string, unknown>): Pick<MediaStream, 'bitDept
 }
 
 export async function probeStreams(filePath: string): Promise<MediaStream[]> {
-  const json = await new Promise<string>((resolve, reject) => {
-    const proc = startProgram(resolveFfprobeCommand(), ['-v', 'quiet', '-print_format', 'json', '-show_streams', filePath], {
-      windowsHide: true,
-      timeout: 20_000,
-    });
-    const chunks: Buffer[] = [];
-    proc.stdout.on('data', (d: Buffer) => chunks.push(d));
-    // Without this a file with sound would be reported as one without
-    proc.on('error', (err: NodeJS.ErrnoException) => reject(new MissingToolError('ffmpeg', err.code !== 'ENOENT')));
-    proc.on('close', () => resolve(Buffer.concat(chunks).toString('utf-8')));
+  const { streams } = await readProbe(filePath, 'streams');
+  return streams.map((s) => {
+    const codec = String(s.codec_name ?? 'unknown');
+    const language = s.tags?.language && s.tags.language !== 'und' ? s.tags.language : '';
+    const codecLabel = codec === 'subrip' ? 'SRT' : codec.toUpperCase();
+    const name = [s.tags?.title, language].filter(Boolean).join(' ');
+    return {
+      index: Number(s.index),
+      type: String(s.codec_type ?? ''),
+      codec,
+      isCover: Boolean(s.disposition?.attached_pic),
+      isDefault: Boolean(s.disposition?.default),
+      label: name ? `${name} (${codecLabel})` : codecLabel,
+      ...(Number(s.duration) > 0 ? { duration: Number(s.duration) } : {}),
+      ...((s.side_data_list ?? []).some((d: Record<string, unknown>) => Number(d.rotation ?? 0) % 360 !== 0) ? { isTurned: true } : {}),
+      ...(['smpte2084', 'arib-std-b67'].includes(s.color_transfer) ? { hdr: s.color_transfer } : {}),
+      ...(/^(yuva|gbrap|rgba|bgra|argb|abgr|pal8|ya)/.test(s.pix_fmt ?? '') ? { isTransparent: true } : {}),
+      ...(s.codec_type === 'audio' ? audioDepth(s) : {}),
+    };
   });
-  if (!json.trim() && !(await versionOf(resolveFfprobeCommand()))) throw new MissingToolError('ffmpeg', true);
-  try {
-    const streams = (JSON.parse(json).streams ?? []) as Array<Record<string, any>>;
-    return streams.map((s) => {
-      const codec = String(s.codec_name ?? 'unknown');
-      const language = s.tags?.language && s.tags.language !== 'und' ? s.tags.language : '';
-      const codecLabel = codec === 'subrip' ? 'SRT' : codec.toUpperCase();
-      const name = [s.tags?.title, language].filter(Boolean).join(' ');
-      return {
-        index: Number(s.index),
-        type: String(s.codec_type ?? ''),
-        codec,
-        isCover: Boolean(s.disposition?.attached_pic),
-        isDefault: Boolean(s.disposition?.default),
-        label: name ? `${name} (${codecLabel})` : codecLabel,
-        ...(Number(s.duration) > 0 ? { duration: Number(s.duration) } : {}),
-        ...((s.side_data_list ?? []).some((d: Record<string, unknown>) => Number(d.rotation ?? 0) % 360 !== 0) ? { isTurned: true } : {}),
-        ...(['smpte2084', 'arib-std-b67'].includes(s.color_transfer) ? { hdr: s.color_transfer } : {}),
-        ...(/^(yuva|gbrap|rgba|bgra|argb|abgr|pal8|ya)/.test(s.pix_fmt ?? '') ? { isTransparent: true } : {}),
-        ...(s.codec_type === 'audio' ? audioDepth(s) : {}),
-      };
-    });
-  } catch {
-    return [];
-  }
 }
 
 const TEXT_SUBTITLES = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);

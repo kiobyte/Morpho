@@ -1,3 +1,4 @@
+import { readProbe } from './probe.js';
 import { MissingToolError } from './missingTool.js';
 import { startProgram, versionOf } from './startProgram.js';
 import fs from 'node:fs/promises';
@@ -9,7 +10,6 @@ import { Detection } from './detection.js';
 import {
   resolveBinaryWithSource,
   resolveFfmpegCommand,
-  resolveFfprobeCommand,
   type FfmpegSourceKind,
 } from './ffmpegLocator.js';
 import { REMUX_TARGETS, fitAudioBitrate, fitSampleRate, videoCodecsFor } from '../../shared/mediaLimits.js';
@@ -186,51 +186,32 @@ async function findHardwareEncoders(): Promise<HardwareEncoderInfo[]> {
   return found;
 }
 
-/** A file on a slow share takes its time, but a program that never ends must not hold up everything. */
-const PROBE_TIME_LIMIT_MS = 20_000;
-
 export async function probeMediaMetadata(filePath: string): Promise<FileMetadata | undefined> {
-  return new Promise((resolve) => {
-    const proc = startProgram(
-      resolveFfprobeCommand(),
-      ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath],
-      { windowsHide: true, timeout: PROBE_TIME_LIMIT_MS }
-    );
-    let out = '';
-    proc.stdout.on('data', (d) => (out += d.toString()));
-    proc.on('error', () => resolve(undefined));
-    proc.on('close', (code) => {
-      if (code !== 0 || !out.trim()) return resolve(undefined);
-      try {
-        const parsed = JSON.parse(out);
-        const streams: Array<Record<string, unknown>> = parsed.streams || [];
-        const vStream = streams.find((s) => s.codec_type === 'video');
-        const aStream = streams.find((s) => s.codec_type === 'audio');
-        const fmt = parsed.format || {};
+  const parsed = await readProbe(filePath, 'metadata');
+  if (!parsed) return undefined;
+  const { streams } = parsed;
+  const vStream = streams.find((s) => s.codec_type === 'video');
+  const aStream = streams.find((s) => s.codec_type === 'audio');
+  const fmt = parsed.format || {};
 
-        let fps: number | undefined;
-        if (typeof vStream?.avg_frame_rate === 'string' && vStream.avg_frame_rate.includes('/')) {
-          const [n, d] = vStream.avg_frame_rate.split('/').map(Number);
-          if (d > 0) fps = Math.round((n / d) * 100) / 100;
-        }
+  let fps: number | undefined;
+  if (typeof vStream?.avg_frame_rate === 'string' && vStream.avg_frame_rate.includes('/')) {
+    const [n, d] = vStream.avg_frame_rate.split('/').map(Number);
+    if (d > 0) fps = Math.round((n / d) * 100) / 100;
+  }
 
-        resolve({
-          width: vStream?.width ? Number(vStream.width) : undefined,
-          height: vStream?.height ? Number(vStream.height) : undefined,
-          duration: fmt.duration ? Math.round(Number(fmt.duration) * 100) / 100 : undefined,
-          fps,
-          videoCodec: typeof vStream?.codec_name === 'string' ? vStream.codec_name.toUpperCase() : undefined,
-          audioCodec: typeof aStream?.codec_name === 'string' ? aStream.codec_name.toUpperCase() : undefined,
-          bitrate: fmt.bit_rate ? Math.round(Number(fmt.bit_rate) / 1000) : undefined,
-          sampleRate: aStream?.sample_rate ? Number(aStream.sample_rate) : undefined,
-          channels: aStream?.channels ? Number(aStream.channels) : undefined,
-          format: typeof fmt.format_name === 'string' ? fmt.format_name.split(',')[0].toUpperCase() : undefined,
-        });
-      } catch {
-        resolve(undefined);
-      }
-    });
-  });
+  return {
+    width: vStream?.width ? Number(vStream.width) : undefined,
+    height: vStream?.height ? Number(vStream.height) : undefined,
+    duration: fmt.duration ? Math.round(Number(fmt.duration) * 100) / 100 : undefined,
+    fps,
+    videoCodec: typeof vStream?.codec_name === 'string' ? vStream.codec_name.toUpperCase() : undefined,
+    audioCodec: typeof aStream?.codec_name === 'string' ? aStream.codec_name.toUpperCase() : undefined,
+    bitrate: fmt.bit_rate ? Math.round(Number(fmt.bit_rate) / 1000) : undefined,
+    sampleRate: aStream?.sample_rate ? Number(aStream.sample_rate) : undefined,
+    channels: aStream?.channels ? Number(aStream.channels) : undefined,
+    format: typeof fmt.format_name === 'string' ? fmt.format_name.split(',')[0].toUpperCase() : undefined,
+  };
 }
 
 function parseTimeSeconds(str: string): number {
