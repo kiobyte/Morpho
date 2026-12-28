@@ -1427,7 +1427,7 @@ listenToApp('mutabo:quick-overlay-open-in-main', (_ev, paths: string[]) => {
 });
 
 listenToApp('mutabo:quick-overlay-converted', (_ev, data) => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  if (!historyPaused && mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('mutabo:quick-converted', data);
   }
 });

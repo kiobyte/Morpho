@@ -176,6 +176,8 @@ export function QuickOverlay() {
         const data = (await res.json()) as { result?: ConversionResult; error?: string };
         if (!data.result) throw new Error(data.error);
         outcome[i] = data.result;
+        // Privacy settings can change while other files are still converting.
+        window.mutaboDesktop?.quickOverlayNotifyConverted({ files: [file], results: [data.result] });
       } catch (err) {
         // The other files can still be fine
         if (!stopped) state.failed.push({ file, reason: said(reasonOf(err, tr('没有转成', 'Could not be converted'))) });
@@ -192,9 +194,6 @@ export function QuickOverlay() {
 
     state.finished = true;
     state.results = outcome.filter((r) => r !== undefined);
-    if (state.results.length > 0) {
-      window.mutaboDesktop?.quickOverlayNotifyConverted({ files: jobs.filter((_, i) => outcome[i]).map((j) => j.file), results: state.results });
-    }
     if (!onScreen() && !stopped) {
       const { title, detail } = summary(state);
       new Notification(title, { body: detail });
