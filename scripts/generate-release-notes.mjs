@@ -1,20 +1,29 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const [releaseDir = 'release', outputPath = 'release/release-notes.md'] = process.argv.slice(2);
 
 const resolvedReleaseDir = path.resolve(releaseDir);
-const entries = await fs.readdir(resolvedReleaseDir);
-const releaseFiles = entries
-  .filter((name) => /^Mutabo-.*\.(exe|zip)$/i.test(name))
-  .sort((a, b) => {
-    const rank = (n) => (/Setup.*\.exe$/i.test(n) ? 0 : /Portable.*\.exe$/i.test(n) ? 1 : 2);
-    return rank(a) - rank(b) || a.localeCompare(b);
-  });
-
+const { version } = JSON.parse(await fs.readFile('package.json', 'utf8'));
+const releaseFiles = [
+  `Mutabo-Setup-${version}-win-x64.exe`,
+  `Mutabo-Portable-${version}-win-x64.exe`,
+  `Mutabo-Portable-${version}-win-x64.zip`,
+];
+const entries = (await fs.readdir(resolvedReleaseDir)).filter(name => /^Mutabo-.*\.(exe|zip)$/i.test(name));
+assert.deepEqual(entries.sort(), [...releaseFiles].sort(), 'Expected exactly the Setup EXE, Portable EXE and Portable ZIP for ' + version);
+const hashes = [];
 const fileRows = [];
 for (const name of releaseFiles) {
-  const stat = await fs.stat(path.join(resolvedReleaseDir, name));
+  const file = path.join(resolvedReleaseDir, name);
+  const stat = await fs.lstat(file);
+  assert.ok(stat.isFile() && stat.size > 0, 'Missing or empty release file: ' + name);
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  hashes.push(`${hash.digest('hex')}  ${name}`);
   const sizeMB = (stat.size / (1024 * 1024)).toFixed(1);
   const label = /Setup.*\.exe$/i.test(name)
     ? '安装版（推荐），可以自选安装位置，带桌面和开始菜单快捷方式'
@@ -26,12 +35,8 @@ for (const name of releaseFiles) {
   fileRows.push(`- **\`${name}\`**（${sizeMB} MB）：${label}`);
 }
 
-let checksums = '';
-try {
-  checksums = (await fs.readFile(path.join(resolvedReleaseDir, 'SHA256SUMS.txt'), 'utf-8')).trim();
-} catch {
-  checksums = '(checksums unavailable)';
-}
+const checksums = hashes.join('\n');
+await fs.writeFile(path.join(resolvedReleaseDir, 'SHA256SUMS.txt'), checksums + '\n', 'utf8');
 
 const markdown = `在自己的电脑上转换文件：图片、视频、音频、文档、表格、压缩包，90 种格式。文件不上传，没有账号，没有广告。
 
