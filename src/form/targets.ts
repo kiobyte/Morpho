@@ -18,7 +18,7 @@ function rulesFor(source: string, category: FormatCategory): Rule[] {
     return [
       [tr('常用图片', 'Everyday pictures'), oneOf('webp', 'png', 'jpg', 'avif', 'gif', 'ico')],
       [tr('印刷和专业', 'Print and professional'), oneOf('tiff', 'bmp', 'tga', 'ppm', 'qoi', 'jp2')],
-      [tr('PDF 和 SVG', 'PDF and SVG'), oneOf('pdf', 'svg')],
+      [tr('文档和矢量', 'Document and vector'), oneOf('pdf', 'svg')],
       [tr('认出图里的文字', 'Read the text in it'), oneOf('txt', 'md', 'docx')],
       [tr('视频和动图', 'Video and animation'), oneOf('mp4', 'webm', 'mov', 'mkv', 'apng')],
     ];

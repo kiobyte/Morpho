@@ -321,17 +321,6 @@ export function App() {
           onToggleTheme={toggleTheme}
         />
         <Notices list={conv.capabilities?.notices ?? []} />
-        {conv.prefsError && <p role="alert" className="relative z-10 bg-sheet px-4 py-1 text-center text-[13px] text-warn">{conv.prefsError}</p>}
-        {conv.historyError && (
-          <div role="alert" className="relative z-10 flex shrink-0 items-center justify-center gap-2 bg-sheet px-4 py-1 text-[13px] text-warn">
-            <WarningCircle size={18} className="shrink-0" />
-            <span className="break-words">{conv.historyError}</span>
-            {conv.canRetryHistory && <button type="button" className="btn btn-quiet shrink-0" onClick={conv.retryHistory}>{tr('重试', 'Retry')}</button>}
-            {conv.historyUnreadable && page !== 'history' && (
-              <button type="button" className="btn btn-quiet shrink-0" onClick={() => setPage('history')}>{tr('管理记录', 'Manage history')}</button>
-            )}
-          </div>
-        )}
         <main tabIndex={-1} className="relative min-h-0 flex-1 outline-none">
           <ErrorBoundary resetKey={page}>
             <div key={page} className="h-full">

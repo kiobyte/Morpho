@@ -18,7 +18,6 @@ import { askCapabilities } from '../utils/capabilities';
 import { readFiles, type List, type Picked } from '../utils/readFiles';
 import { reasonOf } from '../utils/reason';
 import { runJob } from '../utils/live';
-import { useHistory, type HistoryRecord } from './useHistory';
 import { soundEngine } from '../utils/soundEngine';
 
 export interface ToastMessage {
@@ -28,11 +27,13 @@ export interface ToastMessage {
   action?: { label: string; run: () => void };
 }
 
-export { compactHistory, isRecord, type HistoryRecord } from './useHistory';
-
+const HISTORY_LIMIT = 1000;
+/** Text of older results is not kept for the comparison: there is only room for about 5 MB. */
+const HISTORY_WITH_TEXT = 100;
+const HISTORY_STORAGE_KEY = 'mutabo-history-v1';
 const PREFS_STORAGE_KEY = 'mutabo-prefs-v1';
 
-function loadPersistedPrefs(): { outputMode: OutputMode; customOutputDir: string; namingTemplate: string; error?: string } {
+function loadPersistedPrefs(): { outputMode: OutputMode; customOutputDir: string; namingTemplate: string } {
   try {
     const raw = localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return { outputMode: 'source', customOutputDir: '', namingTemplate: DEFAULT_NAMING_TEMPLATE };
@@ -55,16 +56,74 @@ function loadPersistedPrefs(): { outputMode: OutputMode; customOutputDir: string
       customOutputDir: customDir,
       namingTemplate: tpl,
     };
-  } catch (error) {
-    const detail = error instanceof SyntaxError ? tr('设置格式损坏', 'Invalid settings data') : reasonOf(error, String(error));
+  } catch {
+    return { outputMode: 'source', customOutputDir: '', namingTemplate: DEFAULT_NAMING_TEMPLATE };
+  }
+}
+
+function loadPersistedHistory(): HistoryRecord[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(isRecord).slice(0, HISTORY_LIMIT) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a stored entry has everything that the page of the history shows. One that has not would keep the page from opening. */
+export function isRecord(entry: unknown): entry is HistoryRecord {
+  const has = (value: unknown, texts: string[], numbers: string[]): value is Record<string, unknown> =>
+    typeof value === 'object' &&
+    value !== null &&
+    texts.every((key) => typeof (value as Record<string, unknown>)[key] === 'string') &&
+    numbers.every((key) => Number.isFinite((value as Record<string, unknown>)[key]));
+  return (
+    has(entry, ['id', 'uploadId', 'originalName', 'sourceFormat', 'sourceCategory'], ['completedAt']) &&
+    has(entry.result, ['jobId', 'outputName', 'outputFormat', 'outputCategory', 'previewUrl'], ['sourceSize', 'outputSize', 'durationMs']) &&
+    ['string', 'undefined'].includes(typeof entry.result.savedPath) &&
+    (entry.result.warnings === undefined || Array.isArray(entry.result.warnings))
+  );
+}
+
+export function compactHistory(records: HistoryRecord[]): HistoryRecord[] {
+  return records.slice(0, HISTORY_LIMIT).map((r, i) => {
+    const kept = i < HISTORY_WITH_TEXT ? 3000 : 0;
     return {
-      outputMode: 'source', customOutputDir: '', namingTemplate: DEFAULT_NAMING_TEMPLATE,
-      error: tr(`无法读取保存位置和命名设置，请在转换前核对。${detail}`, `Could not load the save location and naming settings. Check them before converting. ${detail}`),
+      ...r,
+      sourceTextSnippet: r.sourceTextSnippet?.slice(0, kept) || undefined,
+      result: {
+        ...r.result,
+        textPreview: r.result.textPreview?.slice(0, kept) || undefined,
+      },
     };
+  });
+}
+
+function persistHistorySafe(records: HistoryRecord[]): void {
+  try {
+    localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(compactHistory(records)));
+  } catch {
+    // Ignore storage quota errors gracefully
   }
 }
 
 export type OutputMode = 'source' | 'default' | 'custom';
+
+export interface HistoryRecord {
+  id: string;
+  uploadId: string;
+  originalName: string;
+  sourceFormat: string;
+  sourceCategory: UploadedFileItem['category'];
+  sourcePreviewUrl?: string;
+  sourceTextSnippet?: string;
+  sourceMetadata?: UploadedFileItem['metadata'];
+  chainFrom?: UploadedFileItem['chainFrom'];
+  result: ConversionResult;
+  completedAt: number;
+}
 
 export function makeDefaultOptions(targetFormat: string, sourceFormat?: string): ConversionOptions {
   if (sourceFormat === 'pdf' && targetFormat === 'pdf') {
@@ -177,8 +236,7 @@ export function useConverter() {
   itemsRef.current = items;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selectedIdRef = useRef<string | null>(null);
-  const { addHistory, ...historyState } = useHistory();
-  const { history } = historyState;
+  const [history, setHistory] = useState<HistoryRecord[]>(() => loadPersistedHistory());
   // Counted, because a second selection can be read while a long one still is
   const [readings, setReadings] = useState(0);
   const uploading = readings > 0;
@@ -212,21 +270,18 @@ export function useConverter() {
 
   const dismissToast = useCallback(() => setToast(null), []);
 
-  const [prefsError, setPrefsError] = useState(initialPrefs.error);
-  const previousPrefs = useRef(initialPrefs);
   useEffect(() => {
-    const previous = previousPrefs.current;
-    if (outputMode === previous.outputMode && customOutputDir === previous.customOutputDir && namingTemplate === previous.namingTemplate) return;
-    const next = { outputMode, customOutputDir, namingTemplate };
-    previousPrefs.current = next;
     try {
-      localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
-      setPrefsError(undefined);
-    } catch (error) {
-      const detail = reasonOf(error, String(error));
-      setPrefsError(tr(`保存位置和命名设置仅本次生效。${detail}`, `Save location and naming settings apply to this session only. ${detail}`));
-    }
+      localStorage.setItem(
+        PREFS_STORAGE_KEY,
+        JSON.stringify({ outputMode, customOutputDir, namingTemplate })
+      );
+    } catch {}
   }, [outputMode, customOutputDir, namingTemplate]);
+
+  useEffect(() => {
+    persistHistorySafe(history);
+  }, [history]);
 
   useEffect(() => {
     if (!toast) return;
@@ -378,7 +433,7 @@ export function useConverter() {
             const problem = failures.get(it.id);
             if (problem) return { ...it, error: problem };
             const now = opened.get(it.id);
-            return now ? { ...it, sensitive: true, locked: false, inspectionError: undefined, previewUrl: now.previewUrl, metadata: now.metadata, error: undefined, status: it.status === 'error' ? 'idle' : it.status } : it;
+            return now ? { ...it, locked: false, inspectionError: undefined, previewUrl: now.previewUrl, metadata: now.metadata, error: undefined, status: it.status === 'error' ? 'idle' : it.status } : it;
           })
         );
         soundEngine.playSnap();
@@ -460,7 +515,6 @@ export function useConverter() {
           parentFormat,
           stage: parentStage + 1,
         });
-        item.sensitive = parentItem?.result?.sensitive || parentHist?.result.sensitive || item.sensitive;
         addItems([item]);
       } catch (err) {
         showToast(reasonOf(err, tr('没能继续转换', 'Could not pick up the result')), 'error');
@@ -634,6 +688,17 @@ export function useConverter() {
     showToast(tr(`清空了 ${items.length} 个文件`, `Took ${plural(items.length, 'file')} off the list`), 'info', { label: tr('撤销', 'Undo'), run: () => void takeBack() });
   }, [addFiles, items, selectedId, showToast, startOver, takeBack]);
 
+  const clearHistory = useCallback(() => {
+    soundEngine.playClick(380);
+    setHistory([]);
+  }, []);
+
+  const removeHistory = useCallback((id: string) => setHistory((prev) => prev.filter((r) => r.id !== id)), []);
+
+  const addHistory = useCallback((records: HistoryRecord[]) => {
+    if (records.length > 0) setHistory((prev) => [...records, ...prev].slice(0, HISTORY_LIMIT));
+  }, []);
+
   /** Results that did not come from the list on the convert page. */
   const recordResults = useCallback(
     (sources: Array<Partial<QuickInspectFile> & { id?: string }>, results: ConversionResult[]) => {
@@ -796,7 +861,7 @@ export function useConverter() {
           throw new Error(data.error || tr('转换失败', 'Conversion failed'));
         }
 
-        const result: ConversionResult = item.sensitive ? { ...data.result, sensitive: true } : data.result;
+        const result: ConversionResult = data.result;
         setItems((prev) =>
           prev.map((it) =>
             it.id === item.id
@@ -814,19 +879,24 @@ export function useConverter() {
               : it
           )
         );
-        addHistory([{
-          id: result.jobId,
-          uploadId: item.id,
-          originalName: item.originalName,
-          sourceFormat: item.sourceFormat,
-          sourceCategory: item.category,
-          sourcePreviewUrl: item.previewUrl,
-          sourceTextSnippet: item.textSnippet,
-          sourceMetadata: item.metadata,
-          chainFrom: item.chainFrom,
-          result,
-          completedAt: Date.now(),
-        }], data.replaced ? replaces : undefined);
+        setHistory((prev) =>
+          [
+            {
+              id: result.jobId,
+              uploadId: item.id,
+              originalName: item.originalName,
+              sourceFormat: item.sourceFormat,
+              sourceCategory: item.category,
+              sourcePreviewUrl: item.previewUrl,
+              sourceTextSnippet: item.textSnippet,
+              sourceMetadata: item.metadata,
+              chainFrom: item.chainFrom,
+              result,
+              completedAt: Date.now(),
+            },
+            ...(data.replaced ? prev.filter((r) => r.id !== replaces) : prev),
+          ].slice(0, HISTORY_LIMIT)
+        );
         return 'done';
       } catch (err) {
         abortControllersRef.current.delete(item.id);
@@ -858,7 +928,7 @@ export function useConverter() {
         return 'failed';
       }
     },
-    [addHistory, customOutputDir, namingTemplate, outputMode]
+    [customOutputDir, namingTemplate, outputMode]
   );
 
   /** Three at a time. Items that are cancelled or removed before their turn are left out. `asked`: by the user, just now. */
@@ -1083,7 +1153,7 @@ export function useConverter() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || tr('PDF 合并失败', 'Could not merge the PDFs'));
-        const result: ConversionResult = targetItems.some((file) => file.sensitive) ? { ...data.result, sensitive: true } : data.result;
+        const result: ConversionResult = data.result;
 
         const record: HistoryRecord = {
           id: result.jobId,
@@ -1099,7 +1169,7 @@ export function useConverter() {
           result,
           completedAt: Date.now(),
         };
-        addHistory([record]);
+        setHistory((prev) => [record, ...prev].slice(0, HISTORY_LIMIT));
         soundEngine.playComplete();
         return record;
       } catch (err) {
@@ -1109,7 +1179,7 @@ export function useConverter() {
         setPdfToolboxBusy(null);
       }
     },
-    [addHistory, customOutputDir, items, outputMode, showToast, stillReading]
+    [customOutputDir, items, outputMode, showToast, stillReading]
   );
 
   const combineImagesToPdf = useCallback(
@@ -1149,7 +1219,7 @@ export function useConverter() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || tr('图片没能合成 PDF', 'Could not make a PDF of the pictures'));
-        const result: ConversionResult = targetItems.some((file) => file.sensitive) ? { ...data.result, sensitive: true } : data.result;
+        const result: ConversionResult = data.result;
 
         const record: HistoryRecord = {
           id: result.jobId,
@@ -1162,7 +1232,7 @@ export function useConverter() {
           result,
           completedAt: Date.now(),
         };
-        addHistory([record]);
+        setHistory((prev) => [record, ...prev].slice(0, HISTORY_LIMIT));
         soundEngine.playComplete();
         return record;
       } catch (err) {
@@ -1172,7 +1242,7 @@ export function useConverter() {
         setPdfToolboxBusy(null);
       }
     },
-    [addHistory, customOutputDir, items, outputMode, showToast, stillReading]
+    [customOutputDir, items, outputMode, showToast, stillReading]
   );
 
   const mergeMediaItems = useCallback(
@@ -1193,7 +1263,7 @@ export function useConverter() {
         const res = await runJob('/api/media/merge', jobId, body, onProgress, controller.signal);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || failure);
-        const result: ConversionResult = parts.some((file) => file.sensitive) ? { ...data.result, sensitive: true } : data.result;
+        const result: ConversionResult = data.result;
         const [first] = parts;
         const record: HistoryRecord = {
           id: result.jobId,
@@ -1206,7 +1276,7 @@ export function useConverter() {
           result,
           completedAt: Date.now(),
         };
-        addHistory([record]);
+        setHistory((prev) => [record, ...prev].slice(0, HISTORY_LIMIT));
         soundEngine.playComplete();
         return record;
       } catch (err) {
@@ -1217,7 +1287,7 @@ export function useConverter() {
         setPdfToolboxBusy(null);
       }
     },
-    [addHistory, customOutputDir, items, outputMode, showToast, stillReading]
+    [customOutputDir, items, outputMode, showToast, stillReading]
   );
 
   const stopMerging = useCallback(() => {
@@ -1242,8 +1312,7 @@ export function useConverter() {
     selectedId,
     setSelectedId,
     followRef,
-    ...historyState,
-    prefsError,
+    history,
     uploading,
     pdfToolboxBusy,
     toast,
@@ -1274,6 +1343,8 @@ export function useConverter() {
     clearQueue,
     takeBack,
     startOver,
+    clearHistory,
+    removeHistory,
     loadCapabilities,
     refreshCapabilities,
     recordResults,

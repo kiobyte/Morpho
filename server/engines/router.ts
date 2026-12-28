@@ -69,7 +69,6 @@ export interface StoredUpload {
   password?: string;
   /** `filePath` is a copy of the user's PDF without its password, which cannot be made again. */
   opened?: boolean;
-  sensitive?: boolean;
   createdAt: number;
 }
 
@@ -317,7 +316,6 @@ export class ConversionManager {
         requireCurrent();
         Object.assign(upload, { password, locked: false, metadata: { ...upload.metadata, entries: verified.entries } });
       }
-      upload.sensitive = true;
       delete upload.inspectionError;
     } catch (err) {
       if (err instanceof LockedFileError) return null;
@@ -334,9 +332,7 @@ export class ConversionManager {
     const copyPath = path.join(this.uploadsDir, `chain-${nanoid()}${path.extname(out.outputPath)}`);
     await fs.copyFile(out.outputPath, copyPath);
     const sniffed = await sniffFileFormat(copyPath, out.outputName, out.mimeType);
-    const upload = await this.registerUpload(copyPath, out.outputName, sniffed.formatId, out.mimeType, sniffed.detection);
-    upload.sensitive = out.result.sensitive;
-    return upload;
+    return this.registerUpload(copyPath, out.outputName, sniffed.formatId, out.mimeType, sniffed.detection);
   }
 
   cancelJob(jobId: string): boolean {
@@ -622,7 +618,6 @@ export class ConversionManager {
 
       const mimeType = actualDef.mimeTypes[0] || 'application/octet-stream';
       const result: ConversionResult = {
-        sensitive: upload.sensitive,
         jobId,
         outputName,
         outputFormat: actualDef.id,
@@ -802,7 +797,6 @@ export class ConversionManager {
 
       const outputCategory = getCategoryForFormat(res.outputFormat);
       const result: ConversionResult = {
-        sensitive: sources.some((source) => source.sensitive) || undefined,
         jobId,
         outputName,
         outputFormat: res.outputFormat,

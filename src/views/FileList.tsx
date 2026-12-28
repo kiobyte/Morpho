@@ -302,11 +302,6 @@ const RowContent = memo(function RowContent({ item, onRemove }: { item: Uploaded
                   <LockSimple size={13} weight="fill" />
                   {tr('要密码', 'Password')}
                 </span>
-              ) : done && item.result?.warnings?.length ? (
-                <span className="flex items-center gap-1 text-warn" title={item.result.warnings.map(said).join('\n')}>
-                  <Warning size={13} weight="fill" />
-                  {tr('需复核', 'Review')}
-                </span>
               ) : change?.text ? (
                 <span className={change.smaller ? 'font-medium text-good' : 'text-soft'}>{change.text}</span>
               ) : (

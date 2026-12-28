@@ -34,19 +34,6 @@ node dist-server/cli/mutabo.js convert photo.png -t webp
 
 所有命令都可以加 `--json`，输出便于程序读取的结果。失败时退出码不是 0。
 
-### 查看文件和依赖
-
-从 2.6.1 起，`mutabo info photo.jpg --json` 保留原有字段，并返回以下信息。
-
-| 字段 | 含义 |
-| --- | --- |
-| `targets` | 按实际识别出的源格式列出的所有目标，包括本机暂缺组件的目标 |
-| `tools` | 本机的 `ffmpeg`、`7zip`、`ocr` 和 `libreoffice` 是否可用 |
-| `requirements` | 各目标在默认路径下必需的程序。如 `requirements.docx` 对 JPG 输入为 `["ocr"]` |
-| `limitations` | 已知的输出限制。位图转 SVG 会嵌入 PNG，PDF 转 DOCX 只保留文字 |
-
-扫描页、密码、可用编码器和语言包仍取决于具体文件和环境。`formats --json` 中的 `canInput` 和 `canOutput` 表示格式读写能力。脚本还应检查实际转换的退出码和返回的 `warnings` 数组，成功的结果也可能缩小尺寸、超过体积目标或丢失音轨。
-
 ## 转换选项
 
 | 选项 | 作用 |
@@ -54,7 +41,7 @@ node dist-server/cli/mutabo.js convert photo.png -t webp
 | `-t, --to <格式>` | 目标格式，例如 `webp`、`mp4`、`pdf` |
 | `-o, --out <路径>` | 结果的文件名或文件夹，默认放在原文件旁边 |
 | `-q, --quality <1-100>` | 画质，默认 85 |
-| `--target-kb <数字>` | 以指定大小（KB）为目标压缩图片或视频，检查结果警告确认是否达标 |
+| `--target-kb <数字>` | 把图片压到指定大小（KB） |
 | `--crop <比例>` | 裁剪，例如 `1:1`、`16:9` |
 | `--watermark <文字>` | 加文字水印 |
 | `--template <模板>` | 命名模板，例如 `"{name}_{width}x{height}"` |

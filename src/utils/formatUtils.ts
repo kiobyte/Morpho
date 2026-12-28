@@ -82,7 +82,7 @@ const SHORT_TAG: Record<string, { zh: string; en: string }> = {
   ico: { zh: '多尺寸图标', en: 'Icons' },
   tiff: { zh: '印刷归档', en: 'For print' },
   bmp: { zh: '原始位图', en: 'Raw bitmap' },
-  svg: { zh: '可缩放图形', en: 'Scalable graphics' },
+  svg: { zh: '矢量图形', en: 'Vector' },
   tga: { zh: '贴图位图', en: 'Texture' },
   ppm: { zh: '纯像素图', en: 'Netpbm' },
   qoi: { zh: '极速无损', en: 'Fast Lossless' },

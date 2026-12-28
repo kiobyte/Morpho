@@ -3,7 +3,7 @@ import sharp from 'sharp';
 import type { ConversionOptions } from '../../shared/types.js';
 import { convertImage, type ImageConvertResult } from './imageEngine.js';
 import { ConversionCancelledError } from './mediaEngine.js';
-import { ANIMATION_OUTPUTS } from '../../shared/conversionTools.js';
+import { ANIMATION_OUTPUTS } from './imagePrograms.js';
 import { runInOwnProcess } from './ownProcess.js';
 
 /** Encoding effort per pixel, compared with JPEG. */
