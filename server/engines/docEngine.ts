@@ -20,6 +20,8 @@ import {
   detectOcrCapabilities,
   MAX_OCR_PAGES,
   ocrWarnings,
+  pageList,
+  unreadPages,
   type OcrRecognizeResult,
   recognizeImageFile,
   writeOcrOutputDocument,
@@ -701,20 +703,6 @@ async function recognizePdfPages(
   };
 }
 
-/** Which pages, in few words: 2、5-9 */
-function pageList(indexes: number[]): string {
-  const ranges: Array<[number, number]> = [];
-  for (const index of indexes) {
-    const range = ranges.at(-1);
-    if (range && range[1] === index - 1) range[1] = index;
-    else ranges.push([index, index]);
-  }
-  const listed = ranges.slice(0, 8).map(([from, to]) => (from === to ? `${from + 1}` : `${from + 1}-${to + 1}`));
-  return `${listed.join('、')}${ranges.length > listed.length ? '…' : ''}`;
-}
-
-const unreadPages = (indexes: number[]): string => `有 ${indexes.length} 页是图片，没有识别到文字：第 ${pageList(indexes)} 页`;
-
 /** Reads every page from its picture. */
 async function ocrScannedPdfToDocument(
   inputPath: string,
@@ -729,13 +717,11 @@ async function ocrScannedPdfToDocument(
   const maxPages = Math.min(totalPages, MAX_OCR_PAGES);
   const indexes = Array.from({ length: maxPages }, (_, i) => i);
   const { texts, blank, engineUsed, languageUsed, warnings } = await recognizePdfPages(inputPath, indexes, options, tempDir, onProgress, signal);
-  const pages = indexes.map((i) => ({ pageNumber: i + 1, text: texts.get(i) ?? '' }));
+  const pages = indexes.map((i) => ({ pageNumber: i + 1, text: texts.get(i) ?? '', blank: blank.has(i) }));
 
   onProgress?.(92, `正在写成 ${targetFormat.toUpperCase()}`);
   const written = await writeOcrOutputDocument(pages, targetFormat, outputPath, engineUsed, languageUsed);
   onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
-  const unread = indexes.filter((i) => !texts.get(i) && !blank.has(i));
-  if (unread.length > 0 && unread.length < maxPages) warnings.push(unreadPages(unread));
   const note = conversionNote('pdf', targetFormat, 'force');
   written.warnings = ocrWarnings(pages, totalPages, warnings);
   if (note) written.warnings.push(note);

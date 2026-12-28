@@ -7,7 +7,7 @@ import mammoth from 'mammoth';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
 
-import { detectOcrCapabilities, ocrDetection, writeOcrOutputDocument } from '../dist-server/server/engines/ocrEngine.js';
+import { detectOcrCapabilities, ocrDetection, ocrWarnings, writeOcrOutputDocument } from '../dist-server/server/engines/ocrEngine.js';
 import { PdfiumDocument } from '../dist-server/server/engines/pdfiumEngine.js';
 import { ConversionCancelledError } from '../dist-server/server/engines/cancellation.js';
 import { createConverter } from './helpers/convert.mjs';
@@ -167,6 +167,32 @@ describe('Scanned pages', () => {
     assert.equal(typed.text, `${TYPED}\n\nYes`);
     assert.deepEqual(typed.warnings, []);
     assert.match((await c.convert('blank.pdf', await pdfOf([null, null]), 'txt')).warnings.join(), /空白/);
+  });
+
+  it('distinguishes unread pages from blanks and keeps engine and page-limit notices', () => {
+    const unread = { text: '' };
+    const blank = { text: '', blank: true };
+    const warnings = ocrWarnings([{ text: 'one' }, unread, blank, unread, unread], 6, ['engine warning']);
+    assert.equal(warnings[0], 'engine warning');
+    assert.match(warnings[1], /有 3 页.*第 2、4-5 页/);
+    assert.match(warnings[2], /只识别了前 5 页/);
+    assert.deepEqual(ocrWarnings([{ text: 'one' }, blank], 2, []), []);
+    const empty = ocrWarnings([blank, unread], 2, []);
+    assert.equal(empty.length, 1);
+    assert.match(empty[0], /没有识别到任何文字/);
+  });
+
+  it('flags an unread nonblank TIFF page by number without flagging white sheets', async (t) => {
+    if (!hasOcr) return t.skip('No OCR engine is installed');
+    const images = await Promise.all([
+      `<text x="70" y="200" font-size="65" ${bold}>INVOICE 1234</text>`,
+      '<rect x="5" y="15" height="40" width="400"/>',
+      '',
+    ].map(body => sharp(words(900, 440, body)).png().toBuffer()));
+    const tiff = await sharp(images, { join: { animated: true } }).tiff().toBuffer();
+    const { text, warnings } = await c.convert('pages.tiff', tiff, 'txt', { ocrLanguage: 'en' });
+    assert.match(text, /INVOICE/);
+    assert.match(warnings.join(' '), /有 1 页是图片，没有识别到文字：第 2 页/);
   });
 
   it('puts nothing into the file but the text, with headings in its language', async () => {

@@ -334,14 +334,21 @@ export async function ocrImageToDocument(
     // Scanners and fax machines store whole documents in one TIFF
     const totalPages = sourceFormat === 'tiff' ? ((await sharp(source.path).metadata()).pages ?? 1) : 1;
     const pageCount = Math.min(totalPages, MAX_OCR_PAGES);
-    const pages: Array<{ pageNumber: number; text: string }> = [];
+    const pages: Array<{ pageNumber: number; text: string; blank?: boolean }> = [];
     let last: OcrRecognizeResult | undefined;
     const warnings = new Set<string>();
     for (let i = 0; i < pageCount; i++) {
       onProgress?.(25 + Math.round((i / pageCount) * 60), pageCount > 1 ? `正在识别第 ${i + 1}/${pageCount} 页的文字` : '正在识别文字');
       last = await recognizeImageFile(source.path, tempDir, options.ocrLanguage || 'auto', signal, i);
       for (const warning of last.warnings) warnings.add(warning);
-      pages.push({ pageNumber: i + 1, text: last.text });
+      // Match the PDF blank-page threshold. Only inspect a TIFF page again when
+      // the recognizer returned no text and there are other pages to compare.
+      let blank = false;
+      if (pageCount > 1 && !last.text) {
+        const { channels } = await sharp(source.path, { page: i }).stats();
+        blank = channels.every((channel) => channel.max - channel.min < 24);
+      }
+      pages.push({ pageNumber: i + 1, text: last.text, blank });
     }
     const chars = pages.reduce((sum, p) => sum + p.text.length, 0);
     onProgress?.(85, `认出 ${chars} 个字，正在写成 ${targetFormat.toUpperCase()}`);
@@ -354,10 +361,29 @@ export async function ocrImageToDocument(
   }
 }
 
+/** Which pages, in few words: 2、5-9 */
+export function pageList(indexes: number[]): string {
+  const ranges: Array<[number, number]> = [];
+  for (const index of indexes) {
+    const range = ranges.at(-1);
+    if (range && range[1] === index - 1) range[1] = index;
+    else ranges.push([index, index]);
+  }
+  const listed = ranges.slice(0, 8).map(([from, to]) => (from === to ? `${from + 1}` : `${from + 1}-${to + 1}`));
+  return `${listed.join('、')}${ranges.length > listed.length ? '…' : ''}`;
+}
+
+export const unreadPages = (indexes: number[]): string => `有 ${indexes.length} 页是图片，没有识别到文字：第 ${pageList(indexes)} 页`;
+
 /** Everything a reader of the result should know: pages left out, languages missing, nothing found. */
-export function ocrWarnings(pages: Array<{ text: string }>, totalPages: number, fromEngine: string[]): string[] {
+export function ocrWarnings(pages: Array<{ text: string; blank?: boolean }>, totalPages: number, fromEngine: string[]): string[] {
   const warnings = [...fromEngine];
-  if (pages.every((p) => !p.text)) warnings.unshift('没有识别到任何文字，请确认图片清晰、方向正确，并选对了识别语言');
+  if (pages.every((p) => !p.text)) {
+    warnings.unshift('没有识别到任何文字，请确认图片清晰、方向正确，并选对了识别语言');
+  } else {
+    const unread = pages.flatMap((page, i) => !page.text && !page.blank ? [i] : []);
+    if (unread.length) warnings.push(unreadPages(unread));
+  }
   if (pages.length < totalPages) {
     warnings.push(`只识别了前 ${pages.length} 页，共有 ${totalPages} 页；其余页请拆分后再识别`);
   }
