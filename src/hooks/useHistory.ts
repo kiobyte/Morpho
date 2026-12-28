@@ -5,7 +5,10 @@ import { tr } from '../i18n/lang';
 const HISTORY_LIMIT = 1000;
 /** Text of older results is not kept for the comparison: there is only room for about 5 MB. */
 const HISTORY_WITH_TEXT = 100;
-const HISTORY_STORAGE_KEY = 'mutabo-history-v1';
+// 2.6.0 only understands an array and rewrites its key on every launch. Keep the new
+// snapshot separate so a rollback cannot erase it or switch off its privacy policy.
+const HISTORY_STORAGE_KEY = 'mutabo-history-v2';
+const LEGACY_KEY = 'mutabo-history-v1';
 const PAUSE_KEY = 'mutabo-history-paused';
 
 /** Survives a renderer reload, but not a new app session (or a new browser tab). */
@@ -101,7 +104,7 @@ interface Snapshot {
 }
 
 /** Older versions stored a bare array. The policy and all redacted records must change in one write. */
-export function loadHistory(raw = localStorage.getItem(HISTORY_STORAGE_KEY)): Snapshot {
+export function loadHistory(raw = localStorage.getItem(HISTORY_STORAGE_KEY) ?? localStorage.getItem(LEGACY_KEY)): Snapshot {
   if (raw === null) return { records: [], metadataOnly: false };
   const parsed = JSON.parse(raw);
   const { records, metadataOnly } = Array.isArray(parsed) ? { records: parsed, metadataOnly: false } : parsed;
@@ -110,13 +113,26 @@ export function loadHistory(raw = localStorage.getItem(HISTORY_STORAGE_KEY)): Sn
   return { records: compactHistory(valid, metadataOnly), metadataOnly, damaged: valid.length !== records.length };
 }
 
+/** An older app may have recorded more jobs between two runs of this one. */
+function combinedHistory(raw: string | null, legacy: string | null): Snapshot {
+  if (raw === null || legacy === null) return loadHistory(raw ?? legacy);
+  const current = loadHistory(raw);
+  const earlier = loadHistory(legacy);
+  const metadataOnly = current.metadataOnly || earlier.metadataOnly;
+  const known = new Set(current.records.map((r) => r.id));
+  const records = [...current.records, ...earlier.records.filter((r) => !known.has(r.id))];
+  records.sort((a, b) => b.completedAt - a.completedAt);
+  return { records: compactHistory(records, metadataOnly), metadataOnly, damaged: current.damaged || earlier.damaged };
+}
+
 interface State extends Snapshot {
   paused: boolean;
   /** Disk snapshot and IDs changed by this window since its last successful write. */
   raw?: string | null;
+  legacy?: string | null;
   pending?: Set<string>;
   replaced?: Set<string>;
-  issue?: 'read' | 'save' | 'remove' | 'policy' | 'lock';
+  issue?: 'read' | 'save' | 'remove' | 'policy' | 'lock' | 'legacy';
   reason?: string;
 }
 
@@ -133,12 +149,13 @@ function readCurrent(previous?: State): State {
   const replaced = previous?.replaced;
   try {
     const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
-    if (previous && raw === previous.raw) return previous;
-    const disk = loadHistory(raw);
+    const legacy = localStorage.getItem(LEGACY_KEY);
+    if (previous && raw === previous.raw && legacy === previous.legacy) return previous;
+    const disk = combinedHistory(raw, legacy);
     const local = previous?.records.filter((r) => pending?.has(r.id)) ?? [];
     const kept = disk.records.filter((r) => !pending?.has(r.id) && !replaced?.has(r.id));
     const current: State = {
-      raw, paused, pending, replaced, metadataOnly: disk.metadataOnly,
+      raw, legacy, paused, pending, replaced, metadataOnly: disk.metadataOnly,
       records: compactHistory([...local, ...kept], disk.metadataOnly),
     };
     if (disk.damaged) return { ...current, issue: 'read', reason: reason(new SyntaxError()) };
@@ -164,7 +181,7 @@ export function useHistory() {
 
   useEffect(() => {
     const sync = (event: StorageEvent) => {
-      if (event.key === HISTORY_STORAGE_KEY || event.key === null) update(readCurrent(latest.current));
+      if (event.key === HISTORY_STORAGE_KEY || event.key === LEGACY_KEY || event.key === null) update(readCurrent(latest.current));
     };
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);
@@ -190,7 +207,17 @@ export function useHistory() {
       });
       return;
     }
-    update({ ...next, raw });
+    // A quota failure must never delete the only copy. Retire the old data only
+    // after the replacement has reached disk, and report a failed privacy cleanup.
+    if (current.legacy !== null) {
+      try {
+        localStorage.removeItem(LEGACY_KEY);
+      } catch (error) {
+        update({ ...next, raw, legacy: current.legacy, issue: 'legacy', reason: reason(error), paused: sessionPause(true) });
+        return;
+      }
+    }
+    update({ ...next, raw, legacy: null });
   }, [update]);
 
   // A storage event can arrive after another tab has already read the old value. Hold the
@@ -205,6 +232,17 @@ export function useHistory() {
       update({ ...latest.current, paused: sessionPause(true), issue: 'lock', reason: reason(error) });
     }
   }, [update]);
+
+  // A downgrade can leave an additional array of unredacted entries. Apply the
+  // already enabled policy to it on return, even if no new conversion is run.
+  useEffect(() => {
+    if (state.issue || !state.metadataOnly || state.legacy == null) return;
+    void modify((current) => {
+      if (!current.issue && current.metadataOnly && current.legacy != null) {
+        commit(current, current.records, true, 'policy');
+      }
+    });
+  }, [commit, modify, state.issue, state.legacy, state.metadataOnly]);
 
   const addHistory = useCallback((added: HistoryRecord[], replaces?: string) => {
     if (!added.length || latest.current.paused) return;
@@ -221,7 +259,7 @@ export function useHistory() {
   }, [commit, modify, update]);
 
   const retryHistory = useCallback(() => modify((current) => {
-    if (current.issue === 'read' || !current.pending?.size) update(current);
+    if (current.issue === 'read' || (!current.pending?.size && current.issue !== 'legacy')) update(current);
     else commit(current, current.records, current.metadataOnly, 'save');
   }), [commit, modify, update]);
 
@@ -240,6 +278,7 @@ export function useHistory() {
   }), [commit, modify, update]);
 
   const messages = {
+    legacy: tr('旧版记录尚未移除，已暂停记录。请重试。', 'Earlier history could not be removed. Recording paused. Please retry.'),
     lock: tr('无法安全更新记录，已暂停记录。', 'Could not safely update history. Recording paused.'),
     read: tr('无法完整读取原记录。新记录仅暂存于本次会话。', 'Cannot read all of the history. New entries are held in memory only.'),
     save: tr('转换记录未保存，关闭后可能丢失。', 'History was not saved. New entries may be lost on exit.'),
@@ -250,7 +289,7 @@ export function useHistory() {
   return {
     history: state.records, historyPaused: state.paused, metadataOnly: state.metadataOnly,
     historyError: message,
-    historyUnreadable: state.issue === 'read', canRetryHistory: state.issue === 'read' || Boolean(state.pending?.size),
+    historyUnreadable: state.issue === 'read', canRetryHistory: state.issue === 'read' || state.issue === 'legacy' || Boolean(state.pending?.size),
     addHistory, clearHistory, removeHistory, retryHistory, setMetadataOnly, setHistoryPaused,
   };
 }

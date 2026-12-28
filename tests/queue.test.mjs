@@ -47,13 +47,15 @@ describe('Work in the window', () => {
     return state;
   }
 
-  const historyKey = 'mutabo-history-v1';
+  const historyKey = 'mutabo-history-v2';
+  const legacyKey = 'mutabo-history-v1';
   function historyStorage(t, initial) {
     const prior = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
     const storage = {
       raw: initial,
       writes: 0,
       getItem(key) {
+        if (key === legacyKey) return this.legacy ?? null;
         if (key !== historyKey) return null;
         if (this.unreadable) throw new DOMException('read denied', 'SecurityError');
         return this.raw ?? null;
@@ -65,6 +67,11 @@ describe('Work in the window', () => {
         this.raw = data;
       },
       removeItem(key) {
+        if (key === legacyKey) {
+          if (this.legacyBlocked) throw new DOMException('cannot retire old history', 'SecurityError');
+          this.legacy = null;
+          return;
+        }
         if (key !== historyKey) return;
         if (this.blocked) throw new DOMException('cannot remove', 'SecurityError');
         this.raw = null;
@@ -84,6 +91,47 @@ describe('Work in the window', () => {
   });
   const previous = { id: 'prev', uploadId: 'u', originalName: 'a.pdf', sourceFormat: 'pdf', sourceCategory: 'document',
     sourceTextSnippet: 'PRIVATE SOURCE', result: resultOf('prev'), completedAt: 5 };
+
+  it('migrates the old array without exposing a new snapshot to a downgraded app', async (t) => {
+    const storage = historyStorage(t);
+    storage.legacy = JSON.stringify([previous]);
+    const state = await mount(t);
+    assert.equal(state.conv.history[0].sourceTextSnippet, previous.sourceTextSnippet);
+    assert.equal(storage.writes, 0);
+    storage.full = true;
+    await React.act(() => state.conv.setMetadataOnly(true));
+    assert.ok(state.conv.historyError);
+    assert.equal(storage.legacy, JSON.stringify([previous]));
+    storage.full = false;
+    storage.legacyBlocked = true;
+    await React.act(() => state.conv.setMetadataOnly(true));
+    assert.ok(state.conv.historyError && state.conv.canRetryHistory && state.conv.historyPaused);
+    assert.equal(JSON.parse(storage.raw).metadataOnly, true);
+    storage.legacyBlocked = false;
+    await React.act(() => state.conv.retryHistory());
+    assert.equal(storage.legacy, null);
+    assert.ok(!state.conv.historyError && !storage.raw.includes('PRIVATE'));
+    // 2.6.0 writes an empty array on startup and may then add its own jobs.
+    storage.legacy = '[]';
+    await React.act(() => state.conv.retryHistory());
+    assert.equal(state.conv.metadataOnly, true);
+    assert.deepEqual(state.conv.history.map(r => r.id), ['prev']);
+    storage.legacy = JSON.stringify([{ ...previous, id: 'older-app', completedAt: 8 }, previous]);
+    await React.act(() => state.conv.setMetadataOnly(true));
+    assert.deepEqual(state.conv.history.map(r => r.id), ['older-app', 'prev']);
+    assert.ok(!storage.raw.includes('PRIVATE'));
+    assert.equal(storage.legacy, null);
+  });
+
+  it('redacts additional legacy history on return even with no new conversions', async (t) => {
+    const storage = historyStorage(t, JSON.stringify({ records: [], metadataOnly: true }));
+    storage.legacy = JSON.stringify([previous]);
+    const state = await mount(t);
+    assert.equal(state.conv.metadataOnly, true);
+    assert.equal(storage.legacy, null);
+    assert.deepEqual(JSON.parse(storage.raw).records.map(r => r.id), ['prev']);
+    assert.ok(!storage.raw.includes('PRIVATE'));
+  });
 
   it('keeps a finished conversion on quota failure, retries in order and never pretends a failed deletion succeeded', async (t) => {
     const storage = historyStorage(t, JSON.stringify([previous]));

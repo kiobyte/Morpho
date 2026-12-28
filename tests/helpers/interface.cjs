@@ -253,7 +253,7 @@ async function checkHistoryAudio(main, work, ui) {
 }
 
 async function checkHistoryPrivacy(main, { run, click, wait, find }) {
-  const key = 'mutabo-history-v1';
+  const key = 'mutabo-history-v2';
   const stored = `localStorage.getItem('${key}')`;
   const before = await run(stored);
   assert.ok(JSON.parse(before).records.length > 0);
