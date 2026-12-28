@@ -36,6 +36,7 @@ const WINDOWS_MIN_MAX_DIMENSION = 2600;
 
 export interface OcrRecognizeResult {
   text: string;
+  blank?: boolean;
   lines: string[];
   engineUsed: string;
   languageUsed: string;
@@ -229,26 +230,32 @@ async function recognizeTile(
   return res.stdout.replace(/\r\n/g, '\n').replace(/\f/g, '\n');
 }
 
-/** `page` counts from 0 and only matters for formats that hold several pages. */
+/** Pass a zero-based page number for a multipage image to distinguish blank from unread pages. */
 export async function recognizeImageFile(
   imagePath: string,
   tempDir: string,
   language: OcrLanguage = 'auto',
   signal?: AbortSignal,
-  page = 0
+  page?: number
 ): Promise<OcrRecognizeResult> {
   const { caps, code, warning } = await resolveRecognizer(language);
   const tempFiles: string[] = [];
   try {
     const texts: string[] = [];
-    for (const tile of await prepareOcrTiles(imagePath, page, caps.maxDimension, tempDir, tempFiles)) {
+    const { whole, tiles } = await prepareOcrTiles(imagePath, page ?? 0, caps.maxDimension, tempDir, tempFiles);
+    for (const tile of tiles) {
       if (signal?.aborted) throw new ConversionCancelledError();
       const text = joinEastAsianText(await recognizeTile(tile, caps.engine, code, signal)).trim();
       if (text) texts.push(text);
     }
     const text = texts.join('\n');
+    // Check the whole flattened 8-bit page used for OCR, including when the source
+    // is 16-bit or the recognizer needed several tiles. Ignore near-white scanner noise.
+    const blank = page !== undefined && !text &&
+      (await sharp(whole).stats()).channels.every((channel) => channel.max - channel.min < 24);
     return {
       text,
+      blank,
       lines: text
         .split('\n')
         .map((l) => l.trim())
@@ -339,16 +346,9 @@ export async function ocrImageToDocument(
     const warnings = new Set<string>();
     for (let i = 0; i < pageCount; i++) {
       onProgress?.(25 + Math.round((i / pageCount) * 60), pageCount > 1 ? `正在识别第 ${i + 1}/${pageCount} 页的文字` : '正在识别文字');
-      last = await recognizeImageFile(source.path, tempDir, options.ocrLanguage || 'auto', signal, i);
+      last = await recognizeImageFile(source.path, tempDir, options.ocrLanguage || 'auto', signal, pageCount > 1 ? i : undefined);
       for (const warning of last.warnings) warnings.add(warning);
-      // Match the PDF blank-page threshold. Only inspect a TIFF page again when
-      // the recognizer returned no text and there are other pages to compare.
-      let blank = false;
-      if (pageCount > 1 && !last.text) {
-        const { channels } = await sharp(source.path, { page: i }).stats();
-        blank = channels.every((channel) => channel.max - channel.min < 24);
-      }
-      pages.push({ pageNumber: i + 1, text: last.text, blank });
+      pages.push({ pageNumber: i + 1, text: last.text, blank: last.blank });
     }
     const chars = pages.reduce((sum, p) => sum + p.text.length, 0);
     onProgress?.(85, `认出 ${chars} 个字，正在写成 ${targetFormat.toUpperCase()}`);

@@ -306,7 +306,8 @@ describe('Text recognition', () => {
     const lines = Array.from({ length: 100 }, (_, i) => `<rect x="30" y="${i * 60 + 10}" width="${300 + ((i * 37) % 400)}" height="34"/>`);
     const file = path.join(converter.work, 'long.png');
     await sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="6000">${lines.join('')}</svg>`)).png().toFile(file);
-    const tiles = await prepareOcrTiles(file, 0, 2600, converter.work, []);
+    const { whole, tiles } = await prepareOcrTiles(file, 0, 2600, converter.work, []);
+    assert.equal((await sharp(whole).metadata()).height, 6000);
     let total = 0;
     for (const tile of tiles) {
       const { data, info } = await sharp(tile).greyscale().raw().toBuffer({ resolveWithObject: true });

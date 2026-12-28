@@ -188,11 +188,15 @@ describe('Scanned pages', () => {
       `<text x="70" y="200" font-size="65" ${bold}>INVOICE 1234</text>`,
       '<rect x="5" y="15" height="40" width="400"/>',
       '',
-    ].map(body => sharp(words(900, 440, body)).png().toBuffer()));
-    const tiff = await sharp(images, { join: { animated: true } }).tiff().toBuffer();
-    const { text, warnings } = await c.convert('pages.tiff', tiff, 'txt', { ocrLanguage: 'en' });
-    assert.match(text, /INVOICE/);
-    assert.match(warnings.join(' '), /有 1 页是图片，没有识别到文字：第 2 页/);
+      '<rect x="16" y="34" width="14" height="14" fill="#fefefe"/>',
+    ].map(body => sharp(words(900, 440, body)).removeAlpha().png().toBuffer()));
+    for (const space of ['srgb', 'grey16', 'rgb16']) {
+      const tiff = await sharp(images, { join: { animated: true } }).toColourspace(space).tiff({ compression: 'lzw' }).toBuffer();
+      assert.equal((await sharp(tiff).metadata()).depth, space === 'srgb' ? 'uchar' : 'ushort');
+      const { text, warnings } = await c.convert('pages.tiff', tiff, 'txt', { ocrLanguage: 'en' });
+      assert.match(text, /INVOICE/);
+      assert.match(warnings.join(' '), /有 1 页是图片，没有识别到文字：第 2 页/, space);
+    }
   });
 
   it('puts nothing into the file but the text, with headings in its language', async () => {
