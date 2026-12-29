@@ -43,6 +43,8 @@ Nothing is uploaded. No account, no ads.
 | ![Picking a format](docs/images/en/choose.webp) | ![Comparing the result](docs/images/en/compare.webp) |
 | **The quick wheel opens around the selected files** | **Pipelines do several steps in one go** |
 | ![The quick wheel](docs/images/en/wheel.webp) | ![A pipeline](docs/images/en/pipeline.webp) |
+| **Squeeze a video to the size you choose** | **90 formats: click one to see what it can become** |
+| ![A video of 25 MB at most](docs/images/en/video.webp) | ![The supported formats](docs/images/en/formats.webp) |
 
 ## Download
 

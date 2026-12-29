@@ -43,6 +43,8 @@
 | ![选格式](docs/images/choose.webp) | ![对比结果](docs/images/compare.webp) |
 | **快转盘，围着选中的文件展开** | **流水线，几步连起来一次做完** |
 | ![快转盘](docs/images/wheel.webp) | ![流水线](docs/images/pipeline.webp) |
+| **把视频压到指定的大小** | **90 种格式，点一个看能变成什么** |
+| ![把视频压到 25 MB 以内](docs/images/video.webp) | ![支持的格式](docs/images/formats.webp) |
 
 ## 下载
 
