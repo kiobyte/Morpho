@@ -62,7 +62,7 @@ function addSetting(section: Record<string, unknown>, key: string, value: string
   else section[key] = [earlier, value];
 }
 
-const unquote = (text: string) => (/^(["']).*\1$/.test(text) && text.length > 1 ? text.slice(1, -1) : text);
+const unquote = (text: string) => (/^(["']).*\1$/s.test(text) && text.length > 1 ? text.slice(1, -1) : text);
 
 // Only opt in to escapes on files we wrote that way. Ordinary quoted INI
 // values such as "C:\new\test" must keep their literal backslashes.
@@ -84,7 +84,7 @@ function parseIni(text: string): Record<string, unknown> {
       section = (result[name] ??= newSection()) as Record<string, unknown>;
       continue;
     }
-    const [, key, value] = line.match(/^(.*?)\s*(?:=|:(?=\s|$))\s*(.*)$/) ?? [];
+    const [, key, value] = line.match(/^(.*?)\s*(?:=|:(?=\s|$))\s*(.*)$/s) ?? [];
     if (key) addSetting(section, key, escaped && value.startsWith('"') ? JSON.parse(value) : unquote(value));
     else if (key === undefined) addSetting(section, line, null); // a switch such as "skip-networking"
   }
@@ -94,14 +94,18 @@ function parseIni(text: string): Record<string, unknown> {
 function stringifyIni(data: unknown): string {
   const obj = isRecord(data) ? data : { items: data };
   let escaped = false;
-  const checkKey = (key: string) => {
-    if (/[\r\n]/.test(key)) throw new Error('INI 的键名和分区名不能包含换行符');
+  const checkKey = (key: string, section = false) => {
+    if (/[\r\n\u2028\u2029]/.test(key)) throw new Error('INI 的键名和分区名不能包含换行符');
+    // A comment, section header or separator would change which setting gets read.
+    if (!key || key.trim() !== key || /[\x00-\x1f]/.test(key) || (!section && /^(?:[;#]|\[)|=|:(?=\s|$)/.test(key))) {
+      throw new Error('INI 无法保留这个键名或分区名，请修改名称或使用 JSON');
+    }
   };
   const formatValue = (value: unknown): string => {
     const text = typeof value === 'object' ? toJson(value) : String(value);
-    if (!/[\r\n]|^[\s"']|[\s"']$/.test(text)) return text;
+    if (!/[\x00-\x1f\u2028\u2029]|^[\s"']|[\s"']$/.test(text)) return text;
     escaped = true;
-    return JSON.stringify(text);
+    return JSON.stringify(text).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
   };
   const lines = (settings: Record<string, unknown>) =>
     Object.entries(settings).flatMap(([key, value]) => {
@@ -111,7 +115,7 @@ function stringifyIni(data: unknown): string {
     });
   const sections = Object.entries(obj).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]));
   const root = lines(Object.fromEntries(Object.entries(obj).filter(([, value]) => !isRecord(value))));
-  for (const [name] of sections) checkKey(name);
+  for (const [name] of sections) checkKey(name, true);
   const body = [
     ...(root.length > 0 ? [root.join('\n')] : []),
     ...sections.map(([name, settings]) => [`[${name}]`, ...lines(settings)].join('\n')),

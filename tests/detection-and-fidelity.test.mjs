@@ -432,14 +432,18 @@ describe('Data and code', () => {
     const fields = {
       message: 'first\nsecond', code: '00123', property: 'line\r\n\r\n[section]\nx=y',
       list: ['foo\r"bar"', ' empty '], path: 'C:\\new\\test', section: { item: 'a\nb', literal: '\\n' },
+      unicode: 'a\nb\u2028c\u2029d', control: 'left\u0000right',
     };
     const ini = await convert('notes.json', JSON.stringify(fields), 'ini');
-    assert.doesNotMatch(ini, /^(second|x=y)$/m);
+    assert.doesNotMatch(ini, /^(second|x=y)$|[\u2028\u2029\x00]/m);
     assert.deepEqual(JSON.parse(await convert('notes.ini', ini, 'json')), fields);
     const again = await convert('notes.ini', ini.replaceAll('\n', '\r\n'), 'ini');
     assert.deepEqual(JSON.parse(await convert('notes.ini', again, 'json')), fields);
     assert.deepEqual(JSON.parse(await convert('p.ini', 'path = "C:\\new\\test"\n', 'json')), { path: fields.path });
-    for (const input of [{ 'key\nsecond': 'x' }, { 'name\r\nanother': { option: '1' } }]) {
+    for (const key of ['#key', ';note', 'multi=field', 'as: key', ' trailing ', '', '[section]']) {
+      await assert.rejects(convert('a.json', JSON.stringify({ [key]: 'a\nb' }), 'ini'), /INI.*键名/);
+    }
+    for (const input of [{ 'key\nsecond': 'x' }, { 'name\r\nanother': { option: '1' } }, { 'a\u2028b': 'x' }, { 'a\u2029b': { field: 'x' } }]) {
       await assert.rejects(convert('a.json', JSON.stringify(input), 'ini'), /INI.*换行/);
     }
   });

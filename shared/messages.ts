@@ -237,6 +237,7 @@ const ENGLISH: Record<string, string> = {
 
   // Tables and data
   '有 {} 个变量重名，已加编号：{}': '{} variables had the same name and were numbered: {}',
+  'INI 无法保留这个键名或分区名，请修改名称或使用 JSON': 'INI cannot preserve this key or section name. Rename it or use JSON',
   'INI 的键名和分区名不能包含换行符': 'INI keys and section names cannot contain line breaks',
   '部分变量名含中文等非英文字符，有些程序可能读不了': 'Some variable names have letters outside A to Z, which not every program can read',
   '已在 {} 个单元格前加上单引号，防止 Excel 当成公式运行': '{} cells were given a leading quote, so that Excel does not run them as formulas',

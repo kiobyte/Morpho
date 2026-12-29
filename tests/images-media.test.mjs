@@ -94,25 +94,26 @@ describe('Images', () => {
 
   it('converts animated GIF to VP9 WebM with the original frames and transparency', async (t) => {
     if (!(await detectFfmpeg()).available) return t.skip('FFmpeg is not available');
-    const frames = await Promise.all(['red', 'blue'].map((background) =>
+    const frames = await Promise.all(['red', 'blue', 'red', 'blue'].map((background) =>
       sharp({ create: { width: 64, height: 48, channels: 4, background } })
         .extend({ left: 16, background: 'transparent' }).png().toBuffer()
     ));
-    const gif = await sharp(frames, { join: { animated: true } }).gif({ delay: [250, 250] }).toBuffer();
+    const gif = await sharp(frames, { join: { animated: true } }).gif({ delay: [90, 140, 110, 150] }).toBuffer();
     const { outputPath } = await convert('clip.gif', gif, 'webm');
     const { stdout } = await run(resolveFfprobeCommand(), [
-      '-v', 'error', '-of', 'json', '-show_entries', 'stream=codec_name,width,height:format=duration', outputPath,
+      '-v', 'error', '-of', 'json', '-show_entries', 'stream=codec_name,width,height:format=duration:packet=pts_time', outputPath,
     ]);
-    const { streams: [track], format } = JSON.parse(stdout);
+    const { streams: [track], format, packets } = JSON.parse(stdout);
     assert.deepEqual([track.codec_name, track.width, track.height], ['vp9', 80, 48]);
-    assert.ok(Math.abs(Number(format.duration) - 0.5) < 0.02, format.duration);
+    assert.deepEqual(packets.map((p) => Number(p.pts_time)), [0, 0.09, 0.23, 0.34]);
+    assert.equal(Number(format.duration), 0.49);
     // The native VP9 decoder discards the alpha channel.
     const { stdout: pixels } = await run(resolveFfmpegCommand(), [
       '-v', 'error', '-c:v', 'libvpx-vp9', '-i', outputPath, '-fps_mode', 'passthrough', '-pix_fmt', 'rgba', '-f', 'rawvideo', '-',
     ], { encoding: 'buffer' });
     const stride = 80 * 48 * 4;
-    assert.equal(pixels.length, 2 * stride);
-    for (const offset of [0, stride]) {
+    assert.equal(pixels.length, frames.length * stride);
+    for (let offset = 0; offset < pixels.length; offset += stride) {
       assert.ok(pixels[offset + 3] < 10);
       assert.ok(pixels[offset + 40 * 4 + 3] > 245);
     }
