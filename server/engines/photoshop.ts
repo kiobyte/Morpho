@@ -256,6 +256,9 @@ export async function photoshopToTiff(inputPath: string, outputPath: string, lim
     // Transparency of printing colours has no place in a TIFF that others can read
     const alpha = psd.isTransparent && (mode === MODES.gray || mode === MODES.rgb) && depth > 1 ? 1 : 0;
     const planes = kind.colours + alpha;
+    // Grey with 32 bits comes out black, so it is written as a colour picture
+    const isWideGrey = depth === 32 && kind.colours === 1;
+    const written = isWideGrey ? [0, 0, 0, ...(alpha ? [1] : [])] : Array.from({ length: planes }, (_, plane) => plane);
     const bytes = depth / 8;
     const rowBytes = Math.ceil((width * depth) / 8);
     const rowOf = await openRows(file, psd, rowBytes);
@@ -264,15 +267,15 @@ export async function photoshopToTiff(inputPath: string, outputPath: string, lim
     /** One row with the channels side by side, in the way that TIFF counts them. */
     const nextRow = async (y: number, row: Buffer): Promise<void> => {
       for (let plane = 0; plane < planes; plane++) await rowOf(plane, y, rows[plane]);
-      if (planes === 1) {
+      if (written.length === 1) {
         rows[0].copy(row);
         return;
       }
-      for (let plane = 0; plane < planes; plane++) {
+      for (const [place, plane] of written.entries()) {
         const from = rows[plane];
         const isAlpha = plane === kind.colours;
         for (let x = 0; x < width; x++) {
-          const to = (x * planes + plane) * bytes;
+          const to = (x * written.length + place) * bytes;
           if (depth === 32) {
             const share = alpha && !isAlpha ? rows[kind.colours].readFloatBE(x * 4) : 1;
             row.writeFloatBE(share > 0 ? Math.max(0, (from.readFloatBE(x * 4) - (1 - share)) / share) : 0, to);
@@ -295,7 +298,7 @@ export async function photoshopToTiff(inputPath: string, outputPath: string, lim
 
     const output = await fs.open(outputPath, 'w');
     try {
-      const wideRow = rowBytes * planes;
+      const wideRow = rowBytes * written.length;
       const rowsPerStrip = Math.min(height, Math.max(1, Math.floor(STRIP_BYTES / wideRow)));
       const offsets: number[] = [];
       const counts: number[] = [];
@@ -317,11 +320,11 @@ export async function photoshopToTiff(inputPath: string, outputPath: string, lim
       const facts: Tag[] = [
         [256, LONG, [width]],
         [257, LONG, [height]],
-        [258, SHORT, Array(planes).fill(depth)],
+        [258, SHORT, written.map(() => depth)],
         [259, SHORT, [1]],
-        [262, SHORT, [kind.photometric]],
+        [262, SHORT, [isWideGrey ? KINDS[MODES.rgb].photometric : kind.photometric]],
         [273, LONG, offsets],
-        [277, SHORT, [planes]],
+        [277, SHORT, [written.length]],
         [278, LONG, [rowsPerStrip]],
         [279, LONG, counts],
         [282, RATIONAL, [density[0]]],
@@ -330,7 +333,7 @@ export async function photoshopToTiff(inputPath: string, outputPath: string, lim
       ];
       if (mode === MODES.indexed) facts.push([320, SHORT, Array.from({ length: 768 }, (_, i) => (palette[i] ?? 0) * 257)]);
       if (alpha) facts.push([338, SHORT, [2]]);
-      if (depth === 32) facts.push([339, SHORT, Array(planes).fill(3)]);
+      if (depth === 32) facts.push([339, SHORT, written.map(() => 3)]);
       else if (profile?.length) facts.push([34_675, UNDEFINED, profile]); // 32 bits always are linear light
       const last = directory(facts, at);
       await output.write(last, 0, last.length, at);

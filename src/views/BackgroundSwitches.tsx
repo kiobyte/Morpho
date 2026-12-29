@@ -7,9 +7,11 @@ import { SwitchLine } from '../ui/controls';
 export function BackgroundSwitches({ menu }: { menu?: boolean }) {
   const [settings, setSettings] = useState<BackgroundSettings | null>(null);
   const [failed, setFailed] = useState(false);
+  const [fromStore, setFromStore] = useState<boolean>();
   const read = () => { void window.mutaboDesktop?.getBackgroundSettings().then(setSettings, () => setFailed(true)); };
   useEffect(() => {
     read();
+    void window.mutaboDesktop?.getInfo().then((info) => setFromStore(info.fromStore), () => {});
   }, []);
   const error = failed && <p role="alert" className="text-warn">{tr('未能应用或读取系统设置，请检查权限再重试。', 'Could not apply or read the system setting. Check permissions and try again.')}</p>;
   if (!settings) return error ? <div>{error}<button type="button" onClick={() => { setFailed(false); read(); }}>{tr('重试', 'Retry')}</button></div> : null;
@@ -42,7 +44,13 @@ export function BackgroundSwitches({ menu }: { menu?: boolean }) {
       {menu && settings.explorerMenu !== undefined && (
         <SwitchLine
           label={tr('文件的右键菜单里有“用 Mutabo 转换”', '"Convert with Mutabo" in the menu of files')}
-          hint={tr('商店版只接收选中的受支持文件，其他文件不会发送给应用。', 'The Store version sends only supported files from the selection to Mutabo.')}
+          hint={
+            fromStore === undefined
+              ? undefined
+              : fromStore
+                ? tr('选中的文件里，只有能转换的会交给 Mutabo', 'Of the selected files, only those that can be converted go to Mutabo')
+                : tr('Windows 11 上它在“显示更多选项”里，一次最多选 100 个文件', 'On Windows 11 it is under "Show more options". Select up to 100 files at once')
+          }
           checked={settings.explorerMenu}
           onChange={(explorerMenu) => change({ explorerMenu })}
         />

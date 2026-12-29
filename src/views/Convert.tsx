@@ -1,5 +1,5 @@
 import { conversionNote } from '../../shared/conversionNotes.js';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowClockwise, ArrowUUpLeft, DownloadSimple, Eye, EyeSlash, FolderOpen, LockSimple, Package, Plus, Repeat, SquaresFour, Stack, Stop, Warning } from '@phosphor-icons/react';
 import type { FormatDefinition, InstallableTool, UploadedFileItem } from '../../shared/types';
 import { differs, isLocked, isPending, similarTo, type Converter, type HistoryRecord } from '../hooks/useConverter';
@@ -15,7 +15,7 @@ import { groupTargets, type TargetGroup } from '../form/targets';
 import { plural, said, tr } from '../i18n/lang';
 import { SourcePreview } from '../inspect/SourcePreview';
 import { useAccent } from '../ui/accent';
-import { IconButton } from '../ui/controls';
+import { IconButton, isComposing } from '../ui/controls';
 import { InstallTool, TOOL_NAMES } from '../ui/InstallTool';
 import { Popover } from '../ui/layers';
 import { Digits, Swap } from '../ui/motion';
@@ -343,9 +343,7 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
     if (document.activeElement === document.body) field.current?.focus({ preventScroll: true });
   }, []);
 
-  const submit = async (e: FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    const convert = ((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === 'convert';
+  const openIt = async (convert: boolean) => {
     if (trying) return;
     if (!password) {
       field.current?.focus();
@@ -365,9 +363,21 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
     }
   };
 
+  const submit = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    void openIt(((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === 'convert');
+  };
+  // Elsewhere these keys convert all files that are ready, which this one is not until its password has been tried
+  const keyDown = (e: KeyboardEvent<HTMLFormElement>) => {
+    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || isComposing(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void openIt(true);
+  };
+
   const Visibility = visible ? EyeSlash : Eye;
   return (
-    <form id={UNLOCK} className="shrink-0 pb-4 pt-2 text-[13px]" onSubmit={(e) => void submit(e)}>
+    <form id={UNLOCK} className="shrink-0 pb-4 pt-2 text-[13px]" onSubmit={submit} onKeyDown={keyDown}>
       <label htmlFor="password" className="flex items-center gap-1.5 text-[14px] font-semibold">
         <LockSimple size={15} weight="fill" className="text-warn" />
         {item.sourceFormat === 'pdf' ? tr('这个 PDF 设了密码', 'This PDF has a password') : tr('这个压缩包设了密码', 'This archive has a password')}

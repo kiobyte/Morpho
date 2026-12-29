@@ -10,7 +10,7 @@ import type {
   UploadedFileItem,
   UserPreset,
 } from '../../shared/types';
-import type { MediaMergeOptions } from '../../shared/mediaLimits';
+import { remuxOptions, type MediaMergeOptions } from '../../shared/mediaLimits';
 import { DEFAULT_NAMING_TEMPLATE } from '../../shared/namingTemplate';
 import type { SkippedFile } from '../../shared/skippedFiles';
 import { plural, said, tr } from '../i18n/lang';
@@ -128,6 +128,8 @@ export function withTarget(item: UploadedFileItem, targetFormat: string, categor
   const before = makeDefaultOptions(item.targetFormat, item.sourceFormat);
   if (categoryOf(item.targetFormat) === categoryOf(targetFormat)) {
     for (const key of EDITS) if (item.options[key] !== before[key]) Object.assign(options, { [key]: item.options[key] });
+    // Set earlier for this format: the video stays as it is, so nothing can be done to its picture
+    if (options.remuxCopy) Object.assign(options, remuxOptions(true));
   }
   return {
     ...item,
@@ -187,7 +189,7 @@ export function useConverter() {
   const [pdfToolboxBusy, setPdfToolboxBusy] = useState<'merge' | 'images-to-pdf' | 'media' | null>(null);
   /** How far the merging of videos or sound is, in percent. */
   const [mergeProgress, setMergeProgress] = useState(0);
-  const mergeRef = useRef<{ jobId: string; controller: AbortController } | null>(null);
+  const mergeRef = useRef<{ jobId: string; controller: AbortController; itemIds: string[] } | null>(null);
   const [preferredTargetOverride, setPreferredTargetOverride] = useState<string | null>(null);
   const [outputMode, setOutputMode] = useState<OutputMode>(initialPrefs.outputMode);
   const [customOutputDir, setCustomOutputDir] = useState<string>(initialPrefs.customOutputDir);
@@ -576,16 +578,25 @@ export function useConverter() {
     if (jobId) fetch(`/api/cancel/${encodeURIComponent(jobId)}`, { method: 'POST' }).catch(() => {});
   }, []);
 
+  const stopMerging = useCallback(() => {
+    const running = mergeRef.current;
+    if (!running || running.controller.signal.aborted) return;
+    soundEngine.playClick(560);
+    running.controller.abort();
+    fetch(`/api/cancel/${encodeURIComponent(running.jobId)}`, { method: 'POST' }).catch(() => {});
+  }, []);
+
   const removeItem = useCallback((itemId: string) => {
     soundEngine.playClick(420);
     stopJob(itemId);
+    if (mergeRef.current?.itemIds.includes(itemId)) stopMerging();
     batchSeqRef.current.delete(itemId);
     setItems((prev) => {
       const next = prev.filter((i) => i.id !== itemId);
       setSelectedId((cur) => (cur === itemId ? next[0]?.id ?? null : cur));
       return next;
     });
-  }, [stopJob]);
+  }, [stopJob, stopMerging]);
 
   const reorderItems = useCallback((ids: string[]) => {
     setItems((prev) => {
@@ -611,10 +622,11 @@ export function useConverter() {
     setConvertOnceRead(false);
     soundEngine.playClick(380);
     items.forEach((it) => stopJob(it.id));
+    stopMerging();
     batchSeqRef.current.clear();
     setItems([]);
     setSelectedId(null);
-  }, [items, stopJob]);
+  }, [items, stopJob, stopMerging]);
 
   /** Empties the list, which can be taken back for a few seconds. */
   const clearQueue = useCallback(() => {
@@ -1184,7 +1196,7 @@ export function useConverter() {
       if (parts.length < 2) return null;
       const jobId = `merge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
       const controller = new AbortController();
-      mergeRef.current = { jobId, controller };
+      mergeRef.current = { jobId, controller, itemIds };
       setMergeProgress(0);
       setPdfToolboxBusy('media');
       soundEngine.playClick(560);
@@ -1221,14 +1233,6 @@ export function useConverter() {
     },
     [addHistory, customOutputDir, items, outputMode, showToast, stillReading]
   );
-
-  const stopMerging = useCallback(() => {
-    const running = mergeRef.current;
-    if (!running) return;
-    soundEngine.playClick(560);
-    running.controller.abort();
-    fetch(`/api/cancel/${encodeURIComponent(running.jobId)}`, { method: 'POST' }).catch(() => {});
-  }, []);
 
   const selectedItem = useMemo(
     () => items.find((i) => i.id === selectedId) ?? items[0] ?? null,

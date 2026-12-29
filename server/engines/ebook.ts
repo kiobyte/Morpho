@@ -20,6 +20,9 @@ const MAX_UNPACKED_BYTES = 1024 ** 3;
 /** Ways to make the fonts of a book useless outside of it. The text stays readable. */
 const FONT_LOCKS = ['http://www.idpf.org/2008/embedding', 'http://ns.adobe.com/pdf/enc#RC'];
 
+/** Descriptions may contain ">". */
+const PICTURE = /<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
+
 const VOID_ELEMENTS = new Set(['area', 'br', 'col', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 
 type Attributes = Record<string, string | undefined>;
@@ -170,6 +173,14 @@ export async function readEbook(inputPath: string): Promise<Ebook> {
     const source = await files.text(name);
     if (source === undefined) continue;
     const part = partOf.get(name)!;
+    const start = () => (sections.length > 0 ? ' style="break-before: page"' : '');
+    if (/^(?:\s|<\?[^>]*>|<!--[\s\S]*?-->|<!DOCTYPE[^[>]*(?:\[[^\]]*\]\s*)?>)*<svg\b/i.test(source)) {
+      // A page of a picture book that is nothing but a drawing
+      const drawing = await pictureAs(name);
+      if (drawing) sections.push(`<section class="book-part" id="${part}"${start()}><p><img src="${drawing}" alt="" /></p></section>`);
+      else missing++;
+      continue;
+    }
 
     if (!isFixed) {
       for (const [link] of source.matchAll(/<link\b[^>]*>/gi)) {
@@ -201,20 +212,19 @@ export async function readEbook(inputPath: string): Promise<Ebook> {
       });
 
     const found = new Map<string, string | undefined>();
-    for (const [tag] of body.matchAll(/<img\b[^>]*>/gi)) {
+    for (const [tag] of body.matchAll(PICTURE)) {
       const src = tag.match(/\ssrc\s*=\s*("[^"]*"|'[^']*')/i)?.[1];
       const picture = src && !/^.data:/i.test(src) ? await pictureAs(files.resolve(valueOf(src), name)) : src?.slice(1, -1);
       if (!picture) missing++;
       found.set(tag, picture && tag.replace(src!, () => `"${picture}"`));
     }
-    body = body.replace(/<img\b[^>]*>/gi, (tag) => found.get(tag) ?? '');
+    body = body.replace(PICTURE, (tag) => found.get(tag) ?? '');
 
     if (sections.length === 0 && cover && !/<img\b/i.test(body)) {
       const picture = await pictureAs(cover);
       if (picture) sections.push(`<section class="book-part"><p style="text-align: center"><img src="${picture}" alt="" /></p></section>`);
     }
-    const start = sections.length > 0 ? ' style="break-before: page"' : '';
-    if (/<img\b/i.test(body) || body.replace(/<[^>]*>|&nbsp;|&#160;/g, '').trim()) sections.push(`<section class="book-part" id="${part}"${start}>${body}</section>`);
+    if (/<(?:img|svg)\b/i.test(body) || body.replace(/<[^>]*>|&nbsp;|&#160;/g, '').trim()) sections.push(`<section class="book-part" id="${part}"${start()}>${body}</section>`);
   }
   if (sections.length === 0) throw new Error('这本电子书里没有文字，也没有图片');
   const look = [...styles.values()].filter((css) => css.trim()).join('\n');

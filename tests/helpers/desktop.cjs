@@ -63,6 +63,7 @@ async function check() {
     assert.deepEqual(web.session.getSpellCheckerLanguages(), []);
   }
   await until('navigation', () => run('!!document.querySelector("nav button")'));
+  await checkFilesFromExplorer(main, work, until, run);
   await checkInterface(main, work, until);
   await run(`[...document.querySelectorAll('nav button')].find(b => /^(Pipelines|流水线)$/.test(b.textContent)).click()`);
   await until('pipeline inputs', () => run('!!document.querySelector("section input[aria-label]")'));
@@ -171,6 +172,34 @@ async function check() {
   other.close();
   await fs.writeFile(path.join(work, 'desktop-result'), 'passed');
   app.quit();
+}
+
+/** A file from the menu of File Explorer that needs a password, while the window is in the tray and a page inside of it has loaded. */
+async function checkFilesFromExplorer(main, work, until, run) {
+  assert.equal(await fs.realpath(process.cwd()), await fs.realpath(path.dirname(process.execPath)), 'the folder of a file must not be kept busy');
+  await run(`new Promise((done) => {
+    const frame = document.createElement('iframe');
+    frame.srcdoc = '<p>HTML in a comparison</p>';
+    frame.onload = () => { frame.remove(); done(true); };
+    document.body.append(frame);
+  })`);
+  main.hide();
+  app.emit('second-instance', {}, [], work, { files: [path.join(work, 'password.pdf')] });
+  const field = 'document.querySelector("#password")';
+  await until('the file that was opened from outside', () => run(`!!${field}`));
+  assert.ok(main.isVisible());
+  // Ctrl+Enter tries the password and converts, just like the button that names these keys
+  await run(`{
+    const field = ${field};
+    field.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'open');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }`);
+  await run(`${field}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))`);
+  const another = `[...document.querySelectorAll('button')].find(b => /^(Convert another|再转一个)$/.test(b.innerText.trim()))`;
+  await until('the converted file', () => run(`!!${another}`));
+  await run(`${another}.click()`);
+  await until('an empty list', () => run('!document.querySelector("aside h1")'));
 }
 
 async function checkWheel(web, until, mainRun) {

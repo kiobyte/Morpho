@@ -380,6 +380,33 @@ describe('Work in the window', () => {
     assert.equal(state.conv.items.find(item => item.id === 'd').locked, true);
   });
 
+  it('stops merging when one of the files leaves the list, or all of them', async (t) => {
+    const cancelled = [];
+    const merges = [];
+    const state = await mount(t, (url, opts) => {
+      if (url.startsWith('/api/cancel/')) {
+        cancelled.push(url);
+        return Response.json({ cancelled: true });
+      }
+      assert.equal(url, '/api/media/merge');
+      merges.push(JSON.parse(opts.body).jobId);
+      return new Promise((_resolve, reject) => opts.signal.addEventListener('abort', () => reject(opts.signal.reason)));
+    });
+    await React.act(() => state.conv.addFiles({ paths: ['a', 'b', 'c', 'd'] }));
+    for (const [stays, leaves] of [['d', 'b'], [undefined, undefined]]) {
+      let merging;
+      await React.act(async () => { merging = state.conv.mergeMediaItems(leaves ? ['a', 'b'] : ['a', 'c'], { target: 'mp4' }); });
+      const seen = cancelled.length;
+      if (stays) await React.act(async () => state.conv.removeItem(stays));
+      assert.equal(state.conv.pdfToolboxBusy, 'media');
+      assert.equal(cancelled.includes(`/api/cancel/${merges.at(-1)}`), false);
+      await React.act(async () => (leaves ? state.conv.removeItem(leaves) : state.conv.clearQueue()));
+      await React.act(() => merging);
+      assert.equal(cancelled.slice(seen).filter((url) => url === `/api/cancel/${merges.at(-1)}`).length, 1);
+      assert.equal(state.conv.pdfToolboxBusy, null);
+    }
+  });
+
   it('uses current settings when a turn arrives, cancels removed work and ignores removed queued files', async (t) => {
     const gate = Promise.withResolvers();
     const jobs = [];

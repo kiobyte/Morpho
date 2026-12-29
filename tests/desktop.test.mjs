@@ -52,9 +52,24 @@ it('starts the desktop with a migrated profile and a busy port, runs the pipelin
     await fs.writeFile(path.join(old, 'morpho-background-settings.json'), JSON.stringify({ explained: true }));
     await sharp({ create: { width: 500, height: 400, channels: 3, background: 'white' } })
       .png().toFile(path.join(dir, 'a-long-file-name-on-a-narrow-screen.png'));
+    await fs.copyFile('tests/fixtures/password.pdf', path.join(dir, 'password.pdf'));
     const audio = await generateSampleFile('sample-synth-wav', dir);
     await fs.rename(audio.filePath, path.join(dir, 'song.wav'));
     await launch('desktop', dir);
+    assert.equal(await fs.readFile(path.join(dir, 'desktop-result'), 'utf8'), 'passed');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+it('shows its window for a file from the menu, even while it is starting without one at login', {
+  skip: noScreen && 'Electron needs a screen',
+  timeout: 130_000,
+}, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mutabo-hidden-'));
+  try {
+    await fs.writeFile(path.join(dir, 'orders.csv'), 'name,age\nAri,5');
+    await launch('hidden-start', dir);
     assert.equal(await fs.readFile(path.join(dir, 'desktop-result'), 'utf8'), 'passed');
   } finally {
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

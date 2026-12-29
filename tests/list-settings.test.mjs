@@ -130,6 +130,16 @@ describe('Settings of the files in the list', () => {
     assert.equal(withTarget(item, 'webp', kindOf), item);
   });
 
+  it('does not turn or shrink a video that is to stay as it is', () => {
+    const video = file('film', { sourceFormat: 'mov', category: 'video', targetFormat: 'mp4', options: { remuxCopy: true, trimStart: 2 } });
+    const kind = (format) => ({ mp4: 'video', mkv: 'video' })[format];
+    const edited = { ...withTarget(video, 'mkv', kind) };
+    edited.options = { ...edited.options, rotate: 90, flop: true, cropAspect: '1:1', targetSizeKB: 25_600, resolution: '720p', volume: 150 };
+    const { options } = withTarget(edited, 'mp4', kind);
+    assert.deepEqual([options.remuxCopy, options.rotate, options.flop, options.cropAspect, options.targetSizeKB, options.resolution], [true, 0, false, 'none', undefined, 'original']);
+    assert.equal(options.volume, 150, 'sound can be changed without touching the picture');
+  });
+
   it('finds the files that can become the same, and those that would not', () => {
     const model = file('a', { targetFormat: 'png', options: { pngPalette: true } });
     const all = [file('b'), model, file('c', { targetFormat: 'png', options: { pngPalette: true } }), file('d', { sourceFormat: 'bmp' }), file('e', { category: 'video', sourceFormat: 'mp4' })];
