@@ -764,7 +764,7 @@ export async function convertMedia(
     // Phones and screen recorders film unevenly. Both rounds have to see the same pictures, and only MKV and WebM
     // keep the time of each: in the others FFmpeg repeats pictures up to 1000 times a second, or writes too short a film
     const isSteady = encoder.firstPass || !['mkv', 'webm'].includes(targetFormat);
-    const fps = options.fps && options.fps > 0 ? options.fps : isSteady && steadyRate(probe.streams.find((st) => st.index === video?.index));
+    const fps = options.fps && options.fps > 0 ? options.fps : isSteady && steadyRate(probe.streams.find((st) => st.index === video?.index), probe.format);
     const filters = [...edits, short ? scaleTo(short) : 'scale=trunc(iw/2)*2:trunc(ih/2)*2', ...sdr, ...(fps ? [`fps=${fps}`] : [])];
     const source = ['-y', ...inputTrimArgs, '-i', path.resolve(inputPath)];
     const result = [...trackArgs, '-vf', filters.join(','), ...encoder.args, ...muxerArgs, path.resolve(outputPath)];
@@ -841,7 +841,7 @@ export async function convertMedia(
     let shortSide = plan.shortSide;
     let kbps = plan.videoKbps;
     let result: Awaited<ReturnType<typeof encodeAnyhow>> | undefined;
-    for (let tries = 1; ; tries++) {
+    for (let tries = 1; ; ) {
       const smaller = smallerSide(shortSide ?? fullSide);
       try {
         result = await encodeAnyhow({ kbps }, shortSide ?? chosenShort, light.streams, bits);
@@ -852,13 +852,15 @@ export async function convertMedia(
         continue;
       }
       const { size } = await fs.stat(outputPath);
-      if (tries >= 4 || size <= limitBytes) break;
+      if (tries >= 5 || size <= limitBytes) break;
       kbps = lowerRate(kbps, plan.audioKbps, seconds, size, limitBytes);
-      if (smaller && tries > 1 && (tries === 3 || size > limitBytes * 1.05)) {
-        // Fewer bits alone did not help. A smaller picture can do with all that there are, and has to on the last try
+      if (tries > 2) kbps = Math.floor(kbps * 0.92); // short clips miss what they were given by more
+      if (smaller && tries > 1 && (tries === 4 || size > limitBytes * 1.05)) {
+        // Fewer bits alone did not help. A smaller picture can do with all that there are
         shortSide = smaller;
         if (tries === 2) kbps = plan.videoKbps;
       }
+      tries++;
     }
     const notes = [...light.warnings];
     if (shortSide) notes.push(`为了放进 ${limit}，画面缩小到了 ${shortSide}p`);

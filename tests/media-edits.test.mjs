@@ -47,7 +47,7 @@ describe('A size that a video must keep to', () => {
 });
 
 describe('How many pictures a second a video gets', () => {
-  const film = (r_frame_rate, avg_frame_rate, more = {}) => steadyRate({ r_frame_rate, avg_frame_rate, field_order: 'progressive', ...more });
+  const film = (r_frame_rate, avg_frame_rate, more = {}, format_name = 'mov,mp4') => steadyRate({ r_frame_rate, avg_frame_rate, field_order: 'progressive', ...more }, { format_name });
 
   it('loses none, whatever FFprobe can tell', () => {
     for (const rate of ['24000/1001', '25/1', '30/1', '60000/1001', '120/1', '240/1', '1/5']) assert.equal(film(rate, rate), rate);
@@ -61,8 +61,9 @@ describe('How many pictures a second a video gets', () => {
     assert.equal(film('15/1', '24/1'), '30'); // slow only at the start, as in the dark
     assert.equal(film('30/1', '45/1'), '60');
     assert.equal(film('0/0', '0/0'), '30');
-    for (const rate of ['15000/1001', '25/2', '2997/100', '19001/317']) assert.equal(film(rate, rate), rate);
-    assert.equal(film('20077/618', '20077/618'), '60'); // the average of a phone video in an MKV
+    assert.equal(film('25/4', '25/4'), '25/4'); // a camera at a door
+    for (const rate of ['15000/1001', '25/2', '2997/100', '19001/317']) assert.equal(film(rate, rate, {}, 'matroska,webm'), rate);
+    assert.equal(film('20077/618', '20077/618', {}, 'matroska,webm'), '60'); // only the average of a phone video
   });
 
   it('knows half pictures and GIFs', () => {
