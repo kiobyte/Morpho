@@ -9,6 +9,7 @@ import sharp from 'sharp';
 
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { readZipDirectory } from '../dist-server/server/registry/containerDirectory.js';
+import { summarizePipelineStep } from '../dist-server/shared/pipeline.js';
 
 describe('Pipelines', () => {
   let work;
@@ -235,6 +236,12 @@ describe('Pipelines', () => {
     assert.match(outcome.err.message, /disk full/);
     assert.equal(outcome.writing, false);
     assert.deepEqual(started, [0, 1]);
+  });
+
+  it('names the size only for videos that are kept below it', () => {
+    const step = (targetFormat) => summarizePipelineStep({ id: 's', type: 'media-transcode', targetFormat, options: { targetSizeKB: 1536 } });
+    assert.match(step('mp4'), /不超过 1\.5 MB/);
+    assert.doesNotMatch(step('mp3'), /MB/);
   });
 
   it('refuses more steps than it would carry out', async () => {

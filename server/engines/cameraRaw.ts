@@ -161,10 +161,15 @@ interface JpegHead {
   scanAt: number;
 }
 
-function jpegHead(data: Buffer, start: number): JpegHead | undefined {
+/** Real photos have a few dozen parts in front of the picture. Without a limit, a made-up file could keep this busy for hours. */
+const MOST_PARTS = 2000;
+const MOST_PARTS_TOGETHER = 2_000_000;
+
+function jpegHead(data: Buffer, start: number, seen: { parts: number }): JpegHead | undefined {
   let size: Pick<JpegHead, 'width' | 'height' | 'channels' | 'isShown'> | undefined;
   let hasExif = false;
-  for (let at = start + 2; at + 4 <= data.length && data[at] === 0xff; ) {
+  const last = Math.min(seen.parts + MOST_PARTS, MOST_PARTS_TOGETHER);
+  for (let at = start + 2; at + 4 <= data.length && data[at] === 0xff && seen.parts < last; seen.parts++) {
     const marker = data[at + 1];
     if (marker === 0xff) {
       at++;
@@ -263,9 +268,10 @@ export async function cameraPhoto(filePath: string): Promise<CameraPhoto | null>
   }
   let best: (JpegHead & { at: number }) | undefined;
   let originalPixels = about?.originalPixels ?? 0;
+  const seen = { parts: 0 };
   for (let at = data.indexOf(JPEG_START); at >= 0; at = data.indexOf(JPEG_START, at + 3)) {
     if (about?.pieces.has(at)) continue;
-    const head = jpegHead(data, at);
+    const head = jpegHead(data, at, seen);
     if (!head) continue;
     const pixels = head.width * head.height;
     if (head.isShown) {

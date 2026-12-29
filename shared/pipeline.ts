@@ -1,5 +1,5 @@
 import type { PipelineDefinition, PipelineStep, PipelineStepType } from './types.js';
-import { REMUX_TARGETS } from './mediaLimits.js';
+import { REMUX_TARGETS, SIZED_VIDEOS } from './mediaLimits.js';
 
 export interface PipelineStepMeta {
   type: PipelineStepType;
@@ -330,7 +330,10 @@ export function summarizePipelineStep(step: PipelineStep, lang: 'zh' | 'en' = 'z
       if (o.remuxCopy && REMUX_TARGETS.has(step.targetFormat || 'mp4')) parts.push(zh ? '只换外壳' : 'video kept as it is');
       else {
         if (o.resolution && o.resolution !== 'original') parts.push(o.resolution);
-        if (o.targetSizeKB) parts.push(zh ? `不超过 ${Math.round(o.targetSizeKB / 1024)} MB` : `at most ${Math.round(o.targetSizeKB / 1024)} MB`);
+        if (o.targetSizeKB && SIZED_VIDEOS.includes(step.targetFormat || 'mp4')) {
+          const megabytes = Math.round((o.targetSizeKB / 1024) * 10) / 10;
+          parts.push(zh ? `不超过 ${megabytes} MB` : `at most ${megabytes} MB`);
+        }
       }
       break;
     case 'archive-pack':

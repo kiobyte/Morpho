@@ -1,6 +1,6 @@
 import type { ConversionOptions, CropAspectPreset, PdfCompressPreset, PdfImageEncoding, PdfImagePageSize, PipelineStep } from '../../shared/types';
 import { labelOf } from '../form/formats';
-import { REMUX_TARGETS, remuxOptions } from '../../shared/mediaLimits';
+import { REMUX_TARGETS, remuxOptions, SIZED_VIDEOS } from '../../shared/mediaLimits';
 import { tr } from '../i18n/lang';
 import { NumberField } from '../ui/NumberField';
 import { Choice, Ruler, Setting, SwitchLine } from '../ui/controls';
@@ -18,7 +18,6 @@ const FORMATS: Partial<Record<PipelineStep['type'], string[]>> = {
   'data-convert': ['json', 'yaml', 'toml', 'csv', 'xlsx', 'xml', 'sql', 'ts', 'md'],
 };
 
-const VIDEO_TARGETS = ['mp4', 'webm', 'mkv'];
 
 export function StepOptions({ step, onStep, onOptions }: StepOptionsProps) {
   const o = step.options ?? {};
@@ -166,7 +165,7 @@ export function StepOptions({ step, onStep, onOptions }: StepOptionsProps) {
               />
             </Setting>
           )}
-          {VIDEO_TARGETS.includes(step.targetFormat ?? 'mp4') && !o.remuxCopy && (
+          {SIZED_VIDEOS.includes(step.targetFormat ?? 'mp4') && !o.remuxCopy && (
             <Setting label={tr('文件不超过', 'File size at most')} value="MB">
               <NumberField
                 aria-label={tr('文件不超过多少 MB', 'File size at most, in MB')}

@@ -65,6 +65,21 @@ describe('Telling files apart by what is in them', () => {
     }
   });
 
+  it('does not take a text for one of them because of its first letters', async () => {
+    const file = path.join(converter.work, 'letters.bin');
+    const texts = {
+      'network.csv': ['MAC Address,IP Address,Name\naa:bb,10.0.0.1,Printer\naa:cc,10.0.0.2,Router\n', 'csv'],
+      'notes.txt': ['DSD is a way to store music.\n', 'txt'],
+      'cafes.txt': ['caffè latte, caffè nero\n', 'txt'],
+      'games.txt': ['MMORPGs to play\n', 'txt'],
+      'short.txt': ['8BPS', 'txt'],
+    };
+    for (const [name, [text, format]] of Object.entries(texts)) {
+      await fs.writeFile(file, text);
+      assert.equal((await sniffFileFormat(file, name)).formatId, format, name);
+    }
+  });
+
   it('knows camera originals from ordinary TIFF pictures', async () => {
     const file = path.join(converter.work, 'tiff.bin');
     await fs.writeFile(file, Buffer.concat([latin('II*\0\x08\0\0\0'), Buffer.alloc(64)]));
@@ -72,6 +87,9 @@ describe('Telling files apart by what is in them', () => {
     for (const name of ['a.nef', 'a.ARW', 'a.dng']) assert.equal((await sniffFileFormat(file, name)).formatId, 'raw', name);
     await fs.writeFile(file, Buffer.concat([latin('II*\0\x10\0\0\0CR\x02\0'), Buffer.alloc(64)]));
     assert.equal((await sniffFileFormat(file, 'renamed.tif')).formatId, 'raw');
+    // Where others have the first pixels, they may happen to be these two letters
+    await fs.writeFile(file, Buffer.concat([latin('II*\0\x80\0\0\0CRCRCR'), Buffer.alloc(200)]));
+    assert.equal((await sniffFileFormat(file, 'scan.tif')).formatId, 'tiff');
   });
 
   it('looks behind the tag of an MP3 that other programs put in front of lossless music', async () => {
@@ -153,6 +171,8 @@ describe('Photoshop files', () => {
       lab: [{ channels: 3, mode: 9, pixel: halves([136, 208, 195], [255, 128, 128]) }, [255, 0, 0, 255], [255, 255, 255, 255]],
       lab16: [{ channels: 3, mode: 9, depth: 16, pixel: halves([136, 208, 195].map((v) => v * 256), [65_535, 32_768, 32_768]) }, [255, 0, 0, 255], [255, 255, 255, 255]],
       light: [{ channels: 3, mode: 3, depth: 32, pixel: halves([1, 0, 0], [0.2140, 0.2140, 0.2140]) }, [255, 0, 0, 255], [127, 127, 127, 255]],
+      lightGrey: [{ channels: 1, mode: 1, depth: 32, pixel: halves([1], [0.2140]) }, [255, 255, 255, 255], [127, 127, 127, 255]],
+      clearGrey: [{ channels: 2, mode: 1, depth: 32, layers: -1, pixel: halves([1, 1], [1, 0]) }, [255, 255, 255, 255], [0, 0, 0, 0]],
     };
     for (const [name, [file, left, right]] of Object.entries(kinds)) {
       const { bytes, result } = await convert(`${name}.psd`, photoshop({ ...base, ...file }), 'png');
@@ -298,6 +318,16 @@ describe('Camera originals', () => {
     assert.ok(meta.exif.toString('latin1').includes('Testcam'));
   });
 
+  it('is not kept busy by a file that is made of beginnings of photos', async () => {
+    // Each one starts a photo, and also is one of the parts in front of all the pictures before it
+    const start = Buffer.from([0xff, 0xe0, 0, 5, 0xff, 0xd8, 0xff, 0xff, 0xe0, 0, 2]);
+    const file = Buffer.concat([cameraTiff(facts(1), [await photo(1600, 1200, '#0000ff')]), Buffer.alloc(11 * 300_000, start)]);
+    const before = process.cpuUsage().user;
+    const { bytes } = await convert('busy.nef', file, 'jpg');
+    assert.equal((await sharp(bytes).metadata()).width, 1600);
+    assert.ok(process.cpuUsage().user - before < 10_000_000, 'too much work');
+  });
+
   it('says so when there is no photo in it', async () => {
     await assert.rejects(convert('empty.arw', cameraTiff(facts(1), []), 'jpg'), /没有相机存好的照片/);
     const several = await convert('small.arw', cameraTiff(facts(1), [await photo(160, 120, '#00ff00')]), 'png');
@@ -420,6 +450,21 @@ describe('E-books', () => {
       assert.ok(text.indexOf('<img ') < text.indexOf('第一章'));
       assert.deepEqual(warnings, []);
     }
+  });
+
+  it('keeps pages that are nothing but a drawing, and pictures with any description', async () => {
+    const picture = await sharp({ create: { width: 30, height: 20, channels: 3, background: '#0a0' } }).png().toBuffer();
+    const drawing = '<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="#c00"/></svg>';
+    const file = await book(
+      { 'one.svg': drawing, 'two.xhtml': page('<p>2 &lt; 3</p><img alt="2 -> 3" src="pic.png"/>'), 'pic.png': picture },
+      { spine: ['one.svg', 'two.xhtml'] }
+    );
+    const { text, warnings } = await convert('drawn.epub', file, 'html');
+    assert.deepEqual(warnings, []);
+    assert.ok(text.indexOf('data:image/svg+xml;base64,') > 0 && text.indexOf('data:image/svg+xml;base64,') < text.indexOf('data:image/png;base64,'));
+    assert.ok(!text.includes('pic.png'));
+    const pdf = await convert('drawn.epub', file, 'pdf');
+    await withPdfDocument(pdf.bytes, (doc) => assert.equal(doc.pageCount, 2));
   });
 
   it('refuses books that are locked, but not those that only lock their fonts', async () => {

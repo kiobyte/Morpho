@@ -8,6 +8,9 @@ type SampleRate = NonNullable<ConversionOptions['sampleRate']>;
 
 export const REMUX_TARGETS = new Set(['mp4', 'mkv', 'mov', 'm4v', 'mpegts', 'flv']);
 
+/** Videos of a pipeline that can be kept below a size. */
+export const SIZED_VIDEOS = ['mp4', 'webm', 'mkv'];
+
 /** In percent; 100 leaves the sound as it is. */
 export const MAX_VOLUME = 400;
 

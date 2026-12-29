@@ -141,7 +141,7 @@ async function bytesAt(filePath: string, position: number, length: number): Prom
 /** Camera originals: most of them are TIFF files inside, which only the name tells from ordinary ones. */
 function isCameraRaw(head: Buffer, rawExt: string): boolean {
   const start = head.subarray(0, 16).toString('latin1');
-  if (/^(II\*\0|MM\0\*)/.test(start)) return start.startsWith('CR', 8) || findFormatByFilename(`photo.${rawExt}`) === 'raw';
+  if (/^(II\*\0|MM\0\*)/.test(start)) return /^II\*\0\x10\0\0\0CR\x02\0/.test(start) || findFormatByFilename(`photo.${rawExt}`) === 'raw';
   return (
     /^(IIRO|IIRS|MMOR|IIU\0|\0MRM|FOVb|FUJIFILMCCD-RAW)/.test(start) || // Olympus, Panasonic, Minolta, Sigma, Fujifilm
     start.startsWith('HEAPCCDR', 6) || // Canon until 2004
@@ -193,9 +193,11 @@ export async function sniffFileFormat(
   // ==================== STAGE 1: BINARY MAGIC BYTES ====================
 
   const firstBytes = head.subarray(0, 64).toString('latin1');
-  const plain = PLAIN_SIGNATURES.find(([sign]) => sign.test(firstBytes));
+  // Some signatures are letters that a text may begin with, such as "MAC " in a table of network addresses
+  const mayBeText = isLikelyTextBuffer(head.subarray(0, 256));
+  const plain = mayBeText ? undefined : PLAIN_SIGNATURES.find(([sign]) => sign.test(firstBytes));
   if (plain) return finalize(plain[1], 'signature', `${plain[2]} 文件头`, `${plain[2]} signature`, originalName);
-  if (isCameraRaw(head, getRawExtension(originalName))) {
+  if (!mayBeText && isCameraRaw(head, getRawExtension(originalName))) {
     return finalize('raw', 'signature', '相机原片文件头', 'Camera RAW signature', originalName);
   }
 

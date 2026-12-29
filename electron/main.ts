@@ -28,6 +28,10 @@ import { isAppPage, isPlainFolderName, isTrustedCaller } from './trust';
 import { placeWheel, type Box } from './wheelPlacement';
 import { leastSize, placeWindow, readWindowState, type WindowState } from './windowPlacement';
 
+// File Explorer starts the installed version in the folder of the file that was clicked. Staying there would keep a USB stick from
+// being ejected, and Windows would also look in it for the programs that Mutabo starts by name
+if (app.isPackaged) process.chdir(path.dirname(process.execPath));
+
 // Ensure local engine traffic never routes through system HTTP proxies / VPNs
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>');
 if (process.platform === 'win32' && !process.windowsStore) {
@@ -230,6 +234,8 @@ function showAndFocusMainWindow(): void {
 /** Files that Mutabo was started with, one list for each start. The page gets them once it is there. */
 let filesToAdd: string[][] = [];
 let pageTakesFiles = false;
+/** Started without a window at login, and nobody has asked for it since. */
+let staysHidden = process.argv.includes(HIDDEN_START_FLAG);
 let addTimer: NodeJS.Timeout | undefined;
 
 function handOverFiles(): void {
@@ -238,6 +244,7 @@ function handOverFiles(): void {
   // Windows does not start them in any order
   if (filesToAdd.length > 1) files.sort(new Intl.Collator(undefined, { numeric: true }).compare);
   filesToAdd = [];
+  showAndFocusMainWindow(); // it may have been started without one at login
   mainWindow.webContents.send('mutabo:load-native-paths', files);
 }
 
@@ -1038,7 +1045,7 @@ async function createMainWindow() {
     if (maximized) mainWindow?.maximize();
   });
 
-  let revealed = process.argv.includes(HIDDEN_START_FLAG);
+  let revealed = staysHidden;
   const revealMainWindow = (reason: string) => {
     if (revealed || !mainWindow || mainWindow.isDestroyed()) return;
     revealed = true;
@@ -1051,7 +1058,8 @@ async function createMainWindow() {
     revealMainWindow('fallback-timer');
   }, 3500);
 
-  mainWindow.webContents.on('did-start-loading', () => (pageTakesFiles = false));
+  // Only for the page itself: comparing HTML files loads pages inside of it
+  mainWindow.webContents.on('did-navigate', () => (pageTakesFiles = false));
   mainWindow.webContents.on('did-change-theme-color', (_event, color) => {
     if (color && mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(color);
   });
@@ -1080,6 +1088,7 @@ async function createMainWindow() {
     revealMainWindow('did-fail-load');
   });
   mainWindow.webContents.on('render-process-gone', (_ev, details) => {
+    pageTakesFiles = false;
     logStartup(`render-process-gone reason=${details.reason} exitCode=${details.exitCode}`);
     // Electron is still cleaning up behind the page that is gone
     if (!isQuitting && details.reason !== 'clean-exit') setImmediate(() => void openPageAgain(`${details.reason} (${details.exitCode})`));
@@ -1503,6 +1512,7 @@ if (!gotSingleInstanceLock) {
 } else {
   app.on('second-instance', (_ev, _args, _folder, data) => {
     logStartup('second-instance activated; focusing existing window');
+    staysHidden = false; // the window may not be there yet
     showAndFocusMainWindow();
     addFilesTogether((data as { files?: string[] } | null)?.files ?? []);
   });

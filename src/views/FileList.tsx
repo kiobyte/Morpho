@@ -335,7 +335,7 @@ type Kind = 'image' | 'pdf' | 'video' | 'audio';
 
 /** What of the list can become one file, and what the button for it says. */
 function combinable(items: UploadedFileItem[]): Array<{ kind: Kind; files: UploadedFileItem[]; name: string; title: string }> {
-  const files = (kind: Kind) => items.filter((i) => (kind === 'pdf' ? i.sourceFormat === 'pdf' : i.category === kind));
+  const files = (kind: Kind) => items.filter((i) => (kind === 'pdf' ? i.sourceFormat === 'pdf' && !i.locked : i.category === kind));
   const [image, pdf, video, audio] = (['image', 'pdf', 'video', 'audio'] as const).map(files);
   const [n, p, v, a] = [image.length, pdf.length, video.length, audio.length];
   return [

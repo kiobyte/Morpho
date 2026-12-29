@@ -27,11 +27,11 @@ Nothing is uploaded. No account, no ads.
 - **Drop it in and convert**: pick a format with the mouse wheel, the arrow keys, by dragging, or just type its name. For pictures you see roughly how large the result will be before you start.
 - **Compare right away**: the original and the result side by side, or only what differs. Listen to sounds in sync, leaf through PDFs, read text and data in two columns.
 - **Quick wheel**. Enable it in Settings, select files in File Explorer and press `Alt+Q`. A wheel opens around them; click a format and it is done. Several files at once are fine, even of different kinds.
-- **Menu of files**: right-click one or more files in File Explorer and choose "Convert with Mutabo".
+- **Menu of files**: right-click one or more files in File Explorer and choose "Convert with Mutabo". Only the installed version and the one from the Store have it. With the installed version, click "Show more options" first on Windows 11, and select up to 100 files at once.
 - **Pipelines**: put several steps in a row, such as "crop to a square, squeeze to 200 KB, pack as ZIP".
 - **Watched folders**: "when a picture appears in this folder, make it a WEBP". New files are converted by themselves, even with the window closed.
 - **PDF tools**: merge, split and compress, and read the text of scans offline.
-- **Video and audio**: squeeze to a size you choose, such as 25 MB; turn, crop, change the volume, cut out a part, or join several into one.
+- **Video and audio**: squeeze videos to a size you choose, such as 25 MB, turn and crop them. With both, change the volume, cut out a part, or join several into one.
 - **Files with a password**: type it in and PDFs and archives convert like any other. The password is used this once and never saved.
 - **Graphics card support**: encode video with NVENC, QSV or AMF, or change only the container without compressing again.
 - **Command line**: the same engine for your scripts, see the [command line guide](docs/CLI.md) (in Chinese).
