@@ -11,6 +11,7 @@ import { plainFailure } from '../dist-server/server/engines/plainFailure.js';
 import { steadyRate } from '../dist-server/server/engines/mediaStreams.js';
 import { planSize, leastMegabytes, lowerRate } from '../dist-server/server/engines/videoSize.js';
 import { resolveFfmpegCommand, resolveFfprobeCommand } from '../dist-server/server/engines/ffmpegLocator.js';
+import sharp from 'sharp';
 import { createConverter } from './helpers/convert.mjs';
 
 const run = promisify(execFile);
@@ -60,6 +61,8 @@ describe('How many pictures a second a video gets', () => {
     assert.equal(film('15/1', '24/1'), '30'); // slow only at the start, as in the dark
     assert.equal(film('30/1', '45/1'), '60');
     assert.equal(film('0/0', '0/0'), '30');
+    for (const rate of ['15000/1001', '25/2', '2997/100', '19001/317']) assert.equal(film(rate, rate), rate);
+    assert.equal(film('20077/618', '20077/618'), '60'); // the average of a phone video in an MKV
   });
 
   it('knows half pictures and GIFs', () => {
@@ -213,12 +216,24 @@ describe('Videos on the way to another format', () => {
   });
 
   test('takes the picture that players show', async () => {
-    const args = ['-f', 'lavfi', '-i', 'color=red:s=320x180:d=1:r=10', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:d=1:r=30', '-map', '0', '-map', '1', '-disposition:v:0', '0', '-disposition:v:1', 'default'];
+    const args = ['-f', 'lavfi', '-i', 'color=red:s=320x180:d=1:r=10', '-f', 'lavfi', '-i', 'color=blue:s=160x90:d=1:r=30,noise=alls=9:allf=t', '-map', '0', '-map', '1', '-disposition:v:0', '0', '-disposition:v:1', 'default'];
     await ffmpeg(...args, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file('two.mkv'));
     for (const options of [{}, { targetSizeKB: 40 }]) {
       const { outputPath, warnings } = await convert('two.mkv', file('two.mkv'), 'mp4', options);
       assert.match(warnings.join(), /只保留了 1 条/);
-      assert.equal((await probe(outputPath)).picture.nb_frames, '30', JSON.stringify(options));
+      const { picture, size } = await probe(outputPath);
+      assert.deepEqual([picture.nb_frames, size], ['30', '160x90'], JSON.stringify(options));
+    }
+    for (const target of ['gif', 'webp', 'apng', 'png', 'jpg']) {
+      const { data, info } = await sharp((await convert('two.mkv', file('two.mkv'), target)).bytes).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      assert.deepEqual([info.width, info.height, data[0] < 60, data[2] > 180], [160, 90, true, true], target);
+    }
+    // Only one of these can go into a transport stream or FLV as it is
+    await ffmpeg(...args, '-c:v:0', 'libx264', '-c:v:1', 'libvpx-vp9', '-deadline', 'realtime', '-pix_fmt', 'yuv420p', file('kinds.mkv'));
+    for (const target of ['mpegts', 'flv', 'mp4']) {
+      const { result, outputPath } = await convert('kinds.mkv', file('kinds.mkv'), target, { remuxCopy: true });
+      const { picture } = await probe(outputPath);
+      assert.deepEqual([/Remux/.test(result.engineUsed), picture.codec_name, picture.width], target === 'mp4' ? [true, 'vp9', 160] : [false, 'h264', 160], target);
     }
   });
 

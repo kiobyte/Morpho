@@ -515,7 +515,7 @@ describe('E-books', () => {
     const { text, warnings } = await convert('whole.epub', file, 'html');
     assert.deepEqual(warnings, []);
     const [old, big, odd, nested] = [...text.matchAll(/data:image\/svg\+xml;base64,([^"]+)/g)].map(([, data]) => Buffer.from(data, 'base64').toString());
-    assert.match(old, /^<\?xml version="1.0"\?><svg[\s\S]*Café Grün/);
+    assert.match(old, /^<svg[\s\S]*Café Grün/);
     assert.ok(big.length > noise.length);
     assert.match(odd, /x:href="data:image\/png;base64,/);
     assert.match(Buffer.from(nested.match(/svg\+xml;base64,([^"]+)/)[1], 'base64').toString(), /x:href="data:image\/png;base64,/);
@@ -525,7 +525,7 @@ describe('E-books', () => {
 
   it('is not kept busy by a page made to do that', async () => {
     const pages = {
-      'a.svg': `<svg xmlns="http://www.w3.org/2000/svg">${'<image '.repeat(70_000)}</svg>`,
+      'a.svg': `<?xml${' '.repeat(300_000)}?><svg xmlns="http://www.w3.org/2000/svg">${'<image '.repeat(70_000)}</svg>`,
       'b.xhtml': page('<img '.repeat(100_000)),
       'c.xhtml': page('<p>The end</p>').replace('<html', `<!--${' '.repeat(9_000_000)}--><html`),
     };

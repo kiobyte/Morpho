@@ -178,7 +178,8 @@ export async function probeMediaMetadata(filePath: string, signal?: AbortSignal)
 
 export function metadataOf(parsed: ProbeResult): FileMetadata {
   const { streams } = parsed;
-  const vStream = streams.find((s) => s.codec_type === 'video');
+  const main = mainVideo(streamsOf(parsed));
+  const vStream = streams.find((s) => (main ? s.index === main.index : s.codec_type === 'video'));
   const aStream = streams.find((s) => s.codec_type === 'audio');
   const fmt = parsed.format || {};
 
@@ -388,7 +389,9 @@ export async function convertMedia(
   const duration = meta?.duration;
   const audioTracks = streams.filter((st) => st.type === 'audio').length;
   const hasOddRate = probe.streams.some((st) => st.codec_type === 'audio' && ![44_100, 48_000].includes(Number(st.sample_rate)));
-  const hdr = streams.find((st) => st.type === 'video' && !st.isCover)?.hdr;
+  const video = mainVideo(streams);
+  const shown = `0:${video?.index ?? 'v:0'}`;
+  const hdr = video?.hdr;
   const canToneMap = hdr !== undefined && (await toneMappingDetection.get());
   const sdr = canToneMap ? [toneMapping(hdr)] : [];
   const hdrNotice = !hdr
@@ -428,7 +431,7 @@ export async function convertMedia(
     const ts = sourceFormat === 'apng' ? 0 : options.frameTime ?? Math.min(1, (duration ?? 2) * 0.25);
     const frame = path.join(tempDir, `frame-${Date.now()}-${nanoid(6)}.png`);
     // 8 bits per channel are what every viewer shows; only APNG has transparency to keep
-    const picture = ['-map', '0:v:0', ...(sdr.length > 0 ? ['-vf', sdr.join(',')] : []), '-pix_fmt', sourceFormat === 'apng' ? 'rgba' : 'rgb24'];
+    const picture = ['-map', shown, ...(sdr.length > 0 ? ['-vf', sdr.join(',')] : []), '-pix_fmt', sourceFormat === 'apng' ? 'rgba' : 'rgb24'];
     try {
       await runFfmpeg(['-y', '-ss', String(ts), '-i', inputPath, ...picture, '-frames:v', '1', frame], 1, onProgress, signal);
       const isThere = () => fs.stat(frame).catch(() => null);
@@ -471,7 +474,7 @@ export async function convertMedia(
 
     try {
       onProgress?.(25, '正在挑选颜色');
-      await runFfmpeg(['-y', ...inputTrimArgs, '-i', inputPath, '-vf', `${vf},palettegen`, palettePath], undefined, undefined, signal);
+      await runFfmpeg(['-y', ...inputTrimArgs, '-i', inputPath, '-map', shown, '-vf', `${vf},palettegen`, palettePath], undefined, undefined, signal);
       onProgress?.(55, '正在画成动图');
       await runFfmpeg(
         [
@@ -482,7 +485,7 @@ export async function convertMedia(
           '-i',
           palettePath,
           '-lavfi',
-          `${vf} [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=3`,
+          `[${shown}] ${vf} [x]; [x][1:v] paletteuse=dither=bayer:bayer_scale=3`,
           outputPath,
         ],
         outputDuration,
@@ -516,6 +519,8 @@ export async function convertMedia(
             ...inputTrimArgs,
             '-i',
             inputPath,
+            '-map',
+            shown,
             '-vf',
             vf,
             '-vcodec',
@@ -527,7 +532,7 @@ export async function convertMedia(
             '-an',
             outputPath,
           ]
-        : ['-y', ...inputTrimArgs, '-i', inputPath, '-vf', vf, '-plays', '0', '-f', 'apng', '-an', outputPath];
+        : ['-y', ...inputTrimArgs, '-i', inputPath, '-map', shown, '-vf', vf, '-plays', '0', '-f', 'apng', '-an', outputPath];
 
     await runFfmpeg(args, outputDuration, onProgress, signal);
     onProgress?.(100, `${targetFormat.toUpperCase()} 动图编码完成`);
@@ -678,7 +683,6 @@ export async function convertMedia(
     ...(isAppleContainer ? ['-movflags', '+faststart'] : []),
     ...(targetFormat === 'mpegts' ? ['-f', 'mpegts'] : []),
   ];
-  const video = mainVideo(streams);
   const limitBytes = options.targetSizeKB && options.targetSizeKB > 0 ? options.targetSizeKB * 1024 : Infinity;
   const isTooLarge = async (file: string, share = 1) => limitBytes < Infinity && (await fs.stat(file)).size * share > limitBytes;
   /** What is left of a file that keeps to the limit already need not be squeezed. */
@@ -770,7 +774,7 @@ export async function convertMedia(
     const notes = await fs.mkdtemp(path.join(path.resolve(tempDir), 'passes-'));
     const half = (from: number) => onProgress && ((pct: number, msg: string) => onProgress(Math.round(from + pct / 2), msg));
     try {
-      const look = ['-map', video ? `0:${video.index}` : '0:v:0', '-vf', filters.join(','), ...encoder.firstPass, '-an', '-f', 'null', '-'];
+      const look = ['-map', shown, '-vf', filters.join(','), ...encoder.firstPass, '-an', '-f', 'null', '-'];
       await runFfmpeg([...source, ...look], outputDuration, half(0), signal, notes);
       await runFfmpeg([...source, ...result], outputDuration, half(48), signal, notes);
     } finally {
@@ -850,8 +854,11 @@ export async function convertMedia(
       const { size } = await fs.stat(outputPath);
       if (tries >= 4 || size <= limitBytes) break;
       kbps = lowerRate(kbps, plan.audioKbps, seconds, size, limitBytes);
-      // Fewer bits alone did not help
-      if (smaller && (tries === 3 || (tries === 2 && size > limitBytes * 1.05))) shortSide = smaller;
+      if (smaller && tries > 1 && (tries === 3 || size > limitBytes * 1.05)) {
+        // Fewer bits alone did not help. A smaller picture can do with all that there are, and has to on the last try
+        shortSide = smaller;
+        if (tries === 2) kbps = plan.videoKbps;
+      }
     }
     const notes = [...light.warnings];
     if (shortSide) notes.push(`为了放进 ${limit}，画面缩小到了 ${shortSide}p`);
