@@ -68,7 +68,7 @@ async function look(input: MediaMergeInput, isVideo: boolean, signal?: AbortSign
   const rotation = (seen.side_data_list ?? []).map((d: Record<string, unknown>) => Number(d.rotation ?? 0)).find((r: number) => r !== 0) ?? 0;
   const wide = Math.round(Number(seen.width ?? 0) * (fraction(seen.sample_aspect_ratio) || 1));
   const isTurned = Math.abs(rotation) % 180 === 90;
-  const [rate, unit = 1] = steadyRate(seen).split('/').map(Number);
+  const [rate, unit = 1] = steadyRate(seen, probe.format).split('/').map(Number);
   return {
     ...input,
     streams,
