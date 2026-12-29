@@ -21,10 +21,10 @@ async function localFile(source: string, baseDir: string): Promise<string | unde
 const WORD_SHOWS = ['png', 'jpeg', 'gif']; // and BMP
 export const BROWSERS_SHOW = [...WORD_SHOWS, 'webp', 'svg'];
 
-/** Everything that cannot be shown has to become a PNG first. */
-export async function toShown(data: Buffer, shown: string[]): Promise<{ data: Buffer; type: string } | undefined> {
+/** Everything that cannot be shown has to become a PNG first. Drawings with photos in them are `large`. */
+export async function toShown(data: Buffer, shown: string[], large = false): Promise<{ data: Buffer; type: string } | undefined> {
   try {
-    const { format } = await sharp(data).metadata();
+    const { format } = await sharp(data, { unlimited: large }).metadata();
     if (format && shown.includes(format)) return { data, type: format === 'svg' ? 'svg+xml' : format };
     return { data: await sharp(data).png().toBuffer(), type: 'png' };
   } catch {

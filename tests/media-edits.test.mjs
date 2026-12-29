@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 
 import { detectFfmpeg, runFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
 import { plainFailure } from '../dist-server/server/engines/plainFailure.js';
+import { steadyRate } from '../dist-server/server/engines/mediaStreams.js';
 import { planSize, leastMegabytes, lowerRate } from '../dist-server/server/engines/videoSize.js';
 import { resolveFfmpegCommand, resolveFfprobeCommand } from '../dist-server/server/engines/ffmpegLocator.js';
 import { createConverter } from './helpers/convert.mjs';
@@ -41,6 +42,33 @@ describe('A size that a video must keep to', () => {
       assert.ok(planSize({ ...wish, seconds, limitBytes: least * MB }), `${least} MB for ${seconds} s`);
     }
     assert.ok(lowerRate(1000, 64, 60, 9 * MB, 8 * MB) < 1000 * (8 / 9));
+  });
+});
+
+describe('How many pictures a second a video gets', () => {
+  const film = (r_frame_rate, avg_frame_rate, more = {}) => steadyRate({ r_frame_rate, avg_frame_rate, field_order: 'progressive', ...more });
+
+  it('loses none, whatever FFprobe can tell', () => {
+    for (const rate of ['24000/1001', '25/1', '30/1', '60000/1001', '120/1', '240/1', '1/5']) assert.equal(film(rate, rate), rate);
+    assert.equal(film('30/1', '175/6'), '30/1'); // a phone
+    assert.equal(film('60/1', '3780/181'), '60/1'); // a screen where little happens
+    assert.equal(film('60/1', '1803/60'), '60/1'); // or nothing in half of the time
+    assert.equal(film('120/1', '100/1'), '120/1');
+    assert.equal(film('1000/1', '1000/1'), '60'); // a browser, which counts milliseconds
+    assert.equal(film('90000/1', '2997/100'), '30000/1001');
+    assert.equal(film('90000/1', '38/1'), '60');
+    assert.equal(film('15/1', '24/1'), '30'); // slow only at the start, as in the dark
+    assert.equal(film('30/1', '45/1'), '60');
+    assert.equal(film('0/0', '0/0'), '30');
+  });
+
+  it('knows half pictures and GIFs', () => {
+    assert.equal(film('50/1', '25/1', { field_order: 'tt' }), '25/1');
+    assert.equal(film('60000/1001', '30000/1001', { field_order: undefined }), '30000/1001');
+    const gif = { codec_name: 'gif', field_order: undefined };
+    assert.equal(film('100/3', '100/3', gif), '100/3');
+    assert.equal(film('100/1', '11/1', gif), '50');
+    assert.equal(film('1/2', '27/4', gif), '50');
   });
 });
 
@@ -181,6 +209,16 @@ describe('Videos on the way to another format', () => {
         const { picture, seconds } = await probe((await convert(name, file(name), target, { crf: 30 })).outputPath);
         assert.ok(Math.abs(Number(picture.duration) - wanted) < 0.1 && Math.abs(seconds - wanted) < 0.1, `${name} to ${target}: ${picture.duration}, ${seconds} instead of ${wanted}`);
       }
+    }
+  });
+
+  test('takes the picture that players show', async () => {
+    const args = ['-f', 'lavfi', '-i', 'color=red:s=320x180:d=1:r=10', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:d=1:r=30', '-map', '0', '-map', '1', '-disposition:v:0', '0', '-disposition:v:1', 'default'];
+    await ffmpeg(...args, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file('two.mkv'));
+    for (const options of [{}, { targetSizeKB: 40 }]) {
+      const { outputPath, warnings } = await convert('two.mkv', file('two.mkv'), 'mp4', options);
+      assert.match(warnings.join(), /只保留了 1 条/);
+      assert.equal((await probe(outputPath)).picture.nb_frames, '30', JSON.stringify(options));
     }
   });
 

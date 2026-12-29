@@ -380,6 +380,43 @@ describe('Work in the window', () => {
     assert.equal(state.conv.items.find(item => item.id === 'd').locked, true);
   });
 
+  it('stops trying a password when the file leaves the list, and notes with the file what became of it', async (t) => {
+    let answer, signal;
+    const converted = [];
+    const state = await mount(t, (url, opts) => {
+      if (url === '/api/convert') return converted.push(JSON.parse(opts.body).uploadId), new Promise(() => {});
+      if (url !== '/api/unlock') return Response.json({});
+      signal = opts.signal;
+      return new Promise((resolve, reject) => {
+        answer = (body, status = 200) => resolve(Response.json(body, { status }));
+        signal.addEventListener('abort', () => reject(signal.reason));
+      });
+    }, {}, true);
+    await React.act(() => state.conv.addFiles({ paths: ['a', 'b'] }));
+    const item = (id) => state.conv.items.find((it) => it.id === id);
+    let opening;
+    const open = (id) => React.act(async () => { opening = state.conv.unlock(id, 'sample'); });
+
+    await open('a');
+    assert.equal(item('a').unlocking, true);
+    assert.deepEqual(await state.conv.unlock('a', 'sample'), { open: false }, 'one at a time');
+    await React.act(async () => { answer({ files: [] }); await opening; });
+    assert.deepEqual([item('a').unlocking, item('a').locked], [false, true]);
+    assert.match(item('a').error, /密码不对|not the password/);
+
+    await open('a');
+    assert.equal(item('a').error, undefined);
+    await React.act(async () => { answer({ files: [item('a')] }); assert.equal((await opening).open, true); });
+    await React.act(async () => void state.conv.convertOpened('a'));
+    assert.deepEqual(converted, ['a']);
+
+    await open('b');
+    await React.act(async () => { state.conv.removeItem('b'); assert.equal((await opening).open, false); });
+    assert.equal(signal.aborted, true);
+    await React.act(async () => state.conv.convertOpened('b'));
+    assert.deepEqual(converted, ['a']);
+  });
+
   it('stops merging when one of the files leaves the list, or all of them', async (t) => {
     const cancelled = [];
     const merges = [];

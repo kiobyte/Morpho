@@ -61,20 +61,20 @@ async function checkWindow(main, until, ui) {
   await until('light window background', () => matchesWindow(false));
   await click(/Switch to dark|深色/);
   await until('dark window background', () => matchesWindow(true));
-  const isWhite = async () => {
+  const hasFrameAbove = async (brightness) => {
     const frame = await main.webContents.capturePage();
     assert.ok(!frame.isEmpty());
     const pixels = frame.resize({ width: 16, height: 12 }).toBitmap();
     const light = Array.from({ length: pixels.length / 4 }, (_, i) =>
-      Math.min(...pixels.subarray(i * 4, i * 4 + 3)) > 235).filter(Boolean);
+      Math.min(...pixels.subarray(i * 4, i * 4 + 3)) > brightness).filter(Boolean);
     return light.length >= pixels.length / 8;
   };
   // The page fades into its new colours, and the window already has them before that is on the screen.
-  await until('the first dark frame', async () => !(await isWhite()));
+  await until('the first dark frame', async () => !(await hasFrameAbove(80)));
   // Sample actual compositor frames during the resize, before waiting for a settled frame.
   for (const width of [1040, 1000, 980]) {
     main.setContentSize(width, 640);
-    assert.ok(!(await isWhite()), 'a predominantly white frame during dark-mode resizing');
+    assert.ok(!(await hasFrameAbove(235)), 'a predominantly white frame during dark-mode resizing');
     assert.ok(await matchesWindow(true));
   }
   await frames();

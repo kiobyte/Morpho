@@ -160,6 +160,8 @@ export interface UploadedFileItem {
   inspectionError?: string;
   /** Has a password that has not been typed yet. */
   locked?: boolean;
+  /** A password is being tried. */
+  unlocking?: boolean;
   sensitive?: boolean;
   nativePath?: string;
   targetFormat: string;

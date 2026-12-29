@@ -43,7 +43,10 @@ export async function startsHidden(filePath: string, track: number, signal?: Abo
     resolveFfprobeCommand(),
     ['-select_streams', String(track), '-read_intervals', '%+#1', '-show_entries', 'packet=flags', '-of', 'csv=p=0', filePath],
     signal
-  );
+  ).catch((err: unknown) => {
+    if (err instanceof ProbeError) return { code: 1, text: '' };
+    throw err;
+  });
   return code !== 0 || !text.trim() || /^[^,\n]*D/.test(text.trim());
 }
 

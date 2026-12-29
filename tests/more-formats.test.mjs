@@ -84,6 +84,12 @@ describe('Telling files apart by what is in them', () => {
       'games.txt': ['MMORPGs to play\n', 'txt'],
       'short.txt': ['8BPS', 'txt'],
       'video.txt': ['FLV files are from the days of Flash\n', 'txt'],
+      'gif.txt': ['GIF89a is a format from 1989\n', 'txt'],
+      'ogg.txt': ['OggS begins every page\n', 'txt'],
+      'flac.txt': ['fLaC begins the file\n', 'txt'],
+      'phone.txt': ['#!AMR is how voice notes of old phones begin\n', 'txt'],
+      // As in a list of genes: every 188th byte of a television recording is a G
+      'genes.txt': [`G${'ACT'.repeat(63).slice(0, 187)}`.repeat(4), 'txt'],
     };
     for (const [name, [text, format]] of Object.entries(texts)) {
       await fs.writeFile(file, text);
@@ -489,6 +495,44 @@ describe('E-books', () => {
     assert.equal(warnings.length, 1);
     const { data } = await sharp(Buffer.from(first)).removeAlpha().raw().toBuffer({ resolveWithObject: true });
     assert.deepEqual([...data.subarray(0, 3)], [0, 170, 0]);
+  });
+
+  it('takes along whatever else drawn pages may hold', async () => {
+    const png = await sharp({ create: { width: 30, height: 20, channels: 3, background: '#0a0' } }).png().toBuffer();
+    const noise = await sharp({ create: { width: 2400, height: 1800, channels: 3, background: '#888', noise: { type: 'gaussian', mean: 128, sigma: 80 } } }).jpeg({ quality: 100, chromaSubsampling: '4:4:4' }).toBuffer();
+    assert.ok(noise.length > 8_000_000, `${noise.length}`);
+    const svg = (inside, more = '') => `<svg xmlns="http://www.w3.org/2000/svg" ${more} width="30" height="20">${inside}</svg>`;
+    const files = {
+      'old.svg': Buffer.from(`<?xml version="1.0" encoding="ISO-8859-1"?>${svg('<text>Café Grün</text>')}`, 'latin1'),
+      'big.svg': svg('<image width="30" height="20" href="big.jpg"/>'),
+      'odd.svg': svg('<image aria-label="2 > 1" x:href="one.png" width="30" height="20"/>', 'xmlns:x="http://www.w3.org/1999/xlink"'),
+      'nested.svg': svg('<image href="odd.svg" width="30" height="20"/>'),
+      'loop.svg': svg('<image href="loop.svg" width="30" height="20"/>'),
+      'one.png': png,
+      'big.jpg': noise,
+    };
+    const file = await book(files, { spine: ['old.svg', 'big.svg', 'odd.svg', 'nested.svg'] });
+    const { text, warnings } = await convert('whole.epub', file, 'html');
+    assert.deepEqual(warnings, []);
+    const [old, big, odd, nested] = [...text.matchAll(/data:image\/svg\+xml;base64,([^"]+)/g)].map(([, data]) => Buffer.from(data, 'base64').toString());
+    assert.match(old, /^<\?xml version="1.0"\?><svg[\s\S]*Café Grün/);
+    assert.ok(big.length > noise.length);
+    assert.match(odd, /x:href="data:image\/png;base64,/);
+    assert.match(Buffer.from(nested.match(/svg\+xml;base64,([^"]+)/)[1], 'base64').toString(), /x:href="data:image\/png;base64,/);
+    // One that shows itself comes to an end
+    assert.equal((await convert('loop.epub', await book(files, { spine: ['loop.svg'] }), 'html')).warnings.length, 1);
+  });
+
+  it('is not kept busy by a page made to do that', async () => {
+    const pages = {
+      'a.svg': `<svg xmlns="http://www.w3.org/2000/svg">${'<image '.repeat(70_000)}</svg>`,
+      'b.xhtml': page('<img '.repeat(100_000)),
+      'c.xhtml': page('<p>The end</p>').replace('<html', `<!--${' '.repeat(9_000_000)}--><html`),
+    };
+    const before = process.cpuUsage().user;
+    const { text } = await convert('busy.epub', await book(pages, { spine: Object.keys(pages) }), 'html');
+    assert.ok(text.includes('The end'));
+    assert.ok(process.cpuUsage().user - before < 5_000_000, 'too much work');
   });
 
   it('does not take a chapter for a drawing because of what it has been told in notes', async () => {

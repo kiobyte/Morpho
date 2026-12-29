@@ -271,7 +271,7 @@ describe('PDFs with a password', () => {
     assert.deepEqual(await fs.readdir(uploads).catch(() => []), []);
     // Nor when the app was ended by force: it is gone at the next start, and nothing else is
     await fs.mkdir(uploads, { recursive: true });
-    for (const name of ['opened-abc.pdf', 'other.pdf']) await fs.copyFile(FIXTURE, path.join(uploads, name));
+    for (const name of ['opened-abc.pdf', 'other.pdf']) await fs.writeFile(path.join(uploads, name), await fs.readFile(FIXTURE));
     const manager = new ConversionManager(path.join(work, 'other'));
     await manager.init();
     assert.deepEqual(await fs.readdir(manager.uploadsDir), ['other.pdf']);
