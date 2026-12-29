@@ -529,7 +529,7 @@ function About({ conv }: { conv: Converter }) {
   useEffect(() => {
     void desktop?.getInfo().then(setApp);
   }, [desktop]);
-  const open = (page: string) => void (desktop ? desktop.openProjectPage(page) : window.open(`https://github.com/kiobyte/Morpho/${page}`, '_blank', 'noopener'));
+  const open = (page: string) => void (desktop ? desktop.openProjectPage(page) : window.open(`https://github.com/kiobyte/Mutabo/${page}`, '_blank', 'noopener'));
   const links: Array<[page: string, label: string]> = [['issues', tr('反馈问题和建议', 'Send feedback')]];
   if (!app?.fromStore) links.push(['releases', tr('看看有没有新版本', 'Look for a new version')]);
   links.push(['blob/main/PRIVACY.md', tr('隐私政策', 'Privacy policy')]);

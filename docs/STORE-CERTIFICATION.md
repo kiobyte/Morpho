@@ -1,6 +1,6 @@
 # 商店包的 Blocked executables 排查
 
-[原始报告所在的运行](https://github.com/kiobyte/Morpho/actions/runs/52101603510)基于 `1614c07`。Windows App Certification Kit（WACK）给出 `Overall: PASS`，其中 `Blocked executables` 子项为 `FAIL`，列出 3 个 API 导入和 39 个字符串。此结果不代表 Partner Center 已通过审核。
+[原始报告所在的运行](https://github.com/kiobyte/Mutabo/actions/runs/52101603510)基于 `1614c07`。Windows App Certification Kit（WACK）给出 `Overall: PASS`，其中 `Blocked executables` 子项为 `FAIL`，列出 3 个 API 导入和 39 个字符串。此结果不代表 Partner Center 已通过审核。
 
 按原报告顺序核对 42 项，结论如下。
 
@@ -8,7 +8,7 @@
 - 3 项属于依赖自身的真实能力，包括两处 API 导入和一处 Node 默认命令解释器。保留上游组件，检查项目调用是否启用了命令解释器。
 - 14 项可从参数、注释、帮助或术语确认是误报。22 项只找到二进制中的短字节序列，按疑似误报记录，无法据此证明运行过对应程序。
 
-[诊断构建的 WACK 日志](https://github.com/kiobyte/Morpho/actions/runs/52103395724/job/161109364194)在应用代码变更前记录了相同的 42 项，结束清理时被后续运行取消。下表偏移为[追踪脚本](../scripts/trace-store.mjs)在该构建对应文件中找到的示例位置，单位为字节。WACK 本身没有提供偏移，多个候选位置不等同于多次调用。ASAR 中按内部文件名和内容定位。升级依赖后应重新取证，偏移不作为 CI 条件。
+[诊断构建的 WACK 日志](https://github.com/kiobyte/Mutabo/actions/runs/52103395724/job/161109364194)在应用代码变更前记录了相同的 42 项，结束清理时被后续运行取消。下表偏移为[追踪脚本](../scripts/trace-store.mjs)在该构建对应文件中找到的示例位置，单位为字节。WACK 本身没有提供偏移，多个候选位置不等同于多次调用。ASAR 中按内部文件名和内容定位。升级依赖后应重新取证，偏移不作为 CI 条件。
 
 | 序号 | 文件 | 命中 | 判断 | 样本偏移 | 证据及处理 |
 | ---: | --- | --- | --- | ---: | --- |
