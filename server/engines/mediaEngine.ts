@@ -16,7 +16,7 @@ import {
 } from './ffmpegLocator.js';
 import { REMUX_TARGETS, fitAudioBitrate, fitSampleRate, videoCodecsFor } from '../../shared/mediaLimits.js';
 import { editedSize, pictureFilters, volumeFilters } from './mediaEdits.js';
-import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, onlyWhatMatters, planStreams, steadyRate, streamsOf } from './mediaStreams.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, mainVideo, onlyWhatMatters, planStreams, steadyRate, streamsOf } from './mediaStreams.js';
 import { chooseVideoEncoder, efficiencyOf, type VideoEncoder, type VideoRate } from './videoEncoder.js';
 import { leastMegabytes, lowerRate, planSize, smallerSide } from './videoSize.js';
 
@@ -678,7 +678,7 @@ export async function convertMedia(
     ...(isAppleContainer ? ['-movflags', '+faststart'] : []),
     ...(targetFormat === 'mpegts' ? ['-f', 'mpegts'] : []),
   ];
-  const video = streams.find((st) => st.type === 'video' && !st.isCover);
+  const video = mainVideo(streams);
   const limitBytes = options.targetSizeKB && options.targetSizeKB > 0 ? options.targetSizeKB * 1024 : Infinity;
   const isTooLarge = async (file: string, share = 1) => limitBytes < Infinity && (await fs.stat(file)).size * share > limitBytes;
   /** What is left of a file that keeps to the limit already need not be squeezed. */
@@ -847,9 +847,11 @@ export async function convertMedia(
         shortSide = smaller;
         continue;
       }
-      if (tries >= 4 || !(await isTooLarge(outputPath))) break;
-      kbps = lowerRate(kbps, plan.audioKbps, seconds, (await fs.stat(outputPath)).size, limitBytes);
-      if (tries > 1 && smaller) shortSide = smaller; // fewer bits alone did not help
+      const { size } = await fs.stat(outputPath);
+      if (tries >= 4 || size <= limitBytes) break;
+      kbps = lowerRate(kbps, plan.audioKbps, seconds, size, limitBytes);
+      // Fewer bits alone did not help
+      if (smaller && (tries === 3 || (tries === 2 && size > limitBytes * 1.05))) shortSide = smaller;
     }
     const notes = [...light.warnings];
     if (shortSide) notes.push(`为了放进 ${limit}，画面缩小到了 ${shortSide}p`);

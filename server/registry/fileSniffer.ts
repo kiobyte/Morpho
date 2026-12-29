@@ -231,7 +231,7 @@ export async function sniffFileFormat(
   // GIF: GIF87a / GIF89a
   if (head.length >= 6) {
     const sig6 = head.subarray(0, 6).toString('ascii');
-    if (sig6 === 'GIF87a' || sig6 === 'GIF89a') {
+    if (!mayBeText && (sig6 === 'GIF87a' || sig6 === 'GIF89a')) {
       return finalize('gif', 'signature', `GIF 文件头 (${sig6})`, `GIF signature (${sig6})`, originalName);
     }
   }
@@ -333,12 +333,12 @@ export async function sniffFileFormat(
   }
 
   // FLAC: fLaC
-  if (head.length >= 4 && head.subarray(0, 4).toString('ascii') === 'fLaC') {
+  if (!mayBeText && head.subarray(0, 4).toString('ascii') === 'fLaC') {
     return finalize('flac', 'signature', 'FLAC 无损音频文件头', 'FLAC binary header', originalName);
   }
 
   // OGG container: Opus vs Theora (OGV) vs Vorbis (OGG)
-  if (head.length >= 4 && head.subarray(0, 4).toString('ascii') === 'OggS') {
+  if (!mayBeText && head.subarray(0, 4).toString('ascii') === 'OggS') {
     const headerAscii = head.subarray(0, 256).toString('latin1');
     if (headerAscii.includes('OpusHead')) {
       return finalize('opus', 'container', 'Opus 音频封装 (OggS/OpusHead)', 'Ogg Opus container', originalName);
@@ -350,7 +350,7 @@ export async function sniffFileFormat(
   }
 
   // AMR: #!AMR
-  if (head.length >= 5 && head.subarray(0, 5).toString('ascii') === '#!AMR') {
+  if (/^#!AMR[-\w.]{0,9}\n/.test(firstBytes)) {
     return finalize('amr', 'signature', 'AMR 语音文件头 (#!AMR)', 'AMR audio header', originalName);
   }
 
@@ -383,8 +383,8 @@ export async function sniffFileFormat(
     return finalize('mp2', 'signature', 'MP2 MPEG Audio Layer II 帧头', 'MP2 frame sync', originalName);
   }
 
-  // MPEG-TS: 0x47 sync byte every 188 bytes
-  if (head.length >= 377 && head[0] === 0x47 && head[188] === 0x47 && head[376] === 0x47) {
+  // MPEG-TS: 0x47 sync byte every 188 bytes. It is the letter G, of which a text may have one there as well
+  if (/[^\t\n\r\x20-\x7e]/.test(head.subarray(0, 377).toString('latin1')) && head[0] === 0x47 && head[188] === 0x47 && head[376] === 0x47) {
     return finalize('mpegts', 'signature', 'MPEG-TS 传输流同步包 (0x47)', 'MPEG-TS sync packets', originalName);
   }
 
@@ -408,7 +408,7 @@ export async function sniffFileFormat(
   }
 
   // QOI: qoif
-  if (head.length >= 4 && head.subarray(0, 4).toString('ascii') === 'qoif') {
+  if (!mayBeText && head.subarray(0, 4).toString('ascii') === 'qoif') {
     return finalize('qoi', 'signature', 'QOI 无损图像文件头 (qoif)', 'QOI magic bytes', originalName);
   }
 

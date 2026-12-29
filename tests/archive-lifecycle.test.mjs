@@ -45,12 +45,14 @@ it('gives a large archive the time that testing everything in it takes', async t
   const limits = [];
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   t.mock.method(AbortSignal, 'timeout', ms => (limits.push(ms), timeout(ms)));
-  for (const [size, limit] of [[5, 20_000], [3_000_000_000, 3_020_000], [90_000_000_000, 3_600_000]]) {
+  const oneOf = (size) => `Path = film.mov\nSize = ${size}\nEncrypted = +\n\n`;
+  const many = Array.from({ length: 100_000 }, (_, i) => `Path = ${i}.txt\nSize = 26\nEncrypted = +\n\n`).join('');
+  for (const [listing, entries, limit] of [[oneOf(5), 1, 20_000], [oneOf(3_000_000_000), 1, 3_020_000], [oneOf(90_000_000_000), 1, 3_600_000], [many, 100_000, 522_000]]) {
     limits.length = 0;
     const file = path.join(await sandbox(t), 'big.7z');
-    fixturePrograms(t, (args, _proc, finish) => finish(args[0] === 'l' ? `Path = film.mov\nSize = ${size}\nEncrypted = +\n\n` : 'Everything is Ok'), false);
+    fixturePrograms(t, (args, _proc, finish) => finish(args[0] === 'l' ? listing : 'Everything is Ok'), false);
     await fs.writeFile(file, 'mock');
-    assert.deepEqual(await verifyArchivePassword(file, '7z', 'sample'), { entries: 1 });
+    assert.deepEqual(await verifyArchivePassword(file, '7z', 'sample'), { entries });
     assert.deepEqual(limits, [20_000, limit]);
   }
 });

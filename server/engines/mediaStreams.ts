@@ -24,19 +24,31 @@ const rateOf = (text: unknown): number => {
   return n > 0 && d > 0 ? n / d : 0;
 };
 
+const USUAL_RATES = ['24000/1001', '24', '25', '30000/1001', '30', '50', '60000/1001', '60', '120', '240'];
+
 /**
- * Pictures a second, the way FFprobe writes it, for a copy in which they all take equally long. Phones and screen recorders only
- * store a picture when something has changed, so their average says little.
+ * Pictures a second, the way FFprobe writes it, for a copy in which they all take equally long and none is lost. Phones and
+ * screen recorders only store a picture when something has changed, so their average says little.
  */
 export function steadyRate(stream: Record<string, unknown> | undefined): string {
   const [finest, average] = [stream?.r_frame_rate, stream?.avg_frame_rate];
   const [fine, usual] = [rateOf(finest), rateOf(average)];
+  if (!(fine > 0)) return usual > 0 && usual <= 240 ? String(average) : '30';
   // Of interlaced films, the finest rate counts half pictures
-  if (usual > 0 && Math.abs(fine - usual * 2) < fine * 0.01) return String(average);
-  if (fine > 0 && (fine <= 60 || (fine <= 240 && fine <= usual * 1.05))) return String(finest);
-  // Otherwise it is only the unit in which the file counts time
-  return usual >= 24 && usual <= 240 ? String(average) : '30';
+  if (stream?.field_order !== 'progressive' && Math.abs(fine - usual * 2) < fine * 0.01) return String(average);
+  if (fine >= usual * 0.99 && (fine <= 60 || (fine <= 240 && fine <= usual * 2.02))) return String(finest);
+  // The pictures of a GIF take a multiple of 1/100 second, and at least two of them
+  const enough = stream?.codec_name === 'gif' ? 50 : fine < usual ? 30 : 60;
+  // It was slow only at the start, or the rate is just the unit in which the file counts time
+  const same = fine > usual && USUAL_RATES.find((rate) => Math.abs(rateOf(rate) - usual) < usual * 0.0005);
+  return same || String([enough, 60, 120, 240].find((rate) => rate >= usual * 0.99) ?? enough);
 }
+
+/** The one that players show. */
+export const mainVideo = (streams: MediaStream[]): MediaStream | undefined => {
+  const videos = streams.filter((s) => s.type === 'video' && !s.isCover);
+  return videos.find((s) => s.isDefault) ?? videos[0];
+};
 
 /** The music of SACDs: single bits, millions of them a second. */
 /** FFmpeg 9 cuts FLAC into blocks as long as the first bit of sound it gets, which can be tiny, and the file grows to twice its size. */
@@ -156,7 +168,7 @@ export function planStreams(
   if (videos.length === 0) return { args, warnings };
 
   const keepsAllVideo = options.copy && target !== 'flv';
-  const keptVideos = keepsAllVideo ? videos : [videos.find((s) => s.isDefault) ?? videos[0]];
+  const keptVideos = keepsAllVideo ? videos : [mainVideo(streams)!];
   for (const v of keptVideos) args.push('-map', `0:${v.index}`);
   if (keptVideos.length < videos.length) warnings.push(`源文件有 ${videos.length} 条视频轨，只保留了 1 条`);
 

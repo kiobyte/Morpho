@@ -380,9 +380,11 @@ export async function inspectArchive(archivePath: string, format: string, passwo
 const LONGEST_TRY_MS = 20_000;
 const LONGEST_TEST_MS = 60 * 60_000;
 
-/** To test everything inside takes as long as to unpack it: some kinds do 10 MB a second, and old computers a good deal less. */
-const testTime = (entries: ArchiveEntryInfo[]): number =>
-  Math.min(LONGEST_TEST_MS, LONGEST_TRY_MS + Math.floor(entries.reduce((sum, entry) => sum + entry.size, 0) / 1_000_000) * 1000);
+/** To test everything inside takes as long as to unpack it: some kinds do 10 MB a second, old computers a good deal less. The key of every file takes a moment, too. */
+const testTime = (entries: ArchiveEntryInfo[]): number => {
+  const megabytes = entries.reduce((sum, entry) => sum + entry.size, 0) / 1_000_000;
+  return Math.min(LONGEST_TEST_MS, LONGEST_TRY_MS + Math.floor(megabytes + entries.length / 200) * 1000);
+};
 
 /** A listing alone cannot confirm access to the contents. */
 export async function verifyArchivePassword(

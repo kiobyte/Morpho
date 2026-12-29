@@ -336,7 +336,7 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
   const [selected, setSelected] = useState<string[]>([]);
   const others = conv.items.filter((file) => file.locked && file.id !== item.id).map((file) => file.id);
   const [visible, setVisible] = useState(false);
-  const [trying, setTrying] = useState(false);
+  const trying = Boolean(item.unlocking);
   const [takesLong, setTakesLong] = useState(false);
   const [problem, setProblem] = useState('');
   const [needs, setNeeds] = useState<InstallableTool>();
@@ -357,17 +357,11 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
       setProblem(tr('先输入密码', 'Type the password first'));
       return;
     }
-    setTrying(true);
     setProblem('');
-    const { open, needs, error } = await conv.unlock(item.id, password, selected);
-    setTrying(false);
+    const { open, needs } = await conv.unlock(item.id, password, selected);
     setNeeds(needs);
-    if (open) {
-      if (convert) void conv.convertSingleItem(item);
-    } else if (!needs) {
-      setProblem(error ? said(error) : tr('密码不对，再试一次', 'That is not the password. Try again'));
-      field.current?.select();
-    }
+    if (open && convert) void conv.convertOpened(item.id);
+    else if (!open && !needs) field.current?.select();
   };
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
@@ -382,6 +376,7 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
     void openIt(true);
   };
 
+  const shownProblem = problem || (item.error ? said(item.error) : '');
   const Visibility = visible ? EyeSlash : Eye;
   return (
     <form id={UNLOCK} className="shrink-0 pb-4 pt-2 text-[13px]" onSubmit={submit} onKeyDown={keyDown}>
@@ -401,7 +396,7 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
             maxLength={500}
             value={password}
             placeholder={tr('输入密码', 'Type it here')}
-            aria-invalid={Boolean(problem)}
+            aria-invalid={Boolean(shownProblem)}
             aria-describedby="password-note"
             onChange={(e) => {
               setPassword(e.target.value);
@@ -423,10 +418,9 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
           {tr(`也尝试打开队列中另外 ${selected.length || others.length} 个锁定文件`, `Also try this password on ${selected.length || others.length} other locked file(s)`)}
         </label>
       )}
-      <p id="password-note" role={problem ? 'alert' : undefined} className={`pt-1.5 ${problem ? 'text-bad' : 'text-soft'}`}>
-        {problem ||
-          (takesLong && tr('大的压缩包要检查一会儿，这时可以先转别的文件。', 'Checking a large archive takes a while. You can convert other files in the meantime.')) ||
-          (item.error && said(item.error)) ||
+      <p id="password-note" role={shownProblem ? 'alert' : undefined} className={`pt-1.5 ${shownProblem ? 'text-bad' : 'text-soft'}`}>
+        {shownProblem ||
+          (takesLong && tr('这个文件要检查一会儿，这时可以先转别的文件。', 'Checking this file takes a while. You can convert other files in the meantime.')) ||
           tr('转好的文件不带密码。', 'The new file will have no password.')}
       </p>
       {needs && !(needs === '7zip' && conv.capabilities?.sevenZipAvailable) && (
@@ -496,7 +490,7 @@ function Go({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
   );
   // Opens the file first, with the password that was typed
   const alone: ButtonHTMLAttributes<HTMLButtonElement> = isLocked(item)
-    ? { type: 'submit', form: UNLOCK, value: 'convert' }
+    ? { type: 'submit', form: UNLOCK, value: 'convert', disabled: Boolean(item.unlocking) }
     : { type: 'button', onClick: () => void conv.convertSingleItem(item) };
   return (
     <div className="mt-4 flex shrink-0 gap-2">

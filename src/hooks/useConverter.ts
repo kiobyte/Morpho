@@ -148,7 +148,9 @@ const UNDO_MS = 9000;
 /** The list as it was before it was emptied, ahead of what has come since. What was running then waits to be started again. */
 export const refilled = (before: UploadedFileItem[], since: UploadedFileItem[]): UploadedFileItem[] => [
   ...before.map((it): UploadedFileItem =>
-    it.status === 'converting' || it.status === 'queued' ? { ...it, status: 'idle', progress: 0, activeJobId: undefined, stageMessage: undefined } : it
+    it.status === 'converting' || it.status === 'queued' || it.unlocking
+      ? { ...it, status: it.unlocking ? it.status : 'idle', unlocking: false, progress: 0, activeJobId: undefined, stageMessage: undefined }
+      : it
   ),
   ...since,
 ];
@@ -198,6 +200,8 @@ export function useConverter() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const abortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  /** Files of which a password is being tried. */
+  const unlockingRef = useRef<Map<string, AbortController>>(new Map());
   const activeJobIdsRef = useRef<Map<string, string>>(new Map());
   const batchSeqRef = useRef<Map<string, number>>(new Map());
   const cancelledItemIdsRef = useRef<Set<string>>(new Set());
@@ -359,9 +363,14 @@ export function useConverter() {
     }
   }, [showToast]);
 
-  /** Only reuse a password for the additional files the user selected. */
+  /** Only reuse a password for the additional files the user selected. What went wrong is noted with the file. */
   const unlock = useCallback(
-    async (itemId: string, password: string, selected: readonly string[] = []): Promise<{ open: boolean; needs?: InstallableTool; error?: string }> => {
+    async (itemId: string, password: string, selected: readonly string[] = []): Promise<{ open: boolean; needs?: InstallableTool }> => {
+      if (unlockingRef.current.has(itemId)) return { open: false };
+      const controller = new AbortController();
+      unlockingRef.current.set(itemId, controller);
+      const note = (patch: Partial<UploadedFileItem>) => setItems((prev) => prev.map((it) => (it.id === itemId ? { ...it, ...patch } : it)));
+      note({ unlocking: true, error: undefined });
       const requested = new Set(selected);
       const others = itemsRef.current.filter((it) => requested.has(it.id) && it.locked && it.id !== itemId).map((it) => it.id);
       try {
@@ -369,11 +378,18 @@ export function useConverter() {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ uploadId: itemId, others, password }),
+          signal: controller.signal,
         });
         const data = await res.json();
-        if (!res.ok) return { open: false, needs: data.needs, error: data.error };
+        if (!res.ok) {
+          if (!data.needs) note({ error: data.error });
+          return { open: false, needs: data.needs };
+        }
         const opened = new Map((data.files as UploadedFileItem[]).map((f) => [f.id, f]));
-        if (!opened.has(itemId)) return { open: false };
+        if (!opened.has(itemId)) {
+          note({ error: tr('密码不对，再试一次', 'That is not the password. Try again') });
+          return { open: false };
+        }
         const failures = new Map<string, string>((data.failures ?? []).map((f: { id: string; error: string }) => [f.id, f.error] as const));
         setItems((prev) =>
           prev.map((it) => {
@@ -386,9 +402,13 @@ export function useConverter() {
         soundEngine.playSnap();
         if (failures.size) showToast(tr(`另有 ${failures.size} 个文件仍被锁定，请逐个检查`, `${plural(failures.size, 'file')} still locked. Check each file for details.`), 'error');
         else if (opened.size > 1) showToast(tr(`这个密码也打开了另外 ${opened.size - 1} 个文件`, `The password opened ${plural(opened.size - 1, 'other file')} too`), 'success');
-        return { open: true };
+        return { open: !controller.signal.aborted };
       } catch (err) {
-        return { open: false, error: reasonOf(err, tr('打不开这个文件', 'This file cannot be opened')) };
+        if (!controller.signal.aborted) note({ error: reasonOf(err, tr('打不开这个文件', 'This file cannot be opened')) });
+        return { open: false };
+      } finally {
+        unlockingRef.current.delete(itemId);
+        note({ unlocking: false });
       }
     },
     [showToast]
@@ -573,6 +593,7 @@ export function useConverter() {
     cancelledItemIdsRef.current.add(itemId);
     abortControllersRef.current.get(itemId)?.abort();
     abortControllersRef.current.delete(itemId);
+    unlockingRef.current.get(itemId)?.abort();
     const jobId = activeJobIdsRef.current.get(itemId);
     activeJobIdsRef.current.delete(itemId);
     if (jobId) fetch(`/api/cancel/${encodeURIComponent(jobId)}`, { method: 'POST' }).catch(() => {});
@@ -873,6 +894,15 @@ export function useConverter() {
       }
     },
     [addHistory, customOutputDir, namingTemplate, outputMode]
+  );
+
+  /** As it is by now: opening it can take a while, in which its settings may change. */
+  const convertOpened = useCallback(
+    async (itemId: string) => {
+      const item = itemsRef.current.find((it) => it.id === itemId);
+      if (item) await convertSingleItem(item);
+    },
+    [convertSingleItem]
   );
 
   /** Three at a time. Items that are cancelled or removed before their turn are left out. `asked`: by the user, just now. */
@@ -1285,6 +1315,7 @@ export function useConverter() {
     recordResults,
     cancelItems,
     convertSingleItem,
+    convertOpened,
     convertAllPending,
     reconvertWithChanges,
     saveOrDownloadResult,

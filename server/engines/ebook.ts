@@ -21,9 +21,25 @@ const MAX_UNPACKED_BYTES = 1024 ** 3;
 const FONT_LOCKS = ['http://www.idpf.org/2008/embedding', 'http://ns.adobe.com/pdf/enc#RC'];
 
 /** Descriptions may contain ">". */
-const PICTURE = /<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>|<img\b[^>]*>/gi;
+const PICTURE = /<img\b(?:"[^"]*"|'[^']*'|[^<>"'])*>|<img\b[^<>]*>/gi;
+const PICTURE_IN_DRAWING = /<(?:[\w-]+:)?image\b(?:"[^"]*"|'[^']*'|[^<>"'])*>/gi;
+const LINK_IN_DRAWING = /\s(?:[\w-]+:)?href\s*=\s*("[^"]*"|'[^']*')/i;
+
 /** A page that is nothing but a drawing, which picture books have. */
-const DRAWING = /^(?:\s|<\?[^>]*>|<!--(?:(?!-->)[\s\S])*-->|<!DOCTYPE[^[>]*(?:\[[^\]]*\]\s*)?>)*<svg\b/i;
+function isDrawing(source: string): boolean {
+  const inFront = /\s+|<\?[^>]*>|<!DOCTYPE[^[>]*(?:\[[^\]]*\]\s*)?>/iy;
+  for (let at = 0; ; ) {
+    if (source.startsWith('<!--', at)) {
+      const end = source.indexOf('-->', at + 4);
+      if (end < 0) return false;
+      at = end + 3;
+      continue;
+    }
+    inFront.lastIndex = at;
+    if (!inFront.test(source)) return /^<svg\b/i.test(source.slice(at, at + 5));
+    at = inFront.lastIndex;
+  }
+}
 
 const VOID_ELEMENTS = new Set(['area', 'br', 'col', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 
@@ -159,14 +175,30 @@ export async function readEbook(inputPath: string): Promise<Ebook> {
   const styles = new Map<string, string>();
   const pictures = new Map<string, string | undefined>();
   let missing = 0;
-  const pictureAs = async (name: string | undefined): Promise<string | undefined> => {
+  const pictureAs = async (name: string | undefined, depth = 0): Promise<string | undefined> => {
     if (!name) return undefined;
     if (!pictures.has(name)) {
-      const content = await files.bytes(name);
-      const picture = content && (await toShown(content, BROWSERS_SHOW));
+      const drawing = /\.svg$/i.test(name) ? await files.text(name) : undefined;
+      const content = drawing === undefined ? await files.bytes(name) : await wholeDrawing(drawing, name, depth);
+      const picture = content && (await toShown(content, BROWSERS_SHOW, drawing !== undefined));
       pictures.set(name, picture && `data:image/${picture.type};base64,${picture.data.toString('base64')}`);
     }
     return pictures.get(name);
+  };
+  /** A drawing becomes a picture, and those cannot refer to other files, so what it shows of them has to be inside. */
+  const wholeDrawing = async (source: string, name: string, depth: number): Promise<Buffer> => {
+    let whole = '';
+    let at = 0;
+    for (const { 0: tag, index } of source.matchAll(PICTURE_IN_DRAWING)) {
+      const link = tag.match(LINK_IN_DRAWING)?.[1];
+      if (!link || /^.(data:|#)/i.test(link)) continue;
+      const inside = depth < 3 ? await pictureAs(files.resolve(valueOf(link), name), depth + 1) : undefined;
+      if (!inside) missing++;
+      else whole += source.slice(at, index) + tag.replace(link, () => `"${inside}"`);
+      if (inside) at = index + tag.length;
+    }
+    // From here on it is UTF-8, whatever it says
+    return Buffer.from((whole + source.slice(at)).replace(/^(\s*<\?xml\b[^>]*?)\s+encoding\s*=\s*("[^"]*"|'[^']*')/i, '$1'));
   };
 
   const partOf = new Map(chapters.map((name, i) => [name, `part${i + 1}`]));
@@ -176,16 +208,8 @@ export async function readEbook(inputPath: string): Promise<Ebook> {
     if (source === undefined) continue;
     const part = partOf.get(name)!;
     const start = () => (sections.length > 0 ? ' style="break-before: page"' : '');
-    if (DRAWING.test(source)) {
-      // It becomes a picture, and those cannot refer to other files
-      let whole = source;
-      for (const [tag, quoted] of source.matchAll(/<(?:\w+:)?image\b[^>]*?\s(?:xlink:)?href\s*=\s*("[^"]*"|'[^']*')/gi)) {
-        if (/^.data:/i.test(quoted)) continue;
-        const inside = await pictureAs(files.resolve(valueOf(quoted), name));
-        if (inside) whole = whole.replace(tag, () => tag.replace(quoted, () => `"${inside}"`));
-        else missing++;
-      }
-      const content = await toShown(Buffer.from(whole), BROWSERS_SHOW);
+    if (isDrawing(source)) {
+      const content = await toShown(await wholeDrawing(source, name, 0), BROWSERS_SHOW, true);
       const drawing = content && `data:image/${content.type};base64,${content.data.toString('base64')}`;
       if (drawing) sections.push(`<section class="book-part" id="${part}"${start()}><p><img src="${drawing}" alt="" /></p></section>`);
       else missing++;

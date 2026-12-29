@@ -62,6 +62,7 @@ describe('Settings of the files in the list', () => {
     const list = refilled(before, [file('new')]);
     assert.deepEqual(list.map((i) => [i.id, i.status, i.progress]), [['done', 'done', 100], ['running', 'idle', 0], ['waiting', 'idle', 0], ['new', 'idle', 0]]);
     assert.equal(list[1].activeJobId, undefined);
+    assert.deepEqual(refilled([file('locked', { status: 'error', unlocking: true })], []).map((i) => [i.status, i.unlocking]), [['error', false]]);
   });
 
   it('puts the files that failed first and leaves the others in their order', async () => {
