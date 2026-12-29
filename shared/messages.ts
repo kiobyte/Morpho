@@ -392,7 +392,7 @@ const ENGLISH: Record<string, string> = {
     'This is an HDR video and the FFmpeg on this computer cannot convert its colours, so the picture may look pale. Install the component in Settings and convert it again',
   '{} 不支持 {} 编码，已改用默认编码': '{} cannot hold {}, the usual codec was used',
   '部分音轨或字幕无法转换，只保留了主要的视频和音频': 'Some sound tracks or subtitles could not be converted, only the main ones were kept',
-  '源文件有 {} 条视频轨，只保留了 1 条': 'Of {} video tracks one was kept',
+  '源文件有 {} 条视频轨，只保留了 {} 条': 'The source has {} video tracks, of which {} went along',
   '{} 不能直接存放这些音轨，已转为 AAC：{}': '{} cannot hold these sound tracks, they became AAC: {}',
   '{} 只能放 1 条音轨，未保留：{}': '{} holds one sound track. Left out: {}',
   '{} 无法存放这些字幕，未保留：{}；要全部保留请选 MKV': '{} cannot hold these subtitles: {}. MKV keeps them all',

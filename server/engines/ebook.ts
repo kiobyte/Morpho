@@ -197,8 +197,8 @@ export async function readEbook(inputPath: string): Promise<Ebook> {
       else whole += source.slice(at, index) + tag.replace(link, () => `"${inside}"`);
       if (inside) at = index + tag.length;
     }
-    // From here on it is UTF-8, whatever it says
-    return Buffer.from((whole + source.slice(at)).replace(/^(\s*<\?xml\b[^>]*?)\s+encoding\s*=\s*("[^"]*"|'[^']*')/i, '$1'));
+    // From here on it is UTF-8, whatever its first line says
+    return Buffer.from((whole + source.slice(at)).replace(/^\s*<\?xml\b[^>]*>/i, ''));
   };
 
   const partOf = new Map(chapters.map((name, i) => [name, `part${i + 1}`]));

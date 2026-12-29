@@ -36,9 +36,12 @@ export function steadyRate(stream: Record<string, unknown> | undefined): string 
   if (!(fine > 0)) return usual > 0 && usual <= 240 ? String(average) : '30';
   // Of interlaced films, the finest rate counts half pictures
   if (stream?.field_order !== 'progressive' && Math.abs(fine - usual * 2) < fine * 0.01) return String(average);
-  if (fine >= usual * 0.99 && (fine <= 60 || (fine <= 240 && fine <= usual * 2.02))) return String(finest);
+  const isGif = stream?.codec_name === 'gif';
+  // An MKV may give its average for both. Real rates are 25, 12.5 or 30000/1001, and no 32.49
+  const isReal = isGif || fine < 5 || [2, 2.002].some((by) => Math.abs(fine * by - Math.round(fine * by)) < 0.01);
+  if (isReal && fine >= usual * 0.99 && (fine <= 60 || (fine <= 240 && fine <= usual * 2.02))) return String(finest);
   // The pictures of a GIF take a multiple of 1/100 second, and at least two of them
-  const enough = stream?.codec_name === 'gif' ? 50 : fine < usual ? 30 : 60;
+  const enough = isGif ? 50 : fine < usual ? 30 : 60;
   // It was slow only at the start, or the rate is just the unit in which the file counts time
   const same = fine > usual && USUAL_RATES.find((rate) => Math.abs(rateOf(rate) - usual) < usual * 0.0005);
   return same || String([enough, 60, 120, 240].find((rate) => rate >= usual * 0.99) ?? enough);
@@ -115,7 +118,7 @@ const COPYABLE: Record<string, { video: string[]; audio: string[] }> = {
 const MULTI_AUDIO = new Set(['mp4', 'mov', 'm4v', 'mkv', 'webm', 'mpegts']);
 
 export function canCopyVideo(streams: MediaStream[], target: string): boolean {
-  const video = streams.find((s) => s.type === 'video' && !s.isCover);
+  const video = mainVideo(streams);
   if (video?.isTurned && (target === 'mpegts' || target === 'flv')) return false; // these have no place for that note
   return Boolean(video && (target === 'mkv' || COPYABLE[target]?.video.includes(video.codec)));
 }
@@ -167,10 +170,12 @@ export function planStreams(
   const videos = streams.filter((s) => s.type === 'video' && !s.isCover);
   if (videos.length === 0) return { args, warnings };
 
-  const keepsAllVideo = options.copy && target !== 'flv';
-  const keptVideos = keepsAllVideo ? videos : [mainVideo(streams)!];
+  const main = mainVideo(streams)!;
+  // Whatever else a transport stream gets, nobody can read. The main one comes first, and has the labels that Apple needs
+  const others = options.copy && target !== 'flv' ? videos.filter((s) => s !== main && (target !== 'mpegts' || COPYABLE.mpegts.video.includes(s.codec))) : [];
+  const keptVideos = [main, ...others];
   for (const v of keptVideos) args.push('-map', `0:${v.index}`);
-  if (keptVideos.length < videos.length) warnings.push(`源文件有 ${videos.length} 条视频轨，只保留了 1 条`);
+  if (keptVideos.length < videos.length) warnings.push(`源文件有 ${videos.length} 条视频轨，只保留了 ${keptVideos.length} 条`);
 
   if (!options.mute) {
     const tracks = streams.filter((s) => s.type === 'audio');
