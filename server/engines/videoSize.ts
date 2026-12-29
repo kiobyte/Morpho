@@ -23,6 +23,10 @@ export interface SizeWish {
 const FOR_THE_CONTENT = 0.97;
 const AUDIO_KBPS = [160, 128, 96, 64, 48, 32];
 const SHORT_SIDES = [2160, 1440, 1080, 720, 480, 360, 240];
+
+/** The next size below; at the end one that is only for the poorest cases. */
+export const smallerSide = (side: number): number | undefined => [...SHORT_SIDES, 180].find((s) => s < side);
+
 /** Below this nothing can be made out any more, at whatever size. */
 const LEAST_VIDEO_KBPS = 40;
 /** Bits for every pixel of every picture, from which on a video looks decent. */

@@ -2,6 +2,8 @@ import { FORMAT_BY_ID } from '../registry/formats.js';
 import { ConversionCancelledError } from './cancellation.js';
 
 const DISK_FULL = '磁盘空间不足';
+const TOO_FEW_BITS = /bitrate too low for this video/i;
+export const isTooFewBits = (err: unknown): boolean => err instanceof Error && TOO_FEW_BITS.test(err.message);
 const DAMAGED_ARCHIVE = '压缩包已损坏或不完整，无法完整解压';
 export const DAMAGED_FILE = '文件已损坏或不完整，读不出内容。可能是没有下载完';
 
@@ -16,6 +18,7 @@ const MEANINGS: Array<[RegExp, string]> = [
   [/ZIP 目录缺失|corrupted zip|end of central directory|unexpected end of (file|data)|incorrect (header|data) check|invalid (block|stored|distance|code|bit)|TAR_BAD_ARCHIVE|data corruption detected|unknown frame descriptor/i, DAMAGED_ARCHIVE],
   [/moov atom not found|Invalid data found when processing input|EBML header parsing failed|End of file$/i, DAMAGED_FILE],
   [/Unknown encoder|Encoder not found/i, '这台电脑上的 FFmpeg 做不出这种格式。到“设置”里的“转换用的组件”重新装一次就能用'],
+  [TOO_FEW_BITS, '这段视频的画面变化太多，用这种旧格式压不到这么小。请放宽目标大小，或者改选 MP4'],
   [/^FFmpeg 退出码/, '这个文件转换不了：它的内容不符合这种格式，或者用了少见的编码'],
   [/premature end|libpng|VipsJpeg|vipspng|webp2vips|vips2|heif: |pngload|jpegload|webpload|gifload|tiffload|TIFFRead|Input (buffer|file) (contains|has|is missing)/i, '图片已损坏或不完整，打不开'],
 ];

@@ -396,6 +396,8 @@ const ENGLISH: Record<string, string> = {
   '{} 不能直接存放这些音轨，已转为 AAC：{}': '{} cannot hold these sound tracks, they became AAC: {}',
   '{} 只能放 1 条音轨，未保留：{}': '{} holds one sound track. Left out: {}',
   '{} 无法存放这些字幕，未保留：{}；要全部保留请选 MKV': '{} cannot hold these subtitles: {}. MKV keeps them all',
+  '这段视频的画面变化太多，用这种旧格式压不到这么小。请放宽目标大小，或者改选 MP4':
+    'Too much happens in this video for an old format to make it that small. Allow a larger size, or choose MP4 instead',
   '这段视频长 {}，压到 {} 就糊得看不清了。至少要 {} MB，也可以只转其中一段':
     'This video lasts {}. At {} nothing could be made out any more. It takes at least {} MB, or convert only a part of it',
   '为了放进 {}，画面缩小到了 {}p': 'To fit into {}, the picture was scaled down to {}p',
@@ -537,7 +539,7 @@ export function toEnglish(message: string): string {
   const fill = (loose: boolean): string | null => {
     for (const pattern of allPatterns()) {
       const parts = pattern.loose === loose && pattern.test.exec(message)?.slice(1);
-      if (parts) return pattern.english.replace(/\{\}/g, () => toEnglish(parts.shift()!));
+      if (parts) return pattern.english.replace(/(“?)\{\}/g, (_all, quote: string) => quote + (quote ? parts.shift()! : toEnglish(parts.shift()!)));
     }
     return null;
   };

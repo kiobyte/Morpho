@@ -21,7 +21,9 @@ const MAX_UNPACKED_BYTES = 1024 ** 3;
 const FONT_LOCKS = ['http://www.idpf.org/2008/embedding', 'http://ns.adobe.com/pdf/enc#RC'];
 
 /** Descriptions may contain ">". */
-const PICTURE = /<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>/gi;
+const PICTURE = /<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>|<img\b[^>]*>/gi;
+/** A page that is nothing but a drawing, which picture books have. */
+const DRAWING = /^(?:\s|<\?[^>]*>|<!--(?:(?!-->)[\s\S])*-->|<!DOCTYPE[^[>]*(?:\[[^\]]*\]\s*)?>)*<svg\b/i;
 
 const VOID_ELEMENTS = new Set(['area', 'br', 'col', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 
@@ -174,9 +176,17 @@ export async function readEbook(inputPath: string): Promise<Ebook> {
     if (source === undefined) continue;
     const part = partOf.get(name)!;
     const start = () => (sections.length > 0 ? ' style="break-before: page"' : '');
-    if (/^(?:\s|<\?[^>]*>|<!--[\s\S]*?-->|<!DOCTYPE[^[>]*(?:\[[^\]]*\]\s*)?>)*<svg\b/i.test(source)) {
-      // A page of a picture book that is nothing but a drawing
-      const drawing = await pictureAs(name);
+    if (DRAWING.test(source)) {
+      // It becomes a picture, and those cannot refer to other files
+      let whole = source;
+      for (const [tag, quoted] of source.matchAll(/<(?:\w+:)?image\b[^>]*?\s(?:xlink:)?href\s*=\s*("[^"]*"|'[^']*')/gi)) {
+        if (/^.data:/i.test(quoted)) continue;
+        const inside = await pictureAs(files.resolve(valueOf(quoted), name));
+        if (inside) whole = whole.replace(tag, () => tag.replace(quoted, () => `"${inside}"`));
+        else missing++;
+      }
+      const content = await toShown(Buffer.from(whole), BROWSERS_SHOW);
+      const drawing = content && `data:image/${content.type};base64,${content.data.toString('base64')}`;
       if (drawing) sections.push(`<section class="book-part" id="${part}"${start()}><p><img src="${drawing}" alt="" /></p></section>`);
       else missing++;
       continue;

@@ -35,6 +35,8 @@ describe('Messages in English', () => {
       toEnglish('没有安装简体中文 OCR 识别包，无法识别。请安装语言包 tesseract-ocr-chi-sim（Ubuntu / Debian：sudo apt install tesseract-ocr-chi-sim）'),
       'The language pack for Simplified Chinese is missing. Install tesseract-ocr-chi-sim (Ubuntu and Debian: sudo apt install tesseract-ocr-chi-sim)'
     );
+    // The name of a file stays as it is, whatever is in it
+    assert.equal(toEnglish('“图片、视频.mp4”不是视频，不能和视频合并'), '“图片、视频.mp4” is not a video and cannot be merged with them');
     assert.equal(toEnglish('Already English'), 'Already English');
   });
 });

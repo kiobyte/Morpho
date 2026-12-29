@@ -65,6 +65,16 @@ describe('Telling files apart by what is in them', () => {
     }
   });
 
+  it('knows compressed files whatever their data look like', async () => {
+    // Behind the letters come any bytes. By chance, many of them look like the text of an old computer
+    const file = path.join(converter.work, 'any.bin');
+    for (let seed = 1; seed <= 60; seed++) {
+      const data = Buffer.from(Array.from({ length: 600 }, (_, i) => 0x80 + ((seed * 7919 + i * 104_729) % 0x7f)));
+      await fs.writeFile(file, Buffer.concat([latin('BZh91AY&SY'), data]));
+      assert.equal((await sniffFileFormat(file, 'backup.tar.bz2')).formatId, 'bz2', `seed ${seed}`);
+    }
+  });
+
   it('does not take a text for one of them because of its first letters', async () => {
     const file = path.join(converter.work, 'letters.bin');
     const texts = {
@@ -73,6 +83,7 @@ describe('Telling files apart by what is in them', () => {
       'cafes.txt': ['caffè latte, caffè nero\n', 'txt'],
       'games.txt': ['MMORPGs to play\n', 'txt'],
       'short.txt': ['8BPS', 'txt'],
+      'video.txt': ['FLV files are from the days of Flash\n', 'txt'],
     };
     for (const [name, [text, format]] of Object.entries(texts)) {
       await fs.writeFile(file, text);
@@ -465,6 +476,29 @@ describe('E-books', () => {
     assert.ok(!text.includes('pic.png'));
     const pdf = await convert('drawn.epub', file, 'pdf');
     await withPdfDocument(pdf.bytes, (doc) => assert.equal(doc.pageCount, 2));
+  });
+
+  it('takes along the photos on a drawn page, and says which are gone', async () => {
+    const photo = await sharp({ create: { width: 30, height: 20, channels: 3, background: '#0a0' } }).png().toBuffer();
+    const drawn = (name) => `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="30" height="20"><image width="30" height="20" xlink:href="${name}"/></svg>`;
+    const file = await book({ 'one.svg': drawn('pic/one.png'), 'two.svg': drawn('pic/gone.png'), 'pic/one.png': photo }, { spine: ['one.svg', 'two.svg'] });
+    const { text, warnings } = await convert('photos.epub', file, 'html');
+    const [first, second] = [...text.matchAll(/data:image\/svg\+xml;base64,([^"]+)/g)].map(([, data]) => Buffer.from(data, 'base64').toString());
+    assert.match(first, /xlink:href="data:image\/png;base64,/);
+    assert.match(second, /gone\.png/);
+    assert.equal(warnings.length, 1);
+    const { data } = await sharp(Buffer.from(first)).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    assert.deepEqual([...data.subarray(0, 3)], [0, 170, 0]);
+  });
+
+  it('does not take a chapter for a drawing because of what it has been told in notes', async () => {
+    const note = '<!-- <svg> -->';
+    const chapter = page('<p>Here</p>').replace('<html', `${note}<html`);
+    const many = `${'<!-- a -->'.repeat(60)}<html xmlns="http://www.w3.org/1999/xhtml"><body><p>There</p></body></html>`;
+    const mixed = `<!-- a --><html xmlns="http://www.w3.org/1999/xhtml"><body><p>Everywhere</p><!-- b --><svg width="1" height="1"/></body></html>`;
+    const file = await book({ 'a.xhtml': chapter, 'b.xhtml': many, 'c.xhtml': mixed }, { spine: ['a.xhtml', 'b.xhtml', 'c.xhtml'] });
+    const { text } = await convert('notes.epub', file, 'html');
+    for (const word of ['Here', 'There', 'Everywhere']) assert.ok(text.includes(word), word);
   });
 
   it('refuses books that are locked, but not those that only lock their fonts', async () => {

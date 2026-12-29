@@ -30,7 +30,13 @@ import { leastSize, placeWindow, readWindowState, type WindowState } from './win
 
 // File Explorer starts the installed version in the folder of the file that was clicked. Staying there would keep a USB stick from
 // being ejected, and Windows would also look in it for the programs that Mutabo starts by name
-if (app.isPackaged) process.chdir(path.dirname(process.execPath));
+if (app.isPackaged) {
+  try {
+    process.chdir(path.dirname(process.execPath));
+  } catch {
+    // Everything else works from there as well
+  }
+}
 
 // Ensure local engine traffic never routes through system HTTP proxies / VPNs
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>');
