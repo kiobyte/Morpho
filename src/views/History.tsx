@@ -10,7 +10,7 @@ import { Confirm } from '../ui/layers';
 import { describeChange, formatBytes, formatRelativeTime } from '../utils/formatUtils';
 import { reasonOf } from '../utils/reason';
 import { pictureOf } from './FileList';
-import { parentFolder } from './Saving';
+import { parentFolder, savedFileName } from './Saving';
 
 interface HistoryProps {
   conv: Converter;
@@ -71,7 +71,7 @@ export function History({ conv, onInspect, onGoConvert }: HistoryProps) {
   const days = useMemo(() => {
     const q = query.trim().toLowerCase();
     const found = q
-      ? history.filter((r) => [r.originalName, r.result.outputName, labelOf(r.sourceFormat), labelOf(r.result.outputFormat)].some((t) => t.toLowerCase().includes(q)))
+      ? history.filter((r) => [r.originalName, savedFileName(r.result), labelOf(r.sourceFormat), labelOf(r.result.outputFormat)].some((t) => t.toLowerCase().includes(q)))
       : history;
     const groups: Array<{ day: string; records: HistoryRecord[] }> = [];
     for (const record of found) {
@@ -190,22 +190,23 @@ function Row({
   onGoConvert: () => void;
 }) {
   const { result } = record;
+  const name = savedFileName(result);
   const change = describeChange(result.sourceSize, result.outputSize);
   const picture = state === 'ready' ? pictureOf(result.outputFormat, result.outputCategory, result.previewUrl) : null;
   return (
     <li className="group flex items-center gap-4 rounded-[14px] px-3 py-2 transition-colors duration-150 hover:bg-well">
-      <button type="button" role="checkbox" aria-checked={picked} aria-label={tr(`选择 ${result.outputName}`, `Select ${result.outputName}`)} disabled={state !== 'ready'} onClick={onPick} className="disabled:opacity-30">
+      <button type="button" role="checkbox" aria-checked={picked} aria-label={tr(`选择 ${name}`, `Select ${name}`)} disabled={state !== 'ready'} onClick={onPick} className="disabled:opacity-30">
         <span className="tick">
           <CheckMark />
         </span>
       </button>
       <FormIcon format={result.outputFormat} category={result.outputCategory} size={42} picture={picture} muted={state === 'gone'} />
       <div className="min-w-0 flex-1">
-        <p className={`copyable truncate font-medium ${state === 'gone' ? 'text-soft' : ''}`} title={result.savedPath ?? result.outputName}>
+        <p className={`copyable truncate font-medium ${state === 'gone' ? 'text-soft' : ''}`} title={result.savedPath ?? name}>
           {(result.warnings?.length || record.warningCount) ? (
             <span className="mr-2 text-[13px] text-warn" title={result.warnings?.map(said).join('\n') ?? tr('隐私设置未保留详情', 'Details omitted for privacy')}>{tr('需复核', 'Review')}</span>
           ) : null}
-          {result.outputName}
+          {name}
         </p>
         <p className="truncate text-[13px] text-soft">
           {tr(`${labelOf(record.sourceFormat)} 转 ${labelOf(result.outputFormat)}`, `${labelOf(record.sourceFormat)} to ${labelOf(result.outputFormat)}`)}

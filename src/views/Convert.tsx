@@ -26,7 +26,7 @@ import { FileList, isBusy, pictureOf, sourcePicture } from './FileList';
 import { FormatWheel } from './FormatWheel';
 import { OptionsPanel } from './OptionsPanel';
 import { PresetMenu } from './PresetMenu';
-import { SavingRows, parentFolder } from './Saving';
+import { SavingRows, parentFolder, savedFileName } from './Saving';
 
 export interface ConvertProps {
   conv: Converter;
@@ -569,7 +569,7 @@ function Done({
   const flagged = finished.filter((r) => r.warnings?.length).length;
   const [before, after] = together ? [sum(finished.map((r) => r.sourceSize)), sum(finished.map((r) => r.outputSize))] : [result.sourceSize, result.outputSize];
   const change = describeChange(before, after);
-  const name = result.savedPath?.split(/[\\/]/).pop() ?? result.outputName;
+  const name = savedFileName(result);
   const original = item.category === 'image' ? tr('原图', 'the original') : tr('原文件', 'the original');
   const beside = (i: UploadedFileItem) => Boolean(window.mutaboDesktop && i.nativePath && i.result?.savedPath && folderOf(i.nativePath) === folderOf(i.result.savedPath));
   const folders = new Set(finished.map((r) => (window.mutaboDesktop && r.savedPath ? folderOf(r.savedPath) : '')));

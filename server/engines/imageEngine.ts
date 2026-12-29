@@ -574,6 +574,14 @@ export async function convertImage(
         inputPath,
         '-c:v',
         'libvpx-vp9',
+        // FFmpeg 9 can negotiate gbrap from GIF, which libvpx rejects. Keep the alpha plane.
+        '-pix_fmt',
+        'yuva420p',
+        // A GIF delay is in hundredths of a second. Keep unequal frame intervals.
+        '-fps_mode',
+        'passthrough',
+        '-enc_time_base',
+        '1:100',
         '-b:v',
         '0',
         '-crf',

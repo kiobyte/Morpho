@@ -13,6 +13,7 @@ import { ffmpegDetection } from '../server/engines/mediaEngine.js';
 import { sevenZipDetection } from '../server/engines/sevenZipLocator.js';
 import { ocrDetection } from '../server/engines/ocrEngine.js';
 import { libreOfficeDetection } from '../server/engines/officeLocator.js';
+import { parseCropAspectRatio } from '../server/engines/cropRatio.js';
 import { ConversionManager } from '../server/engines/router.js';
 
 function printHelp(): void {
@@ -38,7 +39,7 @@ Convert Options:
   -o, --out <path>          Output file path or directory (default: same folder as input)
   -q, --quality <1-100>     Quality setting (default: 85)
   --target-kb <kb>          Target file size in KB via binary-search compression
-  --crop <ratio>            Aspect crop preset (1:1, 4:3, 16:9, 9:16, 4:5) or custom W:H
+  --crop <ratio>            Aspect crop preset (1:1, 4:3, 16:9, 9:16, 4:5) or custom W:H (0.1 to 10)
   --watermark <text>        Add vector text watermark overlay
   --template <tpl>          Output naming template (e.g. "{name}_{width}x{height}")
   --ocr-lang <lang>         Offline OCR language (auto, zh-Hans, zh-Hant, en, ja, zh+en)
@@ -293,7 +294,9 @@ async function runConvert(args: string[], manager: ConversionManager): Promise<v
   assertNameFits(values.out, target);
 
   const { crop } = values;
-  if (crop && !/^\d+(\.\d+)?:\d+(\.\d+)?$/.test(crop)) throw new Error(`--crop must look like 16:9 (got "${crop}")`);
+  if (crop !== undefined && parseCropAspectRatio('custom', crop) === null) {
+    throw new Error('--crop requires positive dimensions such as 16:9 with a ratio between 0.1 and 10');
+  }
   const cropPreset = CROP_PRESETS.find((p) => p === crop);
   const options: ConversionOptions = {
     quality: wholeNumber(values.quality, '--quality', 100),

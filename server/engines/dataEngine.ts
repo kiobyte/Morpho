@@ -13,7 +13,7 @@ import { syntaxFailure } from './plainFailure.js';
 import { mergePdfs } from './pdfToolboxEngine.js';
 import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
 import { ConversionCancelledError } from './mediaEngine.js';
-import { EXACT_YAML, parseJson, toJson } from './exactNumbers.js';
+import { EXACT_YAML, isRawJSON, parseJson, toJson } from './exactNumbers.js';
 import { countUncalculated, EXCEL_LIMITS, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
@@ -40,7 +40,7 @@ function dateText(date: Date): string {
 
 function mapDeep(value: unknown, leaf: (v: unknown) => unknown): unknown {
   if (Array.isArray(value)) return value.map((v) => mapDeep(v, leaf));
-  if (value && typeof value === 'object' && !(value instanceof Date)) {
+  if (isRecord(value)) {
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapDeep(v, leaf)]));
   }
   return leaf(value);
@@ -48,12 +48,8 @@ function mapDeep(value: unknown, leaf: (v: unknown) => unknown): unknown {
 
 function sortObjectDeep(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortObjectDeep);
-  if (value && typeof value === 'object' && !(value instanceof Date)) {
-    const sorted: Record<string, unknown> = {};
-    for (const k of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[k] = sortObjectDeep((value as Record<string, unknown>)[k]);
-    }
-    return sorted;
+  if (isRecord(value)) {
+    return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortObjectDeep(value[key])]));
   }
   return value;
 }
@@ -66,9 +62,14 @@ function addSetting(section: Record<string, unknown>, key: string, value: string
   else section[key] = [earlier, value];
 }
 
-const unquote = (text: string) => (/^(["']).*\1$/.test(text) && text.length > 1 ? text.slice(1, -1) : text);
+const unquote = (text: string) => (/^(["']).*\1$/s.test(text) && text.length > 1 ? text.slice(1, -1) : text);
+
+// Only opt in to escapes on files we wrote that way. Ordinary quoted INI
+// values such as "C:\new\test" must keep their literal backslashes.
+const INI_ESCAPES = '; Mutabo: double-quoted values use JSON escapes';
 
 function parseIni(text: string): Record<string, unknown> {
+  const escaped = text.startsWith(INI_ESCAPES + '\n') || text.startsWith(INI_ESCAPES + '\r\n');
   // Without a prototype, so that a section called "constructor" is nothing special
   const newSection = () => Object.create(null) as Record<string, unknown>;
   const result = newSection();
@@ -83,8 +84,8 @@ function parseIni(text: string): Record<string, unknown> {
       section = (result[name] ??= newSection()) as Record<string, unknown>;
       continue;
     }
-    const [, key, value] = line.match(/^(.*?)\s*(?:=|:(?=\s|$))\s*(.*)$/) ?? [];
-    if (key) addSetting(section, key, unquote(value));
+    const [, key, value] = line.match(/^(.*?)\s*(?:=|:(?=\s|$))\s*(.*)$/s) ?? [];
+    if (key) addSetting(section, key, escaped && value.startsWith('"') ? JSON.parse(value) : unquote(value));
     else if (key === undefined) addSetting(section, line, null); // a switch such as "skip-networking"
   }
   return result;
@@ -92,17 +93,34 @@ function parseIni(text: string): Record<string, unknown> {
 
 function stringifyIni(data: unknown): string {
   const obj = isRecord(data) ? data : { items: data };
+  let escaped = false;
+  const checkKey = (key: string, section = false) => {
+    if (/[\r\n\u2028\u2029]/.test(key)) throw new Error('INI 的键名和分区名不能包含换行符');
+    // A comment, section header or separator would change which setting gets read.
+    if (!key || key.trim() !== key || /[\x00-\x1f]/.test(key) || (!section && /^(?:[;#]|\[)|=|:(?=\s|$)/.test(key))) {
+      throw new Error('INI 无法保留这个键名或分区名，请修改名称或使用 JSON');
+    }
+  };
+  const formatValue = (value: unknown): string => {
+    const text = typeof value === 'object' ? toJson(value) : String(value);
+    if (!/[\x00-\x1f\u2028\u2029]|^[\s"']|[\s"']$/.test(text)) return text;
+    escaped = true;
+    return JSON.stringify(text).replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
+  };
   const lines = (settings: Record<string, unknown>) =>
     Object.entries(settings).flatMap(([key, value]) => {
+      checkKey(key);
       const values = Array.isArray(value) && value.length > 0 && !value.some((v) => v && typeof v === 'object') ? value : [value];
-      return values.map((v) => (v === null || v === undefined ? key : `${key} = ${typeof v === 'object' ? toJson(v) : String(v)}`));
+      return values.map((v) => (v === null || v === undefined ? key : `${key} = ${formatValue(v)}`));
     });
   const sections = Object.entries(obj).filter((entry): entry is [string, Record<string, unknown>] => isRecord(entry[1]));
   const root = lines(Object.fromEntries(Object.entries(obj).filter(([, value]) => !isRecord(value))));
-  return [
+  for (const [name] of sections) checkKey(name, true);
+  const body = [
     ...(root.length > 0 ? [root.join('\n')] : []),
     ...sections.map(([name, settings]) => [`[${name}]`, ...lines(settings)].join('\n')),
   ].join('\n\n');
+  return escaped ? INI_ESCAPES + '\n' + body : body;
 }
 
 /** The rules of dotenv: "export" in front, comments behind, quoted values over several lines. */
@@ -126,12 +144,12 @@ function toEnv(data: unknown, keepNames: boolean): { text: string; warnings: str
     if (value && typeof value === 'object') {
       const children = Array.isArray(value) ? value.map((v, i) => [String(i), v] as const) : Object.entries(value);
       for (const [key, child] of children) {
-        const part = keepNames && /^[A-Za-z_]\w*$/.test(key) ? key : key.replace(/[^\p{L}\p{M}\p{N}]+/gu, '_').toUpperCase();
+        const part = keepNames ? key : key.replace(/[^\p{L}\p{M}\p{N}]+/gu, '_').toUpperCase();
         visit(child, name ? `${name}_${part}` : Array.isArray(value) ? `ITEM_${part}` : part);
       }
       return;
     }
-    const wanted = /^\d/.test(name) ? `_${name}` : name || 'VALUE';
+    const wanted = !keepNames && /^\d/.test(name) ? `_${name}` : name || 'VALUE';
     const unique = keepNames ? wanted : uniqueName(wanted, used);
     if (unique !== wanted) clashes.push(`${wanted} → ${unique}`);
     entries.set(unique, String(value ?? ''));
@@ -141,23 +159,23 @@ function toEnv(data: unknown, keepNames: boolean): { text: string; warnings: str
   const text = [...entries].map(([k, v]) => `${k}=${/[\s"'#\\]/.test(v) ? JSON.stringify(v) : v}`).join('\n') + '\n';
   const warnings: string[] = [];
   if (clashes.length > 0) warnings.push(`有 ${clashes.length} 个变量重名，已加编号：${clashes.slice(0, 3).join('、')}`);
-  if ([...entries.keys()].some((k) => !/^\w+$/.test(k))) warnings.push('部分变量名含中文等非英文字符，有些程序可能读不了');
+  if ([...entries.keys()].some((k) => !/^[\w.-]+$/.test(k))) warnings.push('部分变量名含中文等非英文字符，有些程序可能读不了');
   return { text, warnings };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
-  Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date);
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value) && !(value instanceof Date) && !isRawJSON(value);
 
 function toCell(value: unknown): unknown {
   if (value instanceof Date) return dateText(value);
-  return value && typeof value === 'object' ? toJson(value) : value;
+  return isRecord(value) || Array.isArray(value) ? toJson(value) : value;
 }
 
 function listToRows(list: unknown[]): TableRow[] {
-  if (!list.some((v) => v && typeof v === 'object')) return list.map((v, i) => ({ index: i + 1, value: toCell(v) }));
+  if (!list.some((v) => v && typeof v === 'object' && !isRawJSON(v))) return list.map((v, i) => ({ index: i + 1, value: toCell(v) }));
   return list.map((v) => {
     if (v === null || v === undefined) return {};
-    if (typeof v !== 'object' || v instanceof Date) return { value: toCell(v) };
+    if (typeof v !== 'object' || v instanceof Date || isRawJSON(v)) return { value: toCell(v) };
     return Object.fromEntries(Object.entries(v).map(([k, cell]) => [k, toCell(cell)]));
   });
 }
@@ -582,7 +600,7 @@ async function parseStructuredData(
   inputPath: string,
   sourceFormat: string,
   inferTypes: boolean,
-  onRounded: () => void,
+  onRounded: (() => void) | undefined,
   sheets: DataTable[]
 ): Promise<unknown> {
   const raw = await readTextFile(inputPath);
@@ -661,8 +679,9 @@ export async function convertData(
     // Table targets show the cells as they were written; only formats with real types get typed values
     const inferTypes = !['csv', 'tsv', 'xlsx', 'html', 'md', 'pdf'].includes(targetFormat);
     let rounded = 0;
-    data = await parseStructuredData(inputPath, sourceFormat, inferTypes, () => rounded++, sheets);
-    if (rounded > 0) warnings.push(`有 ${rounded} 个数字超过 17 位有效数字，已四舍五入`);
+    const onRounded = targetFormat === 'json' || targetFormat === 'ndjson' ? undefined : () => rounded++;
+    data = await parseStructuredData(inputPath, sourceFormat, inferTypes, onRounded, sheets);
+    if (rounded > 0) warnings.push(`有 ${rounded} 个数字无法精确表示，转换时可能丢失精度`);
   }
   const documents = data instanceof YamlDocuments ? data.length : 0;
   if (documents > 0 && targetFormat !== 'yaml') warnings.push(`文件里有 ${documents} 个 YAML 文档，已合并成一个列表`);

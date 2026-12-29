@@ -473,6 +473,8 @@ test('Standalone mutabo-cli: formats, info, image convert (crop+target-kb+waterm
     assert.equal(infoJson.metadata.width, 600);
     assert.ok(infoJson.targets.includes('svg'));
     assert.ok(infoJson.targets.includes('webp'));
+    const infoText = await execFileAsync(process.execPath, [cliScript, 'info', srcPng]);
+    assert.ok(infoText.stdout.includes('Targets:   ' + infoJson.targets.join(', ')));
     assert.ok(!infoJson.targets.includes('mp4'));
     assert.match(infoJson.limitations.svg, /PNG/);
     assert.equal(typeof infoJson.tools.ocr, 'boolean');

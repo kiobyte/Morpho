@@ -1,12 +1,15 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { CaretUpDown, Check, FolderOpen } from '@phosphor-icons/react';
-import type { UploadedFileItem } from '../../shared/types';
+import type { ConversionResult, UploadedFileItem } from '../../shared/types';
 import { DEFAULT_NAMING_TEMPLATE, NAMING_TEMPLATE_PRESETS, formatOutputFilename, partsOfTemplate, templateFromWords, templateInWords } from '../../shared/namingTemplate';
 import type { Converter, OutputMode } from '../hooks/useConverter';
 import { getLang, tr } from '../i18n/lang';
 import { Popover } from '../ui/layers';
 
 export const folderName = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+
+// The saved copy may have been numbered to avoid replacing another file.
+export const savedFileName = ({ savedPath, outputName }: ConversionResult): string => savedPath?.split(/[\\/]/).pop() || outputName;
 
 /** The folder a file lies in. */
 export const parentFolder = (path: string): string => folderName(path.replace(/[\\/][^\\/]*$/, ''));

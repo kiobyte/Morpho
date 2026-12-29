@@ -396,8 +396,56 @@ describe('Data and code', () => {
     }
     const sheet = XLSX.read((await c.convert('a.json', `[{"id":${id}}]`, 'xlsx')).bytes);
     assert.equal(sheet.Sheets[sheet.SheetNames[0]].A2.v, id);
-    const rounded = await c.convert('a.json', '{"pi":3.14159265358979323846}', 'json');
-    assert.match(rounded.warnings.join(), /四舍五入/);
+  });
+
+  it('keeps decimal tokens numeric through JSON formatting, key sorting and NDJSON', async () => {
+    const source = '{"weight":1e-325,"prices":[987654321098765.43,3.14159265358979323846],"nested":{"n":1e+400}}';
+    const formatted = await c.convert('a.json', source, 'json', { pretty: false, sortKeys: true });
+    assert.equal(formatted.text, '{"nested":{"n":1e+400},"prices":[987654321098765.43,3.14159265358979323846],"weight":1e-325}');
+    assert.deepEqual(formatted.warnings, []);
+    const lines = await convert('a.json', '[' + source + ',{"n":1.2345678901234567}]', 'ndjson');
+    assert.equal(lines, source + '\n{"n":1.2345678901234567}\n');
+    assert.equal(await convert('a.ndjson', lines, 'json', { pretty: false }), '[' + source + ',{"n":1.2345678901234567}]');
+    assert.equal(await convert('a.json', '{"v":1e-325}', 'ndjson'), '{"key":"v","value":1e-325}\n');
+    const tables = await convert('a.json', '{"a":[{"v":1},1e-325],"b":[{"v":2}]}', 'ndjson');
+    assert.ok(tables.includes('{"_table":"a","value":1e-325}'), tables);
+  });
+
+  it('only warns for changed numeric values when the target uses native numbers', async () => {
+    const rounded = await c.convert('a.json', '{"amount":987654321098765.43,"x":1e-325,"pi":3.14159265358979323846,"y":1.20e-2}', 'yaml');
+    assert.match(rounded.warnings.join(), /3 个数字.*精度/);
+    assert.deepEqual((await c.convert('a.json', '{"n":1.00,"v":1.2e+3,"x":0.012}', 'yaml')).warnings, []);
+  });
+
+  it('keeps all distinct dotenv names, including punctuation, case and leading digits', async () => {
+    const entries = ['API-URL=first', 'API_URL=second', 'API.URL=third', 'api_url=fourth', '1A=5', '_1A=6', '__proto__=7'];
+    for (const sortKeys of [false, true]) {
+      const input = entries.join('\n') + '\n';
+      const saved = await convert('a.env', input, 'env', { sortKeys });
+      assert.deepEqual(saved.trim().split('\n').sort(), [...entries].sort());
+      assert.deepEqual(JSON.parse(await convert('b.env', saved, 'json')), JSON.parse(await convert('a.env', input, 'json')));
+      entries.reverse();
+    }
+  });
+
+  it('keeps multiline INI values on one line without interpreting ordinary backslashes', async () => {
+    const fields = {
+      message: 'first\nsecond', code: '00123', property: 'line\r\n\r\n[section]\nx=y',
+      list: ['foo\r"bar"', ' empty '], path: 'C:\\new\\test', section: { item: 'a\nb', literal: '\\n' },
+      unicode: 'a\nb\u2028c\u2029d', control: 'left\u0000right',
+    };
+    const ini = await convert('notes.json', JSON.stringify(fields), 'ini');
+    assert.doesNotMatch(ini, /^(second|x=y)$|[\u2028\u2029\x00]/m);
+    assert.deepEqual(JSON.parse(await convert('notes.ini', ini, 'json')), fields);
+    const again = await convert('notes.ini', ini.replaceAll('\n', '\r\n'), 'ini');
+    assert.deepEqual(JSON.parse(await convert('notes.ini', again, 'json')), fields);
+    assert.deepEqual(JSON.parse(await convert('p.ini', 'path = "C:\\new\\test"\n', 'json')), { path: fields.path });
+    for (const key of ['#key', ';note', 'multi=field', 'as: key', ' trailing ', '', '[section]']) {
+      await assert.rejects(convert('a.json', JSON.stringify({ [key]: 'a\nb' }), 'ini'), /INI.*键名/);
+    }
+    for (const input of [{ 'key\nsecond': 'x' }, { 'name\r\nanother': { option: '1' } }, { 'a\u2028b': 'x' }, { 'a\u2029b': { field: 'x' } }]) {
+      await assert.rejects(convert('a.json', JSON.stringify(input), 'ini'), /INI.*换行/);
+    }
   });
 
   it('reads files with several YAML documents, repeated sections and quoted variables', async () => {
