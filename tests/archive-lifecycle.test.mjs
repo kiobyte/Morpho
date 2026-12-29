@@ -41,6 +41,20 @@ function fixturePrograms(t, handler, mockListing = true) {
   t.after(() => { cp.spawn = old; syncBuiltinESMExports(); });
 }
 
+it('gives a large archive the time that testing everything in it takes', async t => {
+  const limits = [];
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => (limits.push(ms), timeout(ms)));
+  for (const [size, limit] of [[5, 20_000], [3_000_000_000, 3_020_000], [90_000_000_000, 3_600_000]]) {
+    limits.length = 0;
+    const file = path.join(await sandbox(t), 'big.7z');
+    fixturePrograms(t, (args, _proc, finish) => finish(args[0] === 'l' ? `Path = film.mov\nSize = ${size}\nEncrypted = +\n\n` : 'Everything is Ok'), false);
+    await fs.writeFile(file, 'mock');
+    assert.deepEqual(await verifyArchivePassword(file, '7z', 'sample'), { entries: 1 });
+    assert.deepEqual(limits, [20_000, limit]);
+  }
+});
+
 it('an archive test timeout never marks the upload unlocked', async t => {
   const work = await sandbox(t);
   let checked = false;

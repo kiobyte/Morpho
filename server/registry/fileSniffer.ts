@@ -149,21 +149,25 @@ function isCameraRaw(head: Buffer, rawExt: string): boolean {
   );
 }
 
+type Signature = [sign: RegExp, formatId: string, name: string];
 /** Signatures that need nothing but a look at the first bytes. */
-const PLAIN_SIGNATURES: Array<[sign: RegExp, formatId: string, name: string]> = [
-  [/^8BPS/, 'psd', 'Photoshop'],
+const PLAIN_SIGNATURES: Signature[] = [
   [/^\0\0\x01[\xba\xb3]/, 'mpg', 'MPEG-PS'],
   [/^RIFF[\s\S]{4}CDXA/, 'mpg', 'Video CD'],
-  [/^\.RMF/, 'rmvb', 'RealMedia'],
   [/^\x06\x0e\+4\x02\x05\x01\x01/, 'mxf', 'MXF'],
-  [/^MAC /, 'ape', "Monkey's Audio"],
-  [/^wvpk/, 'wv', 'WavPack'],
-  [/^(DSD |FRM8[\s\S]{8}DSD )/, 'dsf', 'DSD'],
-  [/^caff/, 'caf', 'Core Audio'],
   [/^\xfd7zXZ\0/, 'xz', 'XZ'],
   [/^BZh[1-9](1AY&SY|\x17rE8P\x90)/, 'bz2', 'BZIP2'],
   [/^\x28\xb5\x2f\xfd/, 'zst', 'Zstandard'],
   [/^MSCF\0\0\0\0/, 'cab', 'Microsoft Cabinet'],
+];
+/** These are letters that a text may begin with, too, such as "MAC " in a table of network addresses. */
+const LETTER_SIGNATURES: Signature[] = [
+  [/^8BPS/, 'psd', 'Photoshop'],
+  [/^\.RMF/, 'rmvb', 'RealMedia'],
+  [/^MAC /, 'ape', "Monkey's Audio"],
+  [/^wvpk/, 'wv', 'WavPack'],
+  [/^(DSD |FRM8[\s\S]{8}DSD )/, 'dsf', 'DSD'],
+  [/^caff/, 'caf', 'Core Audio'],
 ];
 
 /**
@@ -193,9 +197,9 @@ export async function sniffFileFormat(
   // ==================== STAGE 1: BINARY MAGIC BYTES ====================
 
   const firstBytes = head.subarray(0, 64).toString('latin1');
-  // Some signatures are letters that a text may begin with, such as "MAC " in a table of network addresses
+  // The headers behind the letters all have zeros in them. Compressed data may look like text for a while, though
   const mayBeText = isLikelyTextBuffer(head.subarray(0, 256));
-  const plain = mayBeText ? undefined : PLAIN_SIGNATURES.find(([sign]) => sign.test(firstBytes));
+  const plain = [...PLAIN_SIGNATURES, ...(mayBeText ? [] : LETTER_SIGNATURES)].find(([sign]) => sign.test(firstBytes));
   if (plain) return finalize(plain[1], 'signature', `${plain[2]} 文件头`, `${plain[2]} signature`, originalName);
   if (!mayBeText && isCameraRaw(head, getRawExtension(originalName))) {
     return finalize('raw', 'signature', '相机原片文件头', 'Camera RAW signature', originalName);
@@ -305,7 +309,7 @@ export async function sniffFileFormat(
   }
 
   // FLV: 46 4C 56 01
-  if (head.length >= 4 && head.subarray(0, 3).toString('ascii') === 'FLV') {
+  if (!mayBeText && head.length >= 4 && head.subarray(0, 3).toString('ascii') === 'FLV') {
     return finalize('flv', 'signature', 'FLV 流媒体文件头', 'FLV binary header', originalName);
   }
 

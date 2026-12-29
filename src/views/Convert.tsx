@@ -337,11 +337,18 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
   const others = conv.items.filter((file) => file.locked && file.id !== item.id).map((file) => file.id);
   const [visible, setVisible] = useState(false);
   const [trying, setTrying] = useState(false);
+  const [takesLong, setTakesLong] = useState(false);
   const [problem, setProblem] = useState('');
   const [needs, setNeeds] = useState<InstallableTool>();
   useEffect(() => {
     if (document.activeElement === document.body) field.current?.focus({ preventScroll: true });
   }, []);
+
+  useEffect(() => {
+    if (!trying) return setTakesLong(false);
+    const timer = setTimeout(() => setTakesLong(true), 3000);
+    return () => clearTimeout(timer);
+  }, [trying]);
 
   const openIt = async (convert: boolean) => {
     if (trying) return;
@@ -417,7 +424,10 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
         </label>
       )}
       <p id="password-note" role={problem ? 'alert' : undefined} className={`pt-1.5 ${problem ? 'text-bad' : 'text-soft'}`}>
-        {problem || (item.error && said(item.error)) || tr('转好的文件不带密码。', 'The new file will have no password.')}
+        {problem ||
+          (takesLong && tr('大的压缩包要检查一会儿，这时可以先转别的文件。', 'Checking a large archive takes a while. You can convert other files in the meantime.')) ||
+          (item.error && said(item.error)) ||
+          tr('转好的文件不带密码。', 'The new file will have no password.')}
       </p>
       {needs && !(needs === '7zip' && conv.capabilities?.sevenZipAvailable) && (
         <div className="pt-2">

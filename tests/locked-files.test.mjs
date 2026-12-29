@@ -269,6 +269,21 @@ describe('PDFs with a password', () => {
     assert.equal((await fs.readdir(uploads)).length, 1);
     await other.close();
     assert.deepEqual(await fs.readdir(uploads).catch(() => []), []);
+    // Nor when the app was ended by force: it is gone at the next start, and nothing else is
+    await fs.mkdir(uploads, { recursive: true });
+    for (const name of ['opened-abc.pdf', 'other.pdf']) await fs.copyFile(FIXTURE, path.join(uploads, name));
+    const manager = new ConversionManager(path.join(work, 'other'));
+    await manager.init();
+    assert.deepEqual(await fs.readdir(manager.uploadsDir), ['other.pdf']);
+    // While the app stays open, it goes after a day like every other temporary file
+    const upload = await manager.registerUpload(FIXTURE, 'mine.pdf', 'pdf', '');
+    upload.createdAt = 0;
+    await manager.unlock(upload.id, 'open');
+    await manager.releaseOldFiles(60_000);
+    assert.equal((await fs.readdir(manager.uploadsDir)).length, 2);
+    upload.createdAt = 0;
+    await manager.releaseOldFiles(60_000);
+    assert.equal((await fs.readdir(manager.uploadsDir)).filter((name) => name.startsWith('opened-')).length, 0);
     await fs.access(FIXTURE);
   });
 

@@ -1,6 +1,7 @@
 import { ConversionCancelledError } from './cancellation.js';
 import { readProbe, type ProbeResult } from './probe.js';
 import { MissingToolError } from './missingTool.js';
+import { isTooFewBits } from './plainFailure.js';
 import { startProgram, versionOf } from './startProgram.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -15,9 +16,9 @@ import {
 } from './ffmpegLocator.js';
 import { REMUX_TARGETS, fitAudioBitrate, fitSampleRate, videoCodecsFor } from '../../shared/mediaLimits.js';
 import { editedSize, pictureFilters, volumeFilters } from './mediaEdits.js';
-import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, onlyWhatMatters, planStreams, streamsOf } from './mediaStreams.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, onlyWhatMatters, planStreams, steadyRate, streamsOf } from './mediaStreams.js';
 import { chooseVideoEncoder, efficiencyOf, type VideoEncoder, type VideoRate } from './videoEncoder.js';
-import { leastMegabytes, lowerRate, planSize } from './videoSize.js';
+import { leastMegabytes, lowerRate, planSize, smallerSide } from './videoSize.js';
 
 export interface MediaConvertResult {
   outputPath: string;
@@ -207,6 +208,8 @@ function parseTimeSeconds(str: string): number {
   return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
 }
 
+const TELLING = /no space left on device|bitrate too low for this video/i;
+
 export async function runFfmpeg(
   args: string[],
   durationSec?: number,
@@ -221,6 +224,8 @@ export async function runFfmpeg(
   return new Promise((resolve, reject) => {
     const proc = startProgram(resolveFfmpegCommand(), ['-hide_banner', ...args], { windowsHide: true, cwd });
     let stderrTail = '';
+    /** The one line that tells. Behind it come statistics, which would push it out of what is kept. */
+    let reason = '';
     // This process owns only a temporary output. A graceful quit can wait forever on a blocked input.
     const onAbort = () => {
       try {
@@ -235,6 +240,7 @@ export async function runFfmpeg(
     proc.stderr.on('data', (chunk) => {
       const str = chunk.toString();
       stderrTail = (stderrTail + str).slice(-2500);
+      reason ||= TELLING.exec(stderrTail)?.[0] ?? '';
       if (onProgress && durationSec && durationSec > 0) {
         const cur = parseTimeSeconds(str);
         if (cur > 0) {
@@ -260,7 +266,7 @@ export async function runFfmpeg(
       } else {
         // It is the file in most cases. A damaged program fails at anything, even at telling its version
         void versionOf(resolveFfmpegCommand()).then((works) =>
-          reject(works ? new Error(`FFmpeg 退出码 ${code}: ${stderrTail.slice(-400)}`) : new MissingToolError('ffmpeg', true))
+          reject(works ? new Error(`FFmpeg 退出码 ${code}: ${reason || stderrTail.slice(-400)}`) : new MissingToolError('ffmpeg', true))
         );
       }
     });
@@ -329,10 +335,12 @@ interface SoundWish {
   /** Instead of the usual bit rate. */
   kbps?: number;
   filters?: string[];
+  /** Some of the sound has a rate other than the two of discs and films. */
+  hasOddRate?: boolean;
 }
 
 /** Audio encoder settings of each video container. */
-function videoAudioArgs(target: string, { track, kbps, filters = [] }: SoundWish = {}): string[] {
+function videoAudioArgs(target: string, { track, kbps, filters = [], hasOddRate }: SoundWish = {}): string[] {
   const at = track === undefined ? '' : `:${track}`;
   const encode = (codec: string, usual: number, more: string[] = []) => {
     const chain = [...filters, ...(target === 'webm' ? [OPUS_LAYOUTS] : [])];
@@ -342,6 +350,8 @@ function videoAudioArgs(target: string, { track, kbps, filters = [] }: SoundWish
       ...(chain.length > 0 ? [`-filter:a${at}`, chain.join(',')] : []),
     ];
   };
+  // WMA and Vorbis cannot do every rate with every bit rate, and then FFmpeg gives up
+  const usualRate = hasOddRate ? ['-ar', '48000'] : [];
   switch (target) {
     case 'webm':
       return encode('libopus', 128);
@@ -350,9 +360,9 @@ function videoAudioArgs(target: string, { track, kbps, filters = [] }: SoundWish
     case 'flv':
       return encode('aac', 128, ['-ar', '44100']);
     case 'wmv':
-      return encode('wmav2', 128, ['-ac', '2']);
+      return encode('wmav2', 128, ['-ac', '2', ...usualRate]);
     case 'ogv':
-      return kbps ? encode('libvorbis', kbps) : [`-c:a${at}`, 'libvorbis', `-q:a${at}`, '4', ...(filters.length > 0 ? [`-filter:a${at}`, filters.join(',')] : [])];
+      return kbps ? encode('libvorbis', kbps, usualRate) : [`-c:a${at}`, 'libvorbis', `-q:a${at}`, '4', ...(filters.length > 0 ? [`-filter:a${at}`, filters.join(',')] : [])];
     case '3gp':
       return encode('aac', 96, ['-ar', '44100', '-ac', '2']);
     default:
@@ -377,6 +387,7 @@ export async function convertMedia(
   const streams = streamsOf(probe);
   const duration = meta?.duration;
   const audioTracks = streams.filter((st) => st.type === 'audio').length;
+  const hasOddRate = probe.streams.some((st) => st.codec_type === 'audio' && ![44_100, 48_000].includes(Number(st.sample_rate)));
   const hdr = streams.find((st) => st.type === 'video' && !st.isCover)?.hdr;
   const canToneMap = hdr !== undefined && (await toneMappingDetection.get());
   const sdr = canToneMap ? [toneMapping(hdr)] : [];
@@ -683,7 +694,7 @@ export async function convertMedia(
         mute: options.muteAudio,
         copy: true,
         editsSound: volume.length > 0,
-        audioArgs: (track) => videoAudioArgs(targetFormat, { track, filters: volume }),
+        audioArgs: (track) => videoAudioArgs(targetFormat, { track, filters: volume, hasOddRate }),
       });
       try {
         await runFfmpeg(
@@ -746,7 +757,11 @@ export async function convertMedia(
   const gpus = wantsGpu ? await detectHardwareEncoders() : [];
 
   const encode = async (encoder: VideoEncoder, trackArgs: string[], short: number | null): Promise<void> => {
-    const filters = [...edits, short ? scaleTo(short) : 'scale=trunc(iw/2)*2:trunc(ih/2)*2', ...sdr, ...(options.fps && options.fps > 0 ? [`fps=${options.fps}`] : [])];
+    // Phones and screen recorders film unevenly. Both rounds have to see the same pictures, and only MKV and WebM
+    // keep the time of each: in the others FFmpeg repeats pictures up to 1000 times a second, or writes too short a film
+    const isSteady = encoder.firstPass || !['mkv', 'webm'].includes(targetFormat);
+    const fps = options.fps && options.fps > 0 ? options.fps : isSteady && steadyRate(probe.streams.find((st) => st.index === video?.index));
+    const filters = [...edits, short ? scaleTo(short) : 'scale=trunc(iw/2)*2:trunc(ih/2)*2', ...sdr, ...(fps ? [`fps=${fps}`] : [])];
     const source = ['-y', ...inputTrimArgs, '-i', path.resolve(inputPath)];
     const result = [...trackArgs, '-vf', filters.join(','), ...encoder.args, ...muxerArgs, path.resolve(outputPath)];
     if (!encoder.firstPass) return runFfmpeg([...source, ...result], outputDuration, onProgress, signal);
@@ -765,7 +780,7 @@ export async function convertMedia(
 
   /** With the graphics card if it can, and with every track if they all go along. Says what did not. */
   const encodeAnyhow = async (rate: VideoRate, short: number | null, kept: typeof streams, kbps?: number) => {
-    const sound = { kbps, filters: volume };
+    const sound = { kbps, filters: volume, hasOddRate };
     const tracks = planStreams(kept, targetFormat, {
       mute: options.muteAudio,
       copy: false,
@@ -818,17 +833,29 @@ export async function convertMedia(
       const length = `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
       throw new Error(`这段视频长 ${length}，压到 ${limit} 就糊得看不清了。至少要 ${leastMegabytes(seconds, hasSound)} MB，也可以只转其中一段`);
     }
-    const short = plan.shortSide ?? chosenShort;
+    const [fullSide, bits] = [Math.min(width, height), plan.audioKbps || undefined];
+    let shortSide = plan.shortSide;
     let kbps = plan.videoKbps;
-    let result = await encodeAnyhow({ kbps }, short, light.streams, plan.audioKbps || undefined);
-    for (let retries = 0; retries < 3 && (await isTooLarge(outputPath)); retries++) {
+    let result: Awaited<ReturnType<typeof encodeAnyhow>> | undefined;
+    for (let tries = 1; ; tries++) {
+      const smaller = smallerSide(shortSide ?? fullSide);
+      try {
+        result = await encodeAnyhow({ kbps }, shortSide ?? chosenShort, light.streams, bits);
+      } catch (err) {
+        // The encoders of old formats give up when the bits do not suffice for a picture of this size
+        if (!smaller || !isTooFewBits(err)) throw err;
+        shortSide = smaller;
+        continue;
+      }
+      if (tries >= 4 || !(await isTooLarge(outputPath))) break;
       kbps = lowerRate(kbps, plan.audioKbps, seconds, (await fs.stat(outputPath)).size, limitBytes);
-      result = await encodeAnyhow({ kbps }, short, light.streams, plan.audioKbps || undefined);
+      if (tries > 1 && smaller) shortSide = smaller; // fewer bits alone did not help
     }
     const notes = [...light.warnings];
-    if (plan.shortSide) notes.push(`为了放进 ${limit}，画面缩小到了 ${plan.shortSide}p`);
+    if (shortSide) notes.push(`为了放进 ${limit}，画面缩小到了 ${shortSide}p`);
     if (await isTooLarge(outputPath)) {
-      notes.push(`已尽力压缩到 ${sizeText((await fs.stat(outputPath)).size)}，仍大于目标 ${limit}；请放宽目标，或只转其中一段`);
+      const { size } = await fs.stat(outputPath);
+      notes.push(`已尽力压缩到 ${sizeText(size) === limit ? `${Math.ceil(size / 1024)} KB` : sizeText(size)}，仍大于目标 ${limit}；请放宽目标，或只转其中一段`);
     }
     return { engineTag: result.engineTag, warnings: [...notes, ...result.warnings], kbps };
   };

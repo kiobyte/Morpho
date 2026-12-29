@@ -378,17 +378,25 @@ export async function inspectArchive(archivePath: string, format: string, passwo
 }
 
 const LONGEST_TRY_MS = 20_000;
+const LONGEST_TEST_MS = 60 * 60_000;
 
-/** Listing and validation share a deadline. A listing alone cannot confirm access to the contents. */
+/** To test everything inside takes as long as to unpack it: some kinds do 10 MB a second, and old computers a good deal less. */
+const testTime = (entries: ArchiveEntryInfo[]): number =>
+  Math.min(LONGEST_TEST_MS, LONGEST_TRY_MS + Math.floor(entries.reduce((sum, entry) => sum + entry.size, 0) / 1_000_000) * 1000);
+
+/** A listing alone cannot confirm access to the contents. */
 export async function verifyArchivePassword(
   archivePath: string, format: string, password: string, cancel?: AbortSignal
 ): Promise<{ entries: number } | null> {
-  const timeout = AbortSignal.timeout(LONGEST_TRY_MS);
-  const signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
+  let timeout = AbortSignal.timeout(LONGEST_TRY_MS);
+  let signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
   try {
     const codePage = codePageArgs(format === 'zip' ? await readZipDirectory(archivePath) : []);
     const { entries } = await listWithSevenZip(archivePath, password, codePage, signal);
     const cmd = await resolveSevenZipCommand();
+    if (signal.aborted) throw new ConversionCancelledError();
+    timeout = AbortSignal.timeout(testTime(entries));
+    signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
     // Test every member, including archives containing files protected by different passwords.
     const { stdout } = await runSevenZip(cmd, ['t', '-y', '-bd', ...passwordArgs(password), ...codePage, '--', archivePath], undefined, signal, password);
     if (signal.aborted) throw new ConversionCancelledError();

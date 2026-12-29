@@ -6,7 +6,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
-import { detectFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
+import { detectFfmpeg, runFfmpeg } from '../dist-server/server/engines/mediaEngine.js';
+import { plainFailure } from '../dist-server/server/engines/plainFailure.js';
 import { planSize, leastMegabytes, lowerRate } from '../dist-server/server/engines/videoSize.js';
 import { resolveFfmpegCommand, resolveFfprobeCommand } from '../dist-server/server/engines/ffmpegLocator.js';
 import { createConverter } from './helpers/convert.mjs';
@@ -145,6 +146,63 @@ describe('Videos on the way to another format', () => {
     }
   });
 
+  test('keeps to the size when a phone filmed unevenly', async () => {
+    const uneven = "testsrc2=d=4:s=480x270:r=30,noise=alls=20:allf=t,settb=1/90000,select='not(eq(mod(n,37),5))',setpts='PTS+trunc(random(0)*900)'";
+    const passthrough = ['-fps_mode', 'passthrough', '-video_track_timescale', '90000'];
+    await ffmpeg('-f', 'lavfi', '-i', uneven, '-f', 'lavfi', '-i', 'sine=d=4:r=16000', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', ...passthrough, file('uneven.mp4'));
+    for (const target of ['mp4', 'avi', 'wmv', 'ogv', 'webm']) {
+      const { bytes, outputPath } = await convert('uneven.mp4', file('uneven.mp4'), target, { targetSizeKB: 250 });
+      assert.ok(bytes.length <= 250 * KB && bytes.length > 100 * KB, `${target}: ${bytes.length}`);
+      const { picture, seconds } = await probe(outputPath);
+      assert.equal(picture.r_frame_rate, '30/1', target);
+      assert.ok(Math.abs(seconds - 4) < 0.3, `${target}: ${seconds}`);
+    }
+  });
+
+  test('makes the picture smaller when an old format cannot do it with fewer bits', async () => {
+    for (const target of ['avi', 'wmv']) {
+      const { bytes, outputPath, warnings } = await convert('noisy.mp4', file('noisy.mp4'), target, { targetSizeKB: 100, trimEnd: 2 });
+      assert.ok(bytes.length <= 100 * KB, `${target}: ${bytes.length}`);
+      const { height } = (await probe(outputPath)).picture;
+      assert.ok(height < 360, `${target}: ${height}`);
+      assert.match(warnings.join(), new RegExp(`为了放进 100 KB，画面缩小到了 ${height}p`));
+    }
+    await ffmpeg('-i', file('noisy.mp4'), '-t', '2', '-vf', 'scale=320:180:flags=neighbor,noise=alls=60:allf=t', '-c:v', 'ffv1', '-an', file('snow.mkv'));
+    await assert.rejects(convert('snow.mkv', file('snow.mkv'), 'avi', { targetSizeKB: 40 }), /画面变化太多，用这种旧格式压不到这么小/);
+  });
+
+  test('keeps the time that a picture stays, also the last one', async () => {
+    const pauses = "testsrc2=d=4:s=320x240:r=50,settb=1/100,select='lt(n,50)+eq(n,100)+eq(n,199)'";
+    await ffmpeg('-f', 'lavfi', '-i', pauses, '-c:v', 'libx264', '-bf', '0', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', file('pauses.mp4'));
+    await ffmpeg('-f', 'lavfi', '-i', pauses, '-fps_mode', 'passthrough', file('pauses.gif'));
+    for (const name of ['pauses.mp4', 'pauses.gif']) {
+      const wanted = (await probe(file(name))).seconds;
+      for (const target of ['mp4', 'mov']) {
+        const { picture, seconds } = await probe((await convert(name, file(name), target, { crf: 30 })).outputPath);
+        assert.ok(Math.abs(Number(picture.duration) - wanted) < 0.1 && Math.abs(seconds - wanted) < 0.1, `${name} to ${target}: ${picture.duration}, ${seconds} instead of ${wanted}`);
+      }
+    }
+  });
+
+  test('takes sound of any rate into WMV and OGV', async () => {
+    for (const rate of [8000, 96_000]) {
+      const name = `sound${rate}.mkv`;
+      await ffmpeg('-f', 'lavfi', '-i', 'testsrc2=d=2:s=320x240:r=10', '-f', 'lavfi', '-i', `sine=d=2:r=${rate}`, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'flac', file(name));
+      for (const target of ['wmv', 'ogv']) {
+        for (const options of [{}, { targetSizeKB: 100 }]) {
+          const { streams } = await probe((await convert(name, file(name), target, options)).outputPath);
+          assert.deepEqual(streams.map((s) => s.codec_type).sort(), ['audio', 'video'], `${rate} to ${target}`);
+        }
+      }
+    }
+  });
+
+  it('says that the disk is full, not that the file is broken', async (t) => {
+    if (!available || process.platform !== 'linux') return t.skip('needs FFmpeg and a disk that is always full');
+    const full = runFfmpeg(['-y', '-f', 'lavfi', '-i', 'testsrc2=d=4:s=640x360,noise=alls=40:allf=t', '-c:v', 'libx264', '-f', 'mpegts', '/dev/full']);
+    await assert.rejects(full, (err) => plainFailure(err, 'mp4').message === '磁盘空间不足');
+  });
+
   test('says how the picture had to shrink, and when it is hopeless', async () => {
     const small = await convert('noisy.mp4', file('noisy.mp4'), 'mp4', { targetSizeKB: 150 });
     assert.ok(small.bytes.length <= 150 * KB);
@@ -199,6 +257,28 @@ describe('Videos on the way to another format', () => {
       // Silence where the clip has none, and the sound of the last one at its place
       assert.ok((await volumeOf(outputPath, '-ss', '1.2', '-t', '0.6')).max < -60);
       assert.ok((await volumeOf(outputPath, '-ss', '2.2', '-t', '0.6')).mean > -40);
+    });
+
+    test('leaves out what was cut off without touching the picture', async () => {
+      await ffmpeg('-f', 'lavfi', '-i', 'color=red:s=320x180:d=2:r=25', '-f', 'lavfi', '-i', 'color=blue:s=320x180:d=2:r=25', '-f', 'lavfi', '-i', 'sine=d=4:r=48000', ...['-filter_complex', '[0:v][1:v]concat[v]', '-map', '[v]', '-map', '2:a'], '-c:v', 'libx264', '-g', '250', '-sc_threshold', '0', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file('long.mp4'));
+      const { outputPath } = await converter.convert('long.mp4', file('long.mp4'), 'mp4', { remuxCopy: true, trimStart: 2.4 });
+      await fs.copyFile(outputPath, file('cut.mp4'));
+      const { seconds } = await probe(file('cut.mp4'));
+      const merged = await merge(['cut.mp4', 'cut.mp4'], { target: 'mp4' });
+      const both = (await probe(merged.outputPath)).seconds;
+      assert.ok(Math.abs(both - 2 * seconds) < 0.3, `${both} instead of twice ${seconds}`);
+      // What was cut off was red
+      if (seconds < 2) for (const at of [0.2, seconds + 0.2]) assert.equal(await colourAt(merged.outputPath, 0.5, 0.5, at), '001', `${at}`);
+    });
+
+    test('does not slow all of them down because nothing moves in the first', async () => {
+      await ffmpeg('-f', 'lavfi', '-i', "color=red:s=320x180:d=2:r=30,select='not(mod(n,10))'", '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-fps_mode', 'passthrough', file('still.mp4'));
+      await ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=320x180:d=1:r=30', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file('moving.mp4'));
+      const rateOf = async (...names) => (await probe((await merge(names, { target: 'mp4' })).outputPath)).picture.r_frame_rate;
+      assert.equal(await rateOf('still.mp4', 'moving.mp4'), '30/1');
+      // Nor because the first is from an old camera
+      await ffmpeg('-f', 'lavfi', '-i', 'testsrc2=s=320x180:d=1:r=10', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', file('old.mp4'));
+      assert.equal(await rateOf('old.mp4', 'moving.mp4'), '30/1');
     });
 
     test('keeps a video upright that was filmed so', async (t) => {

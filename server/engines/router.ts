@@ -67,8 +67,6 @@ export interface StoredUpload {
   inspectionError?: string;
   /** Of an archive that was unlocked. It is never written down or sent anywhere. */
   password?: string;
-  /** `filePath` is a copy of the user's PDF without its password, which cannot be made again. */
-  opened?: boolean;
   sensitive?: boolean;
   createdAt: number;
 }
@@ -83,6 +81,9 @@ export interface StoredOutput {
   result: ConversionResult;
   createdAt: number;
 }
+
+/** Names of copies of the user's PDFs without their password start with this. */
+const OPENED = 'opened-';
 
 /** Counting every line of a large file would take longer than adding it. */
 const MAX_PROBED_TEXT_BYTES = 16 * 1024 * 1024;
@@ -143,6 +144,11 @@ export class ConversionManager {
     await fs.mkdir(this.outputsDir, { recursive: true });
     // Prune stale temporary files left over from prior sessions (> 24h)
     await this.cleanupStaleTempFiles(24 * 60 * 60 * 1000);
+    // Copies without their password do not wait that long when the app was ended by force
+    for (const name of await fs.readdir(this.uploadsDir)) {
+      const left = path.join(this.uploadsDir, name);
+      if (name.startsWith(OPENED) && !this.nativeFiles.has(path.resolve(left))) await fs.rm(left, { force: true, maxRetries: 3 }).catch(() => {});
+    }
   }
 
   async cleanupStaleTempFiles(maxAgeMs: number): Promise<void> {
@@ -288,7 +294,7 @@ export class ConversionManager {
           bytes: doc.saveDecrypted(),
         }), password);
         requireCurrent();
-        const copy = path.join(this.uploadsDir, `opened-${nanoid(12)}.pdf`);
+        const copy = path.join(this.uploadsDir, `${OPENED}${nanoid(12)}.pdf`);
         const handle = await fs.open(copy, 'wx', 0o600);
         try {
           try {
@@ -305,7 +311,7 @@ export class ConversionManager {
             if (this.uploads.get(uploadId) !== upload) throw new ConversionCancelledError();
           }
           delete upload.nativeVersion; // the opened PDF is a private snapshot owned by this session
-          Object.assign(upload, { filePath: copy, opened: true, locked: false, metadata: { format: 'PDF', pages } });
+          Object.assign(upload, { filePath: copy, createdAt: Date.now(), locked: false, metadata: { format: 'PDF', pages } });
         } catch (err) {
           await fs.rm(copy, { force: true, maxRetries: 3 });
           throw err;
@@ -711,7 +717,7 @@ export class ConversionManager {
     }
     const inUse = new Set([...this.outputs.values()].filter((o) => o.createdAt >= cutoff).map((o) => o.uploadId));
     for (const upload of [...this.uploads.values()]) {
-      if (upload.nativeVersion || upload.createdAt >= cutoff || inUse.has(upload.id) || upload.opened || !this.isTemporary(upload.filePath)) continue;
+      if (upload.nativeVersion || upload.createdAt >= cutoff || inUse.has(upload.id) || !this.isTemporary(upload.filePath)) continue;
       this.uploads.delete(upload.id);
       await this.removeTemporary(upload.filePath);
     }

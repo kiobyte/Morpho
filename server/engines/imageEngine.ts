@@ -16,7 +16,8 @@ import { computeCropRect, parseCropAspectRatio } from './cropRatio.js';
 import { ConversionCancelledError, probeMediaMetadata, runFfmpeg } from './mediaEngine.js';
 import { addOriginalJpegPage, pictureSizeInPoints, embedJpeg } from './pdfImagePage.js';
 import { MissingToolError } from './missingTool.js';
-import { ProbeError } from './probe.js';
+import { steadyRate } from './mediaStreams.js';
+import { ProbeError, readProbe } from './probe.js';
 import { photoshopSize, photoshopToTiff } from './photoshop.js';
 import { readTextFile, startOf } from './textDecoding.js';
 
@@ -551,6 +552,8 @@ export async function convertImage(
   if (sourceFormat === 'gif' && ANIMATION_OUTPUTS.includes(targetFormat)) {
     onProgress?.(20, `正在把动图变成 ${targetFormat.toUpperCase()}`);
     if (targetFormat === 'mp4' || targetFormat === 'mov' || targetFormat === 'mkv') {
+      // Its pictures stay for any time, often the last one longest, which FFmpeg 9 leaves out
+      const { streams } = await readProbe(inputPath, 'streams', signal);
       const args = [
         '-y',
         '-i',
@@ -558,7 +561,7 @@ export async function convertImage(
         '-pix_fmt',
         'yuv420p',
         '-vf',
-        'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        `scale=trunc(iw/2)*2:trunc(ih/2)*2,fps=${steadyRate(streams[0])}`,
         '-c:v',
         'libx264',
         '-crf',

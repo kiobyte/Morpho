@@ -19,6 +19,25 @@ export interface MediaStream {
   isFloat?: boolean;
 }
 
+const rateOf = (text: unknown): number => {
+  const [n, d] = String(text ?? '').split('/').map(Number);
+  return n > 0 && d > 0 ? n / d : 0;
+};
+
+/**
+ * Pictures a second, the way FFprobe writes it, for a copy in which they all take equally long. Phones and screen recorders only
+ * store a picture when something has changed, so their average says little.
+ */
+export function steadyRate(stream: Record<string, unknown> | undefined): string {
+  const [finest, average] = [stream?.r_frame_rate, stream?.avg_frame_rate];
+  const [fine, usual] = [rateOf(finest), rateOf(average)];
+  // Of interlaced films, the finest rate counts half pictures
+  if (usual > 0 && Math.abs(fine - usual * 2) < fine * 0.01) return String(average);
+  if (fine > 0 && (fine <= 60 || (fine <= 240 && fine <= usual * 1.05))) return String(finest);
+  // Otherwise it is only the unit in which the file counts time
+  return usual >= 24 && usual <= 240 ? String(average) : '30';
+}
+
 /** The music of SACDs: single bits, millions of them a second. */
 /** FFmpeg 9 cuts FLAC into blocks as long as the first bit of sound it gets, which can be tiny, and the file grows to twice its size. */
 export const flacEncoder = (bitDepth: number): string[] => ['-c:a', 'flac', '-sample_fmt', bitDepth > 16 ? 's32' : 's16', '-frame_size', '4608'];

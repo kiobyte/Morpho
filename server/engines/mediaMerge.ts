@@ -11,9 +11,9 @@ import {
   toneMappingDetection,
   type MediaConvertResult,
 } from './mediaEngine.js';
-import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, streamsOf, type MediaStream } from './mediaStreams.js';
+import { canCopyVideo, DSD_SAMPLE_RATE, flacEncoder, hevcContainerArgs, isDsd, steadyRate, streamsOf, type MediaStream } from './mediaStreams.js';
 import { plainFailure } from './plainFailure.js';
-import { readProbe, UnreadableMediaError } from './probe.js';
+import { readProbe, startsHidden, UnreadableMediaError } from './probe.js';
 
 export interface MediaMergeInput {
   filePath: string;
@@ -68,7 +68,7 @@ async function look(input: MediaMergeInput, isVideo: boolean, signal?: AbortSign
   const rotation = (seen.side_data_list ?? []).map((d: Record<string, unknown>) => Number(d.rotation ?? 0)).find((r: number) => r !== 0) ?? 0;
   const wide = Math.round(Number(seen.width ?? 0) * (fraction(seen.sample_aspect_ratio) || 1));
   const isTurned = Math.abs(rotation) % 180 === 90;
-  const fps = fraction(seen.avg_frame_rate) || fraction(seen.r_frame_rate);
+  const [rate, unit = 1] = steadyRate(seen).split('/').map(Number);
   return {
     ...input,
     streams,
@@ -79,7 +79,7 @@ async function look(input: MediaMergeInput, isVideo: boolean, signal?: AbortSign
     soundSeconds: sound?.duration ?? meta?.duration ?? 0,
     width: isTurned ? Number(seen.height ?? 0) : wide,
     height: isTurned ? wide : Number(seen.height ?? 0),
-    fps: fps > 0 && fps <= 120 ? fps : 30,
+    fps: Math.min(120, rate / unit),
     sampleRate: isDsd(String(heard.codec_name)) ? DSD_SAMPLE_RATE : Number(heard.sample_rate) || 44100,
     channels: Number(heard.channels) || 2,
     signature: JSON.stringify([rotation, ...[seen, heard].map((s) => DECISIVE.map((key) => s[key] ?? null))]),
@@ -113,7 +113,8 @@ function soundEncoders(target: string, isVideo: boolean, clips: Clip[]): { part:
 
 /**
  * Puts videos or sound files one after another, in the given order. Clips of the same kind, as from one camera, are only
- * strung together. All others get the size and speed of the first one, with black bars where the shape differs.
+ * strung together. All others get the size of the first one, with black bars where the shape differs, and its pictures a second
+ * unless another one has a lot more.
  */
 export async function mergeMedia(
   inputs: MediaMergeInput[],
@@ -151,6 +152,9 @@ export async function mergeMedia(
     // Every clip by itself, so that it does not matter how many there are, and so that a broken one can be named
     const [width, height] = [even(first.width), even(first.height)];
     const crf = options.quality === 'compact' ? 26 : 19;
+    // The rate of the first is good enough for all, unless one of the others would jerk with it
+    const fastest = Math.max(...clips.map((c) => c.fps));
+    const fps = fastest > first.fps * 1.5 ? Math.max(first.fps, Math.min(60, fastest)) : first.fps;
     const hasSound = clips.some((c) => c.sound);
     const isUsual = first.sampleRate === 44100 || first.sampleRate === 48000 || (['flac', 'wav'].includes(target) && first.sampleRate > 48000);
     const rate = isUsual && clips.every((c) => c.sampleRate === first.sampleRate) ? first.sampleRate : 48000;
@@ -164,11 +168,11 @@ export async function mergeMedia(
       const share = ((clip.seconds / (total || 1)) * 80) / 100;
       const report = (pct: number) => onProgress?.(Math.round(from + pct * share), `正在处理第 ${i + 1}/${clips.length} 个`);
       report(0);
-      const picture = clip.picture ? await pictureArgs(clip, first, width, height, crf) : [];
+      const picture = clip.picture ? await pictureArgs(clip, fps, width, height, crf) : [];
       const silence = isVideo && hasSound && !clip.sound ? ['-f', 'lavfi', '-i', `anullsrc=r=${rate}:cl=stereo`] : [];
       const format = ['-ar', String(rate), '-ac', String(channels), ...encoders.part];
       // Picture and sound of a clip rarely end together. The shorter one is filled up, or there would be a gap at the seam
-      const length = Math.round(Math.max(clip.pictureSeconds, clip.sound ? clip.soundSeconds : 0) * first.fps) / first.fps;
+      const length = Math.round(Math.max(clip.pictureSeconds, clip.sound ? clip.soundSeconds : 0) * fps) / fps;
       const quiet = isVideo && length > 0 ? ['-af', `apad=pad_dur=${(Math.max(0, length - clip.soundSeconds) + 0.2).toFixed(3)}`] : [];
       const tracks = [
         ...(clip.picture ? ['-map', `0:${clip.picture.index}`, ...picture] : []),
@@ -201,8 +205,8 @@ export async function mergeMedia(
   }
 }
 
-/** How a clip gets the size, speed and colours of the first. */
-async function pictureArgs(clip: Clip, first: Clip, width: number, height: number, crf: number): Promise<string[]> {
+/** How a clip gets the size, speed and colours that all of them have in the end. */
+async function pictureArgs(clip: Clip, fps: number, width: number, height: number, crf: number): Promise<string[]> {
   const hdr = clip.picture?.hdr;
   const filters = [
     `scale='max(2,trunc(iw*sar/2)*2)':'max(2,trunc(ih/2)*2)'`,
@@ -210,7 +214,7 @@ async function pictureArgs(clip: Clip, first: Clip, width: number, height: numbe
     `scale=${width}:${height}:force_original_aspect_ratio=decrease:force_divisible_by=2`,
     ...(hdr && (await toneMappingDetection.get()) ? [toneMapping(hdr)] : []),
     `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2`,
-    `fps=${first.fps.toFixed(4)}`,
+    `fps=${fps.toFixed(4)}`,
     ...(clip.sound && clip.soundSeconds > clip.pictureSeconds ? [`tpad=stop_mode=clone:stop_duration=${(clip.soundSeconds - clip.pictureSeconds).toFixed(3)}`] : []),
     'format=yuv420p',
   ];
@@ -236,6 +240,8 @@ async function stringTogether(
   if (!fits || clips.some((c) => c.signature !== first.signature)) return false;
   const position = (clip: Clip) => JSON.stringify([clip.picture?.index, clip.sound?.index]);
   if (clips.some((c) => position(c) !== position(first))) return false;
+  // Phones and "keep the video as it is" cut off the start by a note in the file. Put together, it would be back
+  if (isVideo) for (const clip of clips) if (await startsHidden(clip.filePath, first.picture!.index, signal)) return false;
 
   onProgress?.(20, '这些文件规格一样，正在直接接到一起');
   try {
@@ -252,7 +258,9 @@ async function stringTogether(
     if (err instanceof ConversionCancelledError) throw err;
     return false;
   }
+  // Only the length of an MP3 is an estimate. A larger difference is something that had been cut off and is back
+  const mayDiffer = target === 'mp3' ? Math.max(1, total * 0.02) : 0.3 + clips.length * 0.05;
   // Not every version of FFmpeg takes along that a video was filmed upright, and odd time stamps can cut it short
   const [made] = [await look({ filePath: outputPath, originalName: '' }, isVideo).catch(() => undefined)];
-  return made !== undefined && made.width === first.width && made.height === first.height && Math.abs(made.seconds - total) < Math.max(1, total * 0.02);
+  return made !== undefined && made.width === first.width && made.height === first.height && Math.abs(made.seconds - total) < mayDiffer;
 }
