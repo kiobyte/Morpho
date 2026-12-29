@@ -64,7 +64,7 @@ const WINDOW_SETTINGS_FILE = 'window-settings.json';
 const ENGINE_PORT = 38471;
 /** Where the page comes from while working on it, see `pnpm dev`. A finished program only shows its own. */
 const DEV_URL = app.isPackaged ? undefined : process.env.MUTABO_DEV_URL;
-const PROJECT_PAGES = 'https://github.com/kiobyte/Morpho/';
+const PROJECT_PAGES = 'https://github.com/kiobyte/Mutabo/';
 
 /**
  * Settings, presets and the startup log are kept in a folder named after the app. It moves along when the app gets another

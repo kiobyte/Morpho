@@ -28,7 +28,7 @@ async function fetchPreviousSetup() {
   if (from === '--from-morpho') {
     // Later releases already have the new executable name. Keep one real rename in CI.
     const name = 'Morpho-Setup-2.2.0-win-x64.exe';
-    const download = await fetch(`https://github.com/kiobyte/Morpho/releases/download/v2.2.0/${name}`);
+    const download = await fetch(`https://github.com/kiobyte/Mutabo/releases/download/v2.2.0/${name}`);
     assert.ok(download.ok, `Download failed: HTTP ${download.status}`);
     const data = Buffer.from(await download.arrayBuffer());
     assert.equal(createHash('sha256').update(data).digest('hex'), '94689c09c60ebf946ad2af9c80eb7f5c2cf8ae6ed560e6d06f185ae974414120');

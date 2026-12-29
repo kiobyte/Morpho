@@ -78,7 +78,7 @@ Mutabo 不会向我发送任何人的个人信息，包括儿童的个人信息�
 
 ## 联系我
 
-对隐私有疑问，请在 [GitHub Issues](https://github.com/kiobyte/Morpho/issues) 提出。那里的内容所有人都能看到，请不要写个人信息，也不要上传私密文件。
+对隐私有疑问，请在 [GitHub Issues](https://github.com/kiobyte/Mutabo/issues) 提出。那里的内容所有人都能看到，请不要写个人信息，也不要上传私密文件。
 
 ---
 
@@ -162,4 +162,4 @@ If the way Mutabo handles information changes, I will update this page and its e
 
 ## Contact
 
-For questions about privacy, open an issue on [GitHub Issues](https://github.com/kiobyte/Morpho/issues). Everything there is public, so please do not include personal information or upload private files.
+For questions about privacy, open an issue on [GitHub Issues](https://github.com/kiobyte/Mutabo/issues). Everything there is public, so please do not include personal information or upload private files.
