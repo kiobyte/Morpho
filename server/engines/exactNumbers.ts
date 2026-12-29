@@ -6,12 +6,15 @@ import { syntaxFailure } from './plainFailure.js';
  * that are read as bigint here, and every writer has to pass them on digit by digit.
  */
 
-const NEEDS_CARE = /\d{16}|[eE]\+?\d{3}/;
+const NEEDS_CARE = /\d{16}|\d\.\d|[eE][+-]?\d|-0\b/;
 
 type SourceReviver = (key: string, value: unknown, context?: { source?: string }) => unknown;
-const rawJson = (JSON as unknown as { rawJSON(text: string): unknown }).rawJSON;
+const { rawJSON, isRawJSON } = JSON as unknown as {
+  rawJSON(text: string): unknown;
+  isRawJSON(value: unknown): boolean;
+};
+export { isRawJSON };
 
-/** `onRounded` is called for every number that cannot be kept exactly. */
 /** The parser either gives the position, or only what stands around it. */
 function mistakeAt(message: string, text: string): number | 'end' | undefined {
   if (/end of JSON input|Unterminated string/.test(message)) return 'end';
@@ -24,7 +27,10 @@ function mistakeAt(message: string, text: string): number | 'end' | undefined {
   return around[1] ? found + 10 : around[2].length - 10;
 }
 
-/** `line` is where the text begins in its file. */
+/**
+ * JSON writers can emit the original numeric token. Other writers pass onRounded
+ * to request native numbers and be told when their printed value would change.
+ */
 export function parseJson(text: string, onRounded?: () => void, line = 1): unknown {
   try {
     return parseExactly(text, onRounded);
@@ -39,20 +45,34 @@ export function parseJson(text: string, onRounded?: () => void, line = 1): unkno
   }
 }
 
+// Compare decimal values without converting the significand to a Number.
+// For example, 1.20e-2 and 0.012 have the same digits and decimal point.
+function decimalKey(text: string): string {
+  const [mantissa, exponent] = text.split(/[eE]/);
+  const [whole, fraction = ''] = mantissa.split('.');
+  const digits = (whole + fraction).replace(/^-?0*/, '');
+  if (!digits) return '0';
+  let end = digits.length;
+  while (digits[end - 1] === '0') end--;
+  return digits.slice(0, end) + 'e' + (digits.length - fraction.length + Number(exponent ?? 0));
+}
+
 function parseExactly(text: string, onRounded?: () => void): unknown {
   if (!NEEDS_CARE.test(text)) return JSON.parse(text);
   const revive: SourceReviver = (_key, value, context) => {
     if (typeof value !== 'number' || !context?.source) return value;
-    if (/^-?\d+$/.test(context.source)) return Number.isSafeInteger(value) ? value : BigInt(context.source);
-    const digits = context.source.replace(/[eE].*$/, '').replace(/\D/g, '').replace(/^0+|0+$/g, '');
-    if (digits.length > 17 || !Number.isFinite(value)) onRounded?.();
+    const token = context.source;
+    if (/^-?\d+$/.test(token) && !Number.isSafeInteger(value)) return BigInt(token);
+    if (token === String(value)) return value;
+    if (!onRounded) return rawJSON(token);
+    if (!Number.isFinite(value) || decimalKey(token) !== decimalKey(String(value))) onRounded();
     return value;
   };
   return JSON.parse(text, revive as (key: string, value: unknown) => unknown);
 }
 
 export function toJson(value: unknown, indent?: number): string {
-  return JSON.stringify(value, (_key, v) => (typeof v === 'bigint' ? rawJson(String(v)) : v), indent);
+  return JSON.stringify(value, (_key, v) => (typeof v === 'bigint' ? rawJSON(String(v)) : v), indent);
 }
 
 const plainInt = (yaml as unknown as { types: { int: yaml.Type } }).types.int;

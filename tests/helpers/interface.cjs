@@ -113,6 +113,8 @@ async function checkImage(main, work, ui) {
     assert.ok(actual >= min, `${pattern} on white: ${actual.toFixed(2)}:1, need ${min}:1`);
   };
   const filename = 'a-long-file-name-on-a-narrow-screen.png';
+  const existing = path.join(work, filename.replace('.png', '.webp'));
+  await fs.writeFile(existing, 'original');
   load(filename);
   await wait('conversion controls', action);
   load('missing-file.png');
@@ -172,6 +174,7 @@ async function checkImage(main, work, ui) {
   await wait('a new result after changing format', `document.querySelector('section')?.innerText.toLowerCase().includes('.webp')`);
   await click(/^(Convert another|再转一个|再转一批)$/);
   await wait('an empty queue', '!document.querySelector("aside h1")');
+  assert.equal(await fs.readFile(existing, 'utf8'), 'original');
 }
 
 async function checkHistoryAudio(main, work, ui) {
@@ -184,6 +187,18 @@ async function checkHistoryAudio(main, work, ui) {
   await click(/^(History|历史记录|记录)$/, 'nav button');
   await wait('the audio history entry', `document.querySelector('[role=checkbox][aria-label$="song.mp3"]')`);
   assert.ok(await run(`document.querySelector('li p[title$=".webp"]').clientWidth >= 120`), 'the history row squeezes out the file name');
+  const numbered = 'a-long-file-name-on-a-narrow-screen (1).webp';
+  const filterHistory = (query) => run(`{
+    const input = document.querySelector('section input[aria-label]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(query)});
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }`);
+  await filterHistory(numbered);
+  await wait('search by the saved name', `!document.querySelector('[role=checkbox][aria-label$="song.mp3"]')`);
+  assert.equal(await run(`document.querySelector('li p[title$=".webp"]')?.innerText`), numbered);
+  assert.ok(await run(`!!document.querySelector('[role=checkbox][aria-label$="${numbered}"]')`));
+  await filterHistory('');
+  await wait('clear the history filter', `document.querySelector('[role=checkbox][aria-label$="song.mp3"]')`);
 
   // Observe real decoding contexts, excluding the separate, long-lived one for interface sounds.
   await run(`{

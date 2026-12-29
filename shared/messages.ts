@@ -237,13 +237,14 @@ const ENGLISH: Record<string, string> = {
 
   // Tables and data
   '有 {} 个变量重名，已加编号：{}': '{} variables had the same name and were numbered: {}',
+  'INI 的键名和分区名不能包含换行符': 'INI keys and section names cannot contain line breaks',
   '部分变量名含中文等非英文字符，有些程序可能读不了': 'Some variable names have letters outside A to Z, which not every program can read',
   '已在 {} 个单元格前加上单引号，防止 Excel 当成公式运行': '{} cells were given a leading quote, so that Excel does not run them as formulas',
   '有 {} 个单元格以 =、+、- 或 @ 开头，用 Excel 打开时会当成公式运行；内容来自他人时，建议开启“防止公式运行”':
     '{} cells start with =, +, - or @, and Excel runs those as formulas. If the content is not yours, switch on “Keep formulas from running”',
   '工作簿里有隐藏的工作表，未导出：{}': 'Hidden sheets were left out: {}',
   '有些单元格离得太远，中间的空行和空列已去掉，公式换成了算好的结果：{}': 'Some cells lay too far apart. The empty rows and columns between them were left out, and formulas became their results: {}',
-  '有 {} 个数字超过 17 位有效数字，已四舍五入': '{} numbers had more than 17 digits and were rounded',
+  '有 {} 个数字无法精确表示，转换时可能丢失精度': '{} numbers could not be represented exactly and may have lost precision',
   '文件里有 {} 个 YAML 文档，已合并成一个列表': 'The {} YAML documents in this file became one list',
   '表格只包含列表里的记录，这些内容未导出：{}': 'The table holds the records of the list. Left out: {}',
   '为保留列表外的字段，整个对象已写为一条记录：{}': 'The entire object was written as one record to preserve these fields outside the list: {}',

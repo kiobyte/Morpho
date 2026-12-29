@@ -574,6 +574,9 @@ export async function convertImage(
         inputPath,
         '-c:v',
         'libvpx-vp9',
+        // FFmpeg 9 can negotiate gbrap from GIF, which libvpx rejects. Keep the alpha plane.
+        '-pix_fmt',
+        'yuva420p',
         '-b:v',
         '0',
         '-crf',
