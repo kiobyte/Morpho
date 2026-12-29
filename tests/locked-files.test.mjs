@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import JSZip from 'jszip';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 
+import { PipelineEngine } from '../dist-server/server/engines/pipelineEngine.js';
 import { ConversionManager } from '../dist-server/server/engines/router.js';
 import { startMutaboServer } from '../dist-server/server/createApp.js';
 import { PdfiumDocument, withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
@@ -87,6 +88,69 @@ describe('PDFs with a password', () => {
     for (const target of ['txt', 'png', 'docx', 'pdf']) assert.equal((await convert(open, target)).status, 200, target);
     const { bytes } = await convert(open, 'pdf', { pdfOperation: 'compress' });
     assert.ok(await withPdfDocument(bytes, (doc) => doc.pageCount), 'the result opens without a password');
+  });
+
+  it('marks results of unlocked sources for private history through merges and chained conversions', async () => {
+    const [locked] = await add(FIXTURE);
+    const [open] = await unlock('open', locked);
+    const text = await app.manager.runConversion(open.id, 'txt');
+    assert.equal(text.sensitive, true);
+    const again = await app.manager.registerOutputAsNewUpload(text.jobId);
+    const second = await app.manager.runConversion(again.id, 'docx');
+    assert.equal(second.sensitive, true);
+    const pdf = await PDFDocument.create();
+    pdf.addPage().drawText('Public');
+    const file = path.join(work, 'public.pdf');
+    await fs.writeFile(file, await pdf.save());
+    const [clean] = await add(file);
+    assert.ok(!(await app.manager.runConversion(clean.id, 'txt')).sensitive);
+    const merged = await app.manager.runPdfMerge([clean.id, open.id]);
+    assert.equal(merged.sensitive, true);
+    assert.equal((await fetch(`${app.url}/api/results/${merged.jobId}/details`)).status, 404);
+    const saved = (await post('/api/pdf/merge', { uploadIds: [clean.id, open.id] })).body.result;
+    assert.ok(saved.savedPath);
+    const fromPath = (await post('/api/register-paths', {
+      paths: [saved.savedPath], sourceJobId: saved.jobId, sensitive: false,
+    })).body.files[0];
+    assert.equal(fromPath.sensitive, true);
+    assert.equal((await convert(fromPath, 'txt')).result.sensitive, true);
+    const fromJob = (await post(`/api/chain/${saved.jobId}`, {})).body.file;
+    assert.equal(fromJob.sensitive, true);
+    const afterRestart = (await post('/api/register-paths', {
+      paths: [saved.savedPath], sourceJobId: 'expired', sensitive: true,
+    })).body.files[0];
+    assert.equal((await convert(afterRestart, 'txt')).result.sensitive, true);
+    const unrelated = (await post('/api/register-paths', { paths: [file], sourceJobId: saved.jobId })).body.files[0];
+    assert.ok(!unrelated.sensitive);
+    const engine = new PipelineEngine(work, app.manager);
+    const { outputs } = await engine.runPipeline({
+      uploadIds: [clean.id, open.id],
+      steps: [
+        { id: 'merge', type: 'pdf-merge', enabled: true },
+        { id: 'word', type: 'ocr-extract', targetFormat: 'docx', options: { ocrMode: 'off' }, enabled: true },
+        { id: 'pack', type: 'archive-pack', archiveFormat: 'zip', enabled: true },
+      ],
+    });
+    assert.equal(outputs.length, 1);
+    assert.equal(outputs[0].sensitive, true);
+    assert.match(outputs[0].warnings.join(' '), /文字.*版式/);
+  });
+
+  it('supplies the listing and command for a live ordinary job without caching them', async () => {
+    const zip = new JSZip();
+    zip.file('readme.txt', 'Hello');
+    const source = path.join(work, 'ordinary.zip');
+    await fs.writeFile(source, await zip.generateAsync({ type: 'nodebuffer' }));
+    const [file] = await add(source);
+    const { result } = await convert(file, 'tar');
+    const details = () => fetch(`${app.url}/api/results/${result.jobId}/details`);
+    const response = await details();
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(result.archiveEntries[0].name, 'readme.txt');
+    assert.ok(result.commandSummary);
+    assert.deepEqual(await response.json(), { archiveEntries: result.archiveEntries, commandSummary: result.commandSummary });
+    await app.manager.release(file.id, result.jobId);
+    assert.equal((await details()).status, 404);
   });
 
   it('refuses a changed original before unlocking and blocks direct previews while locked', async () => {

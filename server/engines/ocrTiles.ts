@@ -49,7 +49,7 @@ export async function prepareOcrTiles(
   maxDimension: number,
   tempDir: string,
   created: string[]
-): Promise<string[]> {
+): Promise<{ whole: string; tiles: string[] }> {
   const newFile = () => {
     const file = path.join(tempDir, `ocr-prep-${Date.now()}-${nanoid(6)}.png`);
     created.push(file);
@@ -65,7 +65,7 @@ export async function prepareOcrTiles(
   let pipe = sharp(inputPath, { page }).autoOrient().flatten({ background: '#ffffff' });
   if (targetWidth !== autoOrient.width) pipe = pipe.resize({ width: targetWidth, kernel: 'lanczos3' });
   const { width, height } = await pipe.png({ compressionLevel: 2 }).toFile(whole);
-  if (width <= maxDimension && height <= maxDimension) return [whole];
+  if (width <= maxDimension && height <= maxDimension) return { whole, tiles: [whole] };
 
   /** How much brightness changes along each row, or along each column. */
   const busyness = (vertical: boolean, across: [number, number]) => async (from: number, to: number) => {
@@ -96,5 +96,5 @@ export async function prepareOcrTiles(
       tiles.push(tile);
     }
   }
-  return tiles;
+  return { whole, tiles };
 }

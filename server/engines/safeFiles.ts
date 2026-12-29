@@ -6,6 +6,19 @@ import { nanoid } from 'nanoid';
 
 const inTheWay = (err: unknown) => ['EPERM', 'EACCES', 'EBUSY'].includes((err as NodeJS.ErrnoException).code ?? '');
 
+/** fs.rm ignores maxRetries for individual files. Give a scanner time to release the file. */
+export async function removeFileWhenFree(file: string): Promise<void> {
+  for (let wait = 20; ; wait *= 2) {
+    try {
+      await fs.rm(file, { force: true });
+      return;
+    } catch (err) {
+      if (!inTheWay(err) || wait > 80) throw err;
+    }
+    await sleep(wait);
+  }
+}
+
 /** Windows lets nobody replace or move a file while a virus scanner, a backup or a search index has it open, which is soon over. */
 export async function renameWhenFree(from: string, to: string, wanted?: () => boolean | Promise<boolean>): Promise<boolean> {
   for (let wait = 20; ; wait *= 2) {

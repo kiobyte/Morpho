@@ -1,3 +1,4 @@
+import { conversionNote } from '../../shared/conversionNotes.js';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -19,6 +20,8 @@ import {
   detectOcrCapabilities,
   MAX_OCR_PAGES,
   ocrWarnings,
+  pageList,
+  unreadPages,
   type OcrRecognizeResult,
   recognizeImageFile,
   writeOcrOutputDocument,
@@ -38,6 +41,7 @@ import { formatSubtitles, parseSubtitles, stripSubtitleMarkup } from './subtitle
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 import { assertSoundZip } from './zipCheck.js';
+import { removeFileWhenFree } from './safeFiles.js';
 
 export interface DocConvertResult {
   outputPath: string;
@@ -642,7 +646,7 @@ const joinPages = (pages: PdfPageText[]): string =>
     .join('\n\n');
 
 interface ReadPdfPages {
-  /** Pages without an entry could not be read. */
+  /** An empty string means the engine ran but found no text on the page. */
   texts: Map<number, string>;
   /** Pages with nothing on them. */
   blank: Set<number>;
@@ -664,48 +668,40 @@ async function recognizePdfPages(
   const texts = new Map<number, string>();
   const blank = new Set<number>();
   let last: OcrRecognizeResult | undefined;
-  let failure: unknown;
+  const warnings = new Set<string>();
   await withPdfDocument(await fs.readFile(inputPath), async (doc) => {
     for (const [done, index] of indexes.entries()) {
       if (signal?.aborted) throw new ConversionCancelledError();
       onProgress?.(18 + Math.round(((done + 0.3) / indexes.length) * 70), `正在识别第 ${done + 1}/${indexes.length} 页的文字`);
       const picture = path.join(tempDir, `pdf-ocr-p${index + 1}-${Date.now()}-${nanoid(6)}.png`);
+      // A failed render or recognition would leave a hole in an otherwise plausible document.
+      const { png } = await doc.renderPagePng(index, scale);
       try {
-        await fs.writeFile(picture, (await doc.renderPagePng(index, scale)).png);
+        await fs.writeFile(picture, png);
         last = await recognizeImageFile(picture, tempDir, options.ocrLanguage || 'auto', signal);
+        for (const warning of last.warnings) warnings.add(warning);
         texts.set(index, last.text);
         if (!last.text && (await isBlankPage(doc, index))) blank.add(index);
-      } catch (err) {
-        if (signal?.aborted || err instanceof ConversionCancelledError) throw err;
-        failure = err; // the other pages are worth having
-      } finally {
-        await fs.unlink(picture).catch(() => {});
+      } catch (error) {
+        // Never replace a page error or cancellation with a secondary cleanup failure.
+        // The engine also sweeps stale temporary files.
+        await removeFileWhenFree(picture).catch((cleanup: NodeJS.ErrnoException) => {
+          console.warn('[Mutabo] Could not remove temporary OCR page', cleanup.code);
+        });
+        throw error;
       }
+      await removeFileWhenFree(picture);
     }
   });
-  if (texts.size === 0 && failure) throw failure;
+  if (!last) throw new Error('源 PDF 不包含任何有效页面');
   return {
     texts,
     blank,
-    engineUsed: last ? `PDFium + ${last.engineUsed}` : 'Offline OCR',
-    languageUsed: last?.languageUsed ?? options.ocrLanguage ?? 'auto',
-    warnings: last?.warnings ?? [],
+    engineUsed: `PDFium + ${last.engineUsed}`,
+    languageUsed: last.languageUsed,
+    warnings: [...warnings],
   };
 }
-
-/** Which pages, in few words: 2、5-9 */
-function pageList(indexes: number[]): string {
-  const ranges: Array<[number, number]> = [];
-  for (const index of indexes) {
-    const range = ranges.at(-1);
-    if (range && range[1] === index - 1) range[1] = index;
-    else ranges.push([index, index]);
-  }
-  const listed = ranges.slice(0, 8).map(([from, to]) => (from === to ? `${from + 1}` : `${from + 1}-${to + 1}`));
-  return `${listed.join('、')}${ranges.length > listed.length ? '…' : ''}`;
-}
-
-const unreadPages = (indexes: number[]): string => `有 ${indexes.length} 页是图片，没有识别到文字：第 ${pageList(indexes)} 页`;
 
 /** Reads every page from its picture. */
 async function ocrScannedPdfToDocument(
@@ -721,14 +717,14 @@ async function ocrScannedPdfToDocument(
   const maxPages = Math.min(totalPages, MAX_OCR_PAGES);
   const indexes = Array.from({ length: maxPages }, (_, i) => i);
   const { texts, blank, engineUsed, languageUsed, warnings } = await recognizePdfPages(inputPath, indexes, options, tempDir, onProgress, signal);
-  const pages = indexes.map((i) => ({ pageNumber: i + 1, text: texts.get(i) ?? '' }));
+  const pages = indexes.map((i) => ({ pageNumber: i + 1, text: texts.get(i) ?? '', blank: blank.has(i) }));
 
   onProgress?.(92, `正在写成 ${targetFormat.toUpperCase()}`);
   const written = await writeOcrOutputDocument(pages, targetFormat, outputPath, engineUsed, languageUsed);
   onProgress?.(100, `扫描 PDF 离线 OCR 完成 (${maxPages}/${totalPages} 页)`);
-  const unread = indexes.filter((i) => !texts.get(i) && !blank.has(i));
-  if (unread.length > 0 && unread.length < maxPages) warnings.push(unreadPages(unread));
+  const note = conversionNote('pdf', targetFormat, 'force');
   written.warnings = ocrWarnings(pages, totalPages, warnings);
+  if (note) written.warnings.push(note);
   return written;
 }
 
@@ -966,18 +962,14 @@ export async function convertDocument(
           return ocrScannedPdfToDocument(inputPath, targetFormat, outputPath, options, tempDir, onProgress, signal);
         }
         const readable = pictures.slice(0, MAX_OCR_PAGES);
-        const read = await recognizePdfPages(inputPath, readable, options, tempDir, onProgress, signal).catch((err: unknown) => {
-          // The typed text is there in any case
-          if (signal?.aborted || err instanceof ConversionCancelledError || pages.every((page) => !page.text)) throw err;
-          return { texts: new Map<number, string>(), blank: new Set<number>(), warnings: [] as string[] };
-        });
+        const read = await recognizePdfPages(inputPath, readable, options, tempDir, onProgress, signal);
         const found: number[] = [];
         const unread: number[] = [];
         for (const index of readable) {
           const typed = pages[index].text;
           pages[index].text = withReadText(typed, read.texts.get(index) ?? '');
           if (pages[index].text !== typed) found.push(index);
-          else if (!read.texts.has(index) || (!typed && !read.blank.has(index))) unread.push(index);
+          else if (!typed && !read.blank.has(index)) unread.push(index);
         }
         warnings.push(...read.warnings);
         if (found.length > 0) warnings.push(`有 ${found.length} 页是扫描的图片，文字是识别出来的，可能有错字：第 ${pageList(found)} 页`);
@@ -1030,6 +1022,8 @@ export async function convertDocument(
   }
 
   if (targetFormat === 'docx') {
+    const note = conversionNote(sourceFormat, targetFormat, options.ocrMode);
+    if (note) warnings.push(note);
     // Sources without any structure stay exactly as written: "#" or "*" at the start of a line is just text there
     if (['txt', 'rtf', 'pdf'].includes(sourceFormat)) await buildDocxFromText(plainText, outputPath);
     else warnings.push(...(await buildDocxFromHtml(styledHtml ?? htmlBody, outputPath, path.dirname(inputPath), !styledHtml)));

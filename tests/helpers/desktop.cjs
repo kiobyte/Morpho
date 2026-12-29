@@ -150,7 +150,7 @@ async function check() {
         r.bottom <= innerHeight && b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
     });
   })()`));
-  await checkWheel(await until('quick wheel', () => overlay), until);
+  await checkWheel(await until('quick wheel', () => overlay), until, run);
   await run('window.mutaboDesktop.updateQuickSettings({ enabled: false })');
   await run('window.mutaboDesktop.updateBackgroundSettings({ keepWatching: true })');
   const watchDir = path.join(work, 'inbox');
@@ -173,7 +173,7 @@ async function check() {
   app.quit();
 }
 
-async function checkWheel(web, until) {
+async function checkWheel(web, until, mainRun) {
   const run = (code) => web.executeJavaScript(code);
   let dismissed = 0;
   ipcMain.on('mutabo:quick-overlay-dismiss', () => dismissed++);
@@ -241,6 +241,37 @@ async function checkWheel(web, until) {
   await until('the closed menu', async () => !(await menuVisible()));
   open(3);
   await until('the mixed menu', menuVisible);
+  // One file completes while history is paused, one after resuming. Control their
+  // order independently of how long the wheel stays open and when the batch ends.
+  assert.equal(await mainRun('window.mutaboDesktop.historyPaused(true)'), true);
+  const completed = [];
+  const onResult = (_event, data) => completed.push(data.files.map(file => file.uploadId));
+  ipcMain.on('mutabo:quick-overlay-converted', onResult);
+  await run(`{
+    window.finish = {};
+    window.fetch = (_url, opts) => new Promise(resolve => {
+      const { uploadId } = JSON.parse(opts.body);
+      window.finish[uploadId] = () => resolve(Response.json({ result: {
+        jobId: 'wheel-' + uploadId, outputName: uploadId + '.png', outputFormat: 'png',
+        outputCategory: 'image', sourceSize: 12, outputSize: 8, durationMs: 1, previewUrl: '/p',
+      } }));
+    });
+    document.querySelector('[role=menuitem]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }`);
+  await until('the two queued wheel files', () => run('Boolean(window.finish.a && window.finish.b)'));
+  await run('window.finish.a()');
+  await until('the first wheel result', () => completed.length === 1);
+  assert.equal(await mainRun('window.mutaboDesktop.historyPaused(false)'), false);
+  await run('window.finish.b()');
+  const saved = () => mainRun(`JSON.parse(localStorage.getItem('mutabo-history-v2')).records.map(r => r.id)`);
+  await until('the unpaused wheel result', async () => (await saved()).includes('wheel-b'));
+  assert.deepEqual(completed, [['a'], ['b']]);
+  assert.ok(!(await saved()).includes('wheel-a'));
+  ipcMain.off('mutabo:quick-overlay-converted', onResult);
+  web.send('mutabo:quick-overlay-data', null);
+  await until('the completed wheel to close', () => run('!document.querySelector("[role=menu]")'));
+  open(4);
+  await until('the mixed menu again', menuVisible);
   // The old wheel reports a final pointer leave while it fades out. Its idle timer must not close a busy one.
   await run(`{
     window.calls = [];

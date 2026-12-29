@@ -4,6 +4,7 @@ import { CheckCircle, Info, WarningCircle, X } from '@phosphor-icons/react';
 import type { FormatCategory, QuickConvertSettings, UploadedFileItem } from '../shared/types';
 import { useTheme } from './hooks/useTheme';
 import { useConverter, type HistoryRecord, type ToastMessage } from './hooks/useConverter';
+import { historyResult } from './hooks/useHistory';
 import { usePipeline } from './hooks/usePipeline';
 import { usePresets } from './hooks/usePresets';
 import { StageCanvas } from './form/StageCanvas';
@@ -104,6 +105,15 @@ export function App() {
         createdAt: record.completedAt,
       },
     });
+    if (record.hasDetails && !conv.metadataOnly) {
+      void historyResult(record).then((full) => {
+        if (full === result || latest.current.conv.metadataOnly) return;
+        // Do not reopen a closed inspector or update a different job.
+        setInspected((current) => current && 'snapshot' in current && current.snapshot.result === result
+          ? { snapshot: { ...current.snapshot, result: full } }
+          : current);
+      });
+    }
   }, []);
 
   // Closing or reloading the window would stop what is running. The app asks in a window of its own, see electron/main.ts
@@ -321,6 +331,17 @@ export function App() {
           onToggleTheme={toggleTheme}
         />
         <Notices list={conv.capabilities?.notices ?? []} />
+        {conv.prefsError && <p role="alert" className="relative z-10 bg-sheet px-4 py-1 text-center text-[13px] text-warn">{conv.prefsError}</p>}
+        {conv.historyError && (
+          <div role="alert" className="relative z-10 flex shrink-0 items-center justify-center gap-2 bg-sheet px-4 py-1 text-[13px] text-warn">
+            <WarningCircle size={18} className="shrink-0" />
+            <span className="break-words">{conv.historyError}</span>
+            {conv.canRetryHistory && <button type="button" className="btn btn-quiet shrink-0" onClick={conv.retryHistory}>{tr('重试', 'Retry')}</button>}
+            {conv.historyUnreadable && page !== 'history' && (
+              <button type="button" className="btn btn-quiet shrink-0" onClick={() => setPage('history')}>{tr('管理记录', 'Manage history')}</button>
+            )}
+          </div>
+        )}
         <main tabIndex={-1} className="relative min-h-0 flex-1 outline-none">
           <ErrorBoundary resetKey={page}>
             <div key={page} className="h-full">

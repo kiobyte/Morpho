@@ -261,6 +261,7 @@ export async function startMutaboServer(options: {
       previewUrl: u.locked ? undefined : `/api/preview/upload/${u.id}`,
       textSnippet: u.textSnippet,
       locked: u.locked,
+      sensitive: u.sensitive,
       targetFormat: defaultTarget,
       nativePath,
       createdAt: u.createdAt,
@@ -391,7 +392,7 @@ export async function startMutaboServer(options: {
   // 2. Register Native Desktop File Paths directly (Zero HTTP copy overhead!)
   app.post('/api/register-paths', async (req, res) => {
     try {
-      const { paths } = req.body as { paths?: string[] };
+      const { paths, sourceJobId, sensitive } = req.body as { paths?: string[]; sourceJobId?: string; sensitive?: boolean };
       if (!Array.isArray(paths) || paths.length === 0) {
         res.status(400).json({ error: '未选择任何本地文件路径' });
         return;
@@ -400,6 +401,14 @@ export async function startMutaboServer(options: {
       if (records.length === 0) {
         res.status(400).json({ error: describeSkipped(skipped) ?? '所选路径中不包含可读取的文件', skipped });
         return;
+      }
+      // Only a chained path inherits its parent. For results from earlier sessions
+      // the history marker can add protection, but cannot turn it off.
+      if (typeof sourceJobId === 'string' && paths.length === 1) {
+        const parent = manager.outputs.get(sourceJobId)?.result;
+        if (sensitive === true || (parent?.sensitive && parent.savedPath === records[0].filePath)) {
+          records[0].sensitive = true;
+        }
       }
       res.json({ files: records.map((record) => serializeUpload(record, record.filePath)), skipped });
     } catch (err) {
@@ -1006,6 +1015,18 @@ export async function startMutaboServer(options: {
       return;
     }
     res.json({ filePath: resolved, outputName: out?.outputName });
+  });
+
+  // Keep filenames inside archives and processing commands out of persistent history.
+  app.get('/api/results/:jobId/details', (req, res) => {
+    const out = manager.outputs.get(req.params.jobId);
+    res.setHeader('Cache-Control', 'no-store');
+    if (!out || out.result.sensitive || !existsSync(out.outputPath)) {
+      res.status(404).end();
+      return;
+    }
+    const { archiveEntries, commandSummary } = out.result;
+    res.json({ archiveEntries, commandSummary });
   });
 
   // The history outlives this process, the results it lists may not

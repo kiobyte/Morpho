@@ -1,3 +1,4 @@
+import { conversionNote } from '../../shared/conversionNotes.js';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowClockwise, ArrowUUpLeft, DownloadSimple, Eye, EyeSlash, FolderOpen, LockSimple, Package, Plus, Repeat, SquaresFour, Stack, Stop, Warning } from '@phosphor-icons/react';
 import type { FormatDefinition, InstallableTool, UploadedFileItem } from '../../shared/types';
@@ -420,6 +421,8 @@ function Unlock({ conv, item }: { conv: Converter; item: UploadedFileItem }) {
 
 /** Below the chosen name: about how large the result will be, or what the format is good for. */
 function Outlook({ item, target, size }: { item: UploadedFileItem; target?: FormatDefinition; size?: number }) {
+  const note = conversionNote(item.sourceFormat, item.targetFormat, item.options.ocrMode);
+  if (note) return <span className="min-w-0 flex-1 text-[13px] leading-snug text-warn">{said(note)}</span>;
   const change = size ? describeChange(item.size, size) : null;
   return (
     <Swap id={size ? 'size' : (target?.id ?? '')} block className="min-w-0 flex-1 text-[13px] leading-snug">
@@ -554,13 +557,16 @@ function Done({
   onInspect: (item: UploadedFileItem) => void;
   onAgain: () => void;
 }) {
-  const warnings = (result.warnings ?? []).map(said);
   const finished = conv.items.flatMap((i) => finishedOf(i) ?? []);
   const pending = conv.items.filter(isPending);
   const busy = conv.items.filter(isBusy);
   const saved = window.mutaboDesktop && result.savedPath;
   // Once nothing but failures is left, it is about all of them together
   const together = finished.length > 1 && conv.items.every((i) => finishedOf(i) || i.status === 'error');
+  const warnings = together
+    ? finished.flatMap((r) => (r.warnings ?? []).map((warning) => `${r.outputName} · ${said(warning)}`))
+    : (result.warnings ?? []).map(said);
+  const flagged = finished.filter((r) => r.warnings?.length).length;
   const [before, after] = together ? [sum(finished.map((r) => r.sourceSize)), sum(finished.map((r) => r.outputSize))] : [result.sourceSize, result.outputSize];
   const change = describeChange(before, after);
   const name = result.savedPath?.split(/[\\/]/).pop() ?? result.outputName;
@@ -633,7 +639,7 @@ function Done({
           <Also icon={<Repeat size={18} weight="bold" />} onClick={onAgain}>
             {tr('换个格式再转', 'Another format')}
           </Also>
-          <Also icon={<ArrowClockwise size={18} weight="bold" />} onClick={() => void conv.chainOutputToInput(result.jobId, result.savedPath)}>
+          <Also icon={<ArrowClockwise size={18} weight="bold" />} onClick={() => void conv.chainOutputToInput(result.jobId, result.savedPath, result.sensitive)}>
             {tr('拿结果接着转', 'Convert the result')}
           </Also>
           {finished.length > 1 && (
@@ -645,7 +651,7 @@ function Done({
         {warnings.length > 0 && (
           <p className="line-clamp-2 min-w-0 text-right text-[13px] text-warn" title={warnings.join('\n')}>
             <Warning size={14} weight="fill" className="mr-1 inline align-[-2px]" />
-            {warnings.join(' ')}
+            {together ? tr(`${flagged} 个结果需复核，请在列表中查看`, `Review ${plural(flagged, 'result')} in the list`) : warnings.join(' ')}
           </p>
         )}
       </div>
@@ -716,7 +722,7 @@ function AllFormats({ conv, item, groups }: { conv: Converter; item: UploadedFil
                     key={f.id}
                     type="button"
                     data-active={f.id === item.targetFormat}
-                    title={tr(f.descriptionZh, f.descriptionEn)}
+                    title={said(conversionNote(item.sourceFormat, f.id, item.options.ocrMode) ?? tr(f.descriptionZh, f.descriptionEn))}
                     className="menu-item gap-2 px-2"
                     onClick={() => pick(f.id)}
                   >

@@ -1165,6 +1165,18 @@ function listenToApp<Args extends unknown[]>(channel: string, listener: (ev: Ele
   });
 }
 
+// This belongs to the running app, even if the renderer crashes or the window is recreated.
+// Reply synchronously so the renderer knows the policy before accepting any finished jobs.
+let historyPaused = false;
+ipcMain.on('mutabo:history-paused', (ev, next: unknown) => {
+  if (ev.sender !== mainWindow?.webContents || !isTrustedCaller(ev.senderFrame, baseLoadUrl)) {
+    ev.returnValue = true;
+    return;
+  }
+  if (typeof next === 'boolean') historyPaused = next;
+  ev.returnValue = historyPaused;
+});
+
 handleFromApp('mutabo:get-info', () => ({
   isElectron: true,
   platform: process.platform,
@@ -1415,7 +1427,7 @@ listenToApp('mutabo:quick-overlay-open-in-main', (_ev, paths: string[]) => {
 });
 
 listenToApp('mutabo:quick-overlay-converted', (_ev, data) => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
+  if (!historyPaused && mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('mutabo:quick-converted', data);
   }
 });

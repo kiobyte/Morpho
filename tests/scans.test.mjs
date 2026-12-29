@@ -7,7 +7,9 @@ import mammoth from 'mammoth';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import sharp from 'sharp';
 
-import { detectOcrCapabilities, writeOcrOutputDocument } from '../dist-server/server/engines/ocrEngine.js';
+import { detectOcrCapabilities, ocrDetection, ocrWarnings, writeOcrOutputDocument } from '../dist-server/server/engines/ocrEngine.js';
+import { PdfiumDocument } from '../dist-server/server/engines/pdfiumEngine.js';
+import { ConversionCancelledError } from '../dist-server/server/engines/cancellation.js';
 import { createConverter } from './helpers/convert.mjs';
 
 const TYPED = 'This page was typed on a computer and has real text.';
@@ -48,6 +50,62 @@ describe('Scanned pages', () => {
     const { text, warnings } = await c.convert('mixed.pdf', pdf, 'txt', { ocrMode: 'off' });
     assert.match(text, /typed on a computer/);
     assert.match(warnings.join(), /有 2 页没有可提取的文字.*第 2、4 页/);
+  });
+
+  it('does not publish a mixed document when rendering a scanned page fails', async (t) => {
+    const pdf = await pdfOf([TYPED, { scan: 'INVOICE 4711' }]);
+    // The failure happens before the OCR program is launched, even on a machine without one.
+    t.mock.method(ocrDetection, 'get', async () => ({ available: true }));
+    const failure = Object.assign(new Error('EIO: cannot render scan'), { code: 'EIO' });
+    const pages = [];
+    t.mock.method(PdfiumDocument.prototype, 'renderPagePng', async (index) => {
+      pages.push(index);
+      throw failure;
+    });
+    const before = c.manager.outputs.size;
+    await assert.rejects(c.convert('mixed.pdf', pdf, 'docx', { ocrMode: 'auto' }), (err) => err === failure);
+    assert.deepEqual(pages, [1]);
+    assert.equal(c.manager.outputs.size, before);
+  });
+
+  it('stops forced OCR at the first broken page and preserves the original error', async (t) => {
+    const pdf = await pdfOf([{ scan: 'FIRST PAGE' }, { scan: 'LAST PAGE' }]);
+    const failures = [new Error('first render failed'), new Error('later render failed')];
+    const pages = [];
+    t.mock.method(PdfiumDocument.prototype, 'renderPagePng', async (index) => {
+      pages.push(index);
+      throw failures[index];
+    });
+    const before = c.manager.outputs.size;
+    await assert.rejects(c.convert('scan.pdf', pdf, 'txt', { ocrMode: 'force' }), (err) => err === failures[0]);
+    assert.deepEqual(pages, [0]);
+    assert.equal(c.manager.outputs.size, before);
+  });
+
+  it('retries busy page cleanup and preserves the OCR error or cancellation on a second failure', async (t) => {
+    const pdf = await pdfOf([{ scan: 'TEST PAGE' }]);
+    const before = c.manager.outputs.size;
+    const remove = fs.rm;
+    let tries = 0;
+    let failure = new Error('recognizer failed');
+    t.mock.method(ocrDetection, 'get', async () => { throw failure; });
+    const log = t.mock.method(console, 'warn', () => {});
+    t.mock.method(fs, 'rm', async (file, options) => {
+      if (path.basename(file).startsWith('pdf-ocr-p') && ++tries !== 2) {
+        throw Object.assign(new Error('busy page'), { code: 'EBUSY' });
+      }
+      return remove(file, options);
+    });
+    const run = () => c.convert('scan.pdf', pdf, 'txt', { ocrMode: 'force' });
+    await assert.rejects(run(), (err) => err === failure);
+    assert.equal(tries, 2);
+    assert.equal(log.mock.callCount(), 0);
+    await assert.rejects(run(), (err) => err === failure);
+    failure = new ConversionCancelledError();
+    await assert.rejects(run(), (err) => err === failure);
+    assert.equal(tries, 10);
+    assert.equal(log.mock.callCount(), 2);
+    assert.equal(c.manager.outputs.size, before);
   });
 
   it('are read among typed pages, in their place', async (t) => {
@@ -109,6 +167,36 @@ describe('Scanned pages', () => {
     assert.equal(typed.text, `${TYPED}\n\nYes`);
     assert.deepEqual(typed.warnings, []);
     assert.match((await c.convert('blank.pdf', await pdfOf([null, null]), 'txt')).warnings.join(), /空白/);
+  });
+
+  it('distinguishes unread pages from blanks and keeps engine and page-limit notices', () => {
+    const unread = { text: '' };
+    const blank = { text: '', blank: true };
+    const warnings = ocrWarnings([{ text: 'one' }, unread, blank, unread, unread], 6, ['engine warning']);
+    assert.equal(warnings[0], 'engine warning');
+    assert.match(warnings[1], /有 3 页.*第 2、4-5 页/);
+    assert.match(warnings[2], /只识别了前 5 页/);
+    assert.deepEqual(ocrWarnings([{ text: 'one' }, blank], 2, []), []);
+    const empty = ocrWarnings([blank, unread], 2, []);
+    assert.equal(empty.length, 1);
+    assert.match(empty[0], /没有识别到任何文字/);
+  });
+
+  it('flags an unread nonblank TIFF page by number without flagging white sheets', async (t) => {
+    if (!hasOcr) return t.skip('No OCR engine is installed');
+    const images = await Promise.all([
+      `<text x="70" y="200" font-size="65" ${bold}>INVOICE 1234</text>`,
+      '<rect x="5" y="15" height="40" width="400"/>',
+      '',
+      '<rect x="16" y="34" width="14" height="14" fill="#fefefe"/>',
+    ].map(body => sharp(words(900, 440, body)).removeAlpha().png().toBuffer()));
+    for (const space of ['srgb', 'grey16', 'rgb16']) {
+      const tiff = await sharp(images, { join: { animated: true } }).toColourspace(space).tiff({ compression: 'lzw' }).toBuffer();
+      assert.equal((await sharp(tiff).metadata()).depth, space === 'srgb' ? 'uchar' : 'ushort');
+      const { text, warnings } = await c.convert('pages.tiff', tiff, 'txt', { ocrLanguage: 'en' });
+      assert.match(text, /INVOICE/);
+      assert.match(warnings.join(' '), /有 1 页是图片，没有识别到文字：第 2 页/, space);
+    }
   });
 
   it('puts nothing into the file but the text, with headings in its language', async () => {

@@ -323,7 +323,7 @@ function Side({ item, conv, live, onClose, onGoConvert }: { item: Done; conv: Co
             onClick={() => {
               onClose();
               onGoConvert();
-              void conv.chainOutputToInput(result.jobId, result.savedPath);
+              void conv.chainOutputToInput(result.jobId, result.savedPath, result.sensitive);
             }}
           >
             <ArrowClockwise size={17} />
