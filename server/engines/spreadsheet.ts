@@ -248,7 +248,9 @@ export function readWorkbookTables(wb: XLSX.WorkBook, asShown = false): { tables
     const at = headingLine(lines);
     const { columns, unnamed } = nameColumns(lines[at]);
     const rows = XLSX.utils.sheet_to_json<TableRow>(sheet, { defval: '', header: columns, range: { s: { r: s.r + at + 1, c: s.c }, e } });
-    if (rows.length > 0) tables.push(withoutEmptyColumns({ name, rows, columns, unnamed, titles: lines.slice(0, at) }));
+    if (rows.length > 0 || (columns.length > 0 && lines[at].some((text) => !isBlank(text)))) {
+      tables.push(withoutEmptyColumns({ name, rows, columns, unnamed, titles: lines.slice(0, at) }));
+    }
   });
   return { tables, hidden };
 }

@@ -64,6 +64,21 @@ describe('Printing with the browser of the app', { skip: noScreen && 'Electron n
     assert.doesNotMatch(report.stranger.text, /RAN|OUTSIDE|SECRET/);
   });
 
+  it('renders DOCX headers, footers, landscape sections, and MathML formulas without LibreOffice', () => {
+    assert.equal(report.docxLayout.length, 2);
+    assert.ok(report.docxLayout[0].width < report.docxLayout[0].height);
+    assert.ok(report.docxLayout[1].width > report.docxLayout[1].height);
+    assert.match(report.docxLayout[0].text, /ELEC-HDR-01/);
+    assert.match(report.docxLayout[0].text, /ELEC-FTR-99/);
+    assert.match(report.docxLayout[0].text, /2/);
+    assert.match(report.docxLayout[1].text, /ELEC-LAND-HDR/);
+  });
+
+  it('aborts a hung page after its print timeout', () => {
+    assert.equal(report.timedOut, 'PRINT_TIMEOUT');
+    assert.equal(report.timeoutProcessesLeft, 0);
+  });
+
   it('leaves no page behind, and does not look like the last window closing', () => {
     assert.equal(report.pagesLeft, 0);
     assert.equal(report.windowsClosed, false);

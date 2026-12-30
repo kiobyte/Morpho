@@ -56,6 +56,20 @@ export async function loadPictures(html: string, baseDir: string): Promise<Recor
   return pictures;
 }
 
+/** Inlines local <link rel="stylesheet"> files relative to baseDir without fetching any remote URL. */
+export async function inlineLocalStylesheets(html: string, baseDir: string): Promise<string> {
+  let result = html;
+  for (const [link] of html.matchAll(/<link\b(?=[^>]*\brel\s*=\s*["']?stylesheet\b)[^>]*>/gi)) {
+    const href = link.match(/\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    const file = href && (await localFile(decode(href[1] ?? href[2] ?? ''), baseDir).catch(() => undefined));
+    if (!file || path.extname(file).toLowerCase() !== '.css') continue;
+    const media = link.match(/\smedia\s*=\s*(?:"([^"<>]*)"|'([^'"<>]*)')/i);
+    const css = await readTextFile(file).catch(() => '');
+    result = result.replace(link, () => `<style${media ? ` media="${media[1] ?? media[2]}"` : ''}>${css.replace(/<\/style/gi, '')}</style>`);
+  }
+  return result;
+}
+
 /** The page that gets printed may read nothing but itself, so the pictures and styles next to the document are put into it. */
 export async function embedLocalFiles(html: string, baseDir: string): Promise<{ html: string; warnings: string[] }> {
   const found = new Map<string, string | undefined>();
@@ -74,14 +88,7 @@ export async function embedLocalFiles(html: string, baseDir: string): Promise<{ 
     const data = found.get(decode(double ?? single ?? ''));
     return data ? `${start}"${data}"` : all;
   });
-  for (const [link] of html.matchAll(/<link\b(?=[^>]*\brel\s*=\s*["']?stylesheet\b)[^>]*>/gi)) {
-    const href = link.match(/\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
-    const file = href && (await localFile(decode(href[1] ?? href[2] ?? ''), baseDir).catch(() => undefined));
-    if (!file || path.extname(file).toLowerCase() !== '.css') continue;
-    const media = link.match(/\smedia\s*=\s*(?:"([^"<>]*)"|'([^'"<>]*)')/i);
-    const css = await readTextFile(file).catch(() => '');
-    result = result.replace(link, () => `<style${media ? ` media="${media[1] ?? media[2]}"` : ''}>${css.replace(/<\/style/gi, '')}</style>`);
-  }
+  result = await inlineLocalStylesheets(result, baseDir);
   const warnings =
     missing > 0 ? [`有 ${missing} 张图片没有放进去：网络图片不会自动下载，本地图片需与文档保持原来的相对位置`] : [];
   return { html: result, warnings };
@@ -92,7 +99,8 @@ export async function wordPictureSizes(html: string, docxPath: string): Promise<
   const count = html.match(/<img\b/gi)?.length ?? 0;
   if (count === 0) return html;
   try {
-    const xml = await (await JSZip.loadAsync(await fs.readFile(docxPath))).file('word/document.xml')?.async('string');
+    const rawXml = await (await JSZip.loadAsync(await fs.readFile(docxPath))).file('word/document.xml')?.async('string');
+    const xml = rawXml?.replace(/<mc:Fallback\b[\s\S]*?<\/mc:Fallback>/g, '');
     const drawings = (xml?.match(/<w:drawing\b[\s\S]*?<\/w:drawing>/g) ?? []).filter((d) => /<a:blip\b/.test(d));
     if (drawings.length !== count) return html; // which size belongs to which picture is not known
     const widths = drawings.map((d) => Math.round(Number(d.match(/<wp:extent\b[^>]*\bcx="(\d+)"/)?.[1] ?? 0) / 9525));
