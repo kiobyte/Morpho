@@ -2,6 +2,7 @@ import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { DAMAGED_FILE } from './plainFailure.js';
+import { assertSoundZip } from './zipCheck.js';
 
 export interface RenderedChart {
   sheetName: string;
@@ -15,18 +16,21 @@ export interface ExcelPackageReport {
   chartsBySheet: Map<string, RenderedChart[]>;
   /** Standalone visible chart sheets in workbook order (sheets that have no cell grid). */
   chartSheets: string[];
-  /** Total number of charts found across the workbook (rendered + unrendered). */
+  /** Total number of visible charts found across the workbook (rendered + unrendered). */
   totalCharts: number;
-  /** Number of charts that could not be rendered as SVG (unsupported type, missing data, or legacy format). */
+  /** Number of visible charts that could not be rendered as SVG (unsupported type, missing data, or legacy format). */
   unrenderedCharts: number;
-  /** Number of embedded drawings/pictures that are not charts. */
+  /** Number of embedded drawings/pictures on visible sheets that are not charts. */
   embeddedPictures: number;
   /** Formula cells in .xlsx worksheets that lack a cached result. */
   uncalculatedFormulas: number;
 }
 
+type SeriesKind = 'col' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter';
+
 interface SeriesData {
   name: string;
+  kind: SeriesKind;
   categories: string[];
   values: Array<number | null>;
   xValues?: Array<number | null>;
@@ -34,7 +38,7 @@ interface SeriesData {
 
 interface ParsedChart {
   title: string;
-  kind: 'col' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | 'scatter';
+  kind: SeriesKind;
   stacked: boolean;
   percentStacked: boolean;
   series: SeriesData[];
@@ -42,6 +46,7 @@ interface ParsedChart {
 
 const PALETTE = ['#2563eb', '#e84514', '#0f766e', '#d97706', '#7c3aed', '#db2777', '#0284c7', '#65a30d'];
 const MAX_XML_VALIDATE_BYTES = 8 * 1024 * 1024;
+const WIDE_CHAR = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]|[\ud83c-\ud87e][\udc00-\udfff]/;
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -62,6 +67,27 @@ function escapeXml(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+/** Approximate display width in narrow-character units (CJK/fullwidth = 2, ASCII = 1). */
+function displayUnits(text: string): number {
+  let units = 0;
+  for (const ch of text) units += WIDE_CHAR.test(ch) ? 2 : 1;
+  return units;
+}
+
+function truncateDisplay(text: string, maxUnits: number): string {
+  if (displayUnits(text) <= maxUnits) return text;
+  let out = '';
+  let used = 0;
+  const limit = Math.max(2, maxUnits - 1.5);
+  for (const ch of text) {
+    const w = WIDE_CHAR.test(ch) ? 2 : 1;
+    if (used + w > limit) break;
+    out += ch;
+    used += w;
+  }
+  return `${out}…`;
 }
 
 function collectTextNodes(node: unknown): string {
@@ -90,18 +116,45 @@ function collectTextNodes(node: unknown): string {
   return '';
 }
 
-function readRangeFromWorkbook(formula: string | undefined, workbook: XLSX.WorkBook | undefined): Array<string | number | null> | undefined {
+const pad2 = (n: number) => String(n).padStart(2, '0');
+
+function formatWorkbookCellString(cell: XLSX.CellObject, date1904: boolean): string {
+  if (cell.v === undefined || cell.v === null) return '';
+  if (cell.t === 'n' && typeof cell.v === 'number') {
+    const z = typeof cell.z === 'string' ? cell.z : '';
+    if (z && XLSX.SSF.is_date(z)) {
+      const d = XLSX.SSF.parse_date_code(cell.v, { date1904 }) as
+        | { y: number; m: number; d: number; H: number; M: number; S: number }
+        | null;
+      if (d) {
+        const date = `${String(d.y).padStart(4, '0')}-${pad2(d.m)}-${pad2(d.d)}`;
+        const time = `${pad2(d.H)}:${pad2(d.M)}:${pad2(Math.floor(d.S))}`;
+        return d.H || d.M || Math.floor(d.S) ? `${date} ${time}` : date;
+      }
+    }
+    return XLSX.utils.format_cell(cell);
+  }
+  return XLSX.utils.format_cell(cell);
+}
+
+function readRangeFromWorkbook(
+  formula: string | undefined,
+  workbook: XLSX.WorkBook | undefined,
+  asString = false
+): Array<string | number | null> | undefined {
   if (!formula || !workbook) return undefined;
-  const bang = formula.lastIndexOf('!');
+  const cleanFormula = formula.trim().replace(/^=+/, '');
+  const bang = cleanFormula.lastIndexOf('!');
   if (bang < 0) return undefined;
-  const rawSheet = formula.slice(0, bang).trim();
+  const rawSheet = cleanFormula.slice(0, bang).trim();
   const sheetName = rawSheet.startsWith("'") && rawSheet.endsWith("'")
     ? rawSheet.slice(1, -1).replace(/''/g, "'")
     : rawSheet;
   const sheet = workbook.Sheets[sheetName];
   if (!sheet) return undefined;
-  const ref = formula.slice(bang + 1).replace(/\$/g, '').trim();
+  const ref = cleanFormula.slice(bang + 1).replace(/\$/g, '').trim();
   if (!/^[A-Z]+\d+(?::[A-Z]+\d+)?$/i.test(ref)) return undefined;
+  const date1904 = Boolean((workbook.Workbook?.WBProps as { date1904?: boolean } | undefined)?.date1904);
   try {
     const range = XLSX.utils.decode_range(ref.includes(':') ? ref : `${ref}:${ref}`);
     const out: Array<string | number | null> = [];
@@ -109,6 +162,7 @@ function readRangeFromWorkbook(formula: string | undefined, workbook: XLSX.WorkB
       for (let c = range.s.c; c <= range.e.c; c++) {
         const cell = sheet[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined;
         if (!cell || cell.v === undefined || cell.v === null) out.push(null);
+        else if (asString) out.push(formatWorkbookCellString(cell, date1904));
         else if (typeof cell.v === 'number') out.push(cell.v);
         else out.push(XLSX.utils.format_cell(cell));
       }
@@ -139,7 +193,7 @@ function readStringCache(container: Record<string, unknown> | undefined, workboo
       if (Number.isInteger(idx) && idx >= 0) ordered[idx] = value;
       else ordered.push(value);
     }
-    if (ordered.length > 0) return ordered.map((v) => v ?? '');
+    if (ordered.length > 0) return Array.from({ length: ordered.length }, (_, i) => ordered[i] ?? '');
   }
   if (multiRef?.multiLvlStrCache) {
     const levels = asArray((multiRef.multiLvlStrCache as Record<string, unknown>).lvl as Record<string, unknown> | Array<Record<string, unknown>>);
@@ -152,11 +206,11 @@ function readStringCache(container: Record<string, unknown> | undefined, workboo
         if (Number.isInteger(idx) && idx >= 0) ordered[idx] = value;
         else ordered.push(value);
       }
-      if (ordered.length > 0) return ordered.map((v) => v ?? '');
+      if (ordered.length > 0) return Array.from({ length: ordered.length }, (_, i) => ordered[i] ?? '');
     }
   }
   const formula = String(strRef?.f ?? numRef?.f ?? multiRef?.f ?? '');
-  const cells = readRangeFromWorkbook(formula, workbook);
+  const cells = readRangeFromWorkbook(formula, workbook, true);
   if (cells) return cells.map((v) => (v === null ? '' : String(v)));
   if (container.v !== undefined) return [String(container.v)];
   return [];
@@ -177,10 +231,11 @@ function readNumCache(container: Record<string, unknown> | undefined, workbook?:
       if (Number.isInteger(idx) && idx >= 0) ordered[idx] = val;
       else ordered.push(val);
     }
-    if (ordered.some((v) => v !== null)) return ordered.map((v) => (v === undefined ? null : v));
+    const dense = Array.from({ length: ordered.length }, (_, i) => (ordered[i] !== undefined ? ordered[i] : null));
+    if (dense.some((v) => v !== null)) return dense;
   }
   const formula = String(numRef?.f ?? '');
-  const cells = readRangeFromWorkbook(formula, workbook);
+  const cells = readRangeFromWorkbook(formula, workbook, false);
   if (cells) {
     return cells.map((v) => {
       if (v === null) return null;
@@ -206,7 +261,7 @@ function parseChartXml(xml: string, workbook?: XLSX.WorkBook): ParsedChart | nul
   const titleNode = chart?.title as Record<string, unknown> | undefined;
   const titleText = titleNode?.tx ? collectTextNodes(titleNode.tx).trim() : '';
 
-  const chartKinds: Array<[string, ParsedChart['kind']]> = [
+  const chartKinds: Array<[string, SeriesKind]> = [
     ['barChart', 'col'],
     ['bar3DChart', 'col'],
     ['lineChart', 'line'],
@@ -221,7 +276,7 @@ function parseChartXml(xml: string, workbook?: XLSX.WorkBook): ParsedChart | nul
     ['bubbleChart', 'scatter'],
   ];
 
-  let chosenKind: ParsedChart['kind'] | undefined;
+  let chosenKind: SeriesKind | undefined;
   let stacked = false;
   let percentStacked = false;
   const series: SeriesData[] = [];
@@ -229,7 +284,7 @@ function parseChartXml(xml: string, workbook?: XLSX.WorkBook): ParsedChart | nul
   for (const [key, defaultKind] of chartKinds) {
     const blocks = asArray(plotArea[key] as Record<string, unknown> | Array<Record<string, unknown>>);
     for (const block of blocks) {
-      let kind = defaultKind;
+      let kind: SeriesKind = defaultKind;
       if (key === 'barChart' || key === 'bar3DChart') {
         const dir = String((block.barDir as Record<string, unknown> | undefined)?.['@_val'] ?? 'col').toLowerCase();
         if (dir === 'bar') kind = 'bar';
@@ -250,6 +305,7 @@ function parseChartXml(xml: string, workbook?: XLSX.WorkBook): ParsedChart | nul
           if (yValues.some((v) => v !== null)) {
             series.push({
               name,
+              kind,
               categories: xValues.map((x, idx) => (x === null ? String(idx + 1) : formatNumber(x))),
               values: yValues,
               xValues,
@@ -259,7 +315,7 @@ function parseChartXml(xml: string, workbook?: XLSX.WorkBook): ParsedChart | nul
           const categories = readStringCache(ser.cat as Record<string, unknown> | undefined, workbook);
           const values = readNumCache(ser.val as Record<string, unknown> | undefined, workbook);
           if (values.some((v) => v !== null)) {
-            series.push({ name, categories, values });
+            series.push({ name, kind, categories, values });
           }
         }
       }
@@ -281,7 +337,7 @@ function formatNumber(n: number): string {
 }
 
 function niceStep(range: number, ticks: number): number {
-  if (range <= 0) return 1;
+  if (!Number.isFinite(range) || range <= 0) return 1;
   const rough = range / Math.max(1, ticks);
   const exp = 10 ** Math.floor(Math.log10(rough));
   const frac = rough / exp;
@@ -289,24 +345,30 @@ function niceStep(range: number, ticks: number): number {
   return nice * exp;
 }
 
-function truncateLabel(text: string, maxChars: number): string {
-  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
+function layoutLegend(names: string[], width: number): { rows: number; perRow: number; itemWidth: number; maxUnits: number } {
+  if (names.length <= 1) return { rows: 0, perRow: 1, itemWidth: width, maxUnits: 0 };
+  const availW = Math.max(160, width - 48);
+  const maxNameUnits = Math.min(24, Math.max(8, ...names.map(displayUnits)));
+  const itemWidth = Math.min(availW, Math.max(96, Math.round(maxNameUnits * 6.4 + 28)));
+  const perRow = Math.max(1, Math.floor(availW / itemWidth));
+  const actualItemW = availW / perRow;
+  const maxUnits = Math.max(8, Math.floor((actualItemW - 24) / 6.4));
+  return { rows: Math.ceil(names.length / perRow), perRow, itemWidth: actualItemW, maxUnits };
 }
 
 function renderLegend(names: string[], width: number, y: number): string {
-  if (names.length <= 1) return '';
-  const itemWidth = Math.min(130, Math.floor((width - 40) / Math.min(names.length, 5)));
-  const perRow = Math.max(1, Math.floor((width - 40) / itemWidth));
+  const layout = layoutLegend(names, width);
+  if (layout.rows === 0) return '';
   const parts: string[] = [];
   names.forEach((name, idx) => {
-    const row = Math.floor(idx / perRow);
-    const col = idx % perRow;
-    const x = 24 + col * itemWidth;
-    const cy = y + row * 18;
+    const row = Math.floor(idx / layout.perRow);
+    const col = idx % layout.perRow;
+    const x = 24 + col * layout.itemWidth;
+    const cy = y + row * 19;
     const color = PALETTE[idx % PALETTE.length];
     parts.push(
-      `<rect x="${x}" y="${cy - 9}" width="10" height="10" rx="2" fill="${color}"/>` +
-      `<text x="${x + 15}" y="${cy}" font-size="11" fill="#334155">${escapeXml(truncateLabel(name, 14))}</text>`
+      `<rect x="${x.toFixed(1)}" y="${(cy - 9).toFixed(1)}" width="10" height="10" rx="2" fill="${color}"/>` +
+      `<text x="${(x + 15).toFixed(1)}" y="${cy.toFixed(1)}" font-size="11" fill="#334155">${escapeXml(truncateDisplay(name, layout.maxUnits))}</text>`
     );
   });
   return parts.join('');
@@ -315,13 +377,13 @@ function renderLegend(names: string[], width: number, y: number): string {
 function renderPieSvg(chart: ParsedChart): string {
   const width = 640;
   const height = 340;
-  const cx = 190;
+  const cx = 180;
   const cy = 185;
-  const outerR = 115;
-  const innerR = chart.kind === 'doughnut' ? 58 : 0;
+  const outerR = 112;
+  const innerR = chart.kind === 'doughnut' ? 56 : 0;
   const ser = chart.series[0];
   const entries = ser.values
-    .map((v, i) => ({ label: ser.categories[i] || `#${i + 1}`, value: Math.max(0, v ?? 0) }))
+    .map((v, i) => ({ label: ser.categories[i] || `#${i + 1}`, value: v !== null && Number.isFinite(v) ? Math.max(0, v) : 0 }))
     .filter((e) => e.value > 0);
   const total = entries.reduce((sum, e) => sum + e.value, 0);
   if (total <= 0) return '';
@@ -359,29 +421,42 @@ function renderPieSvg(chart: ParsedChart): string {
     }
   });
 
-  const legend = entries.slice(0, 12).map((entry, i) => {
-    const y = 76 + i * 20;
+  const maxLegendRows = 12;
+  const shown = entries.length > maxLegendRows ? entries.slice(0, maxLegendRows - 1) : entries;
+  const legendItems = shown.map((entry, i) => {
+    const y = 74 + i * 20;
     const pct = `${((entry.value / total) * 100).toFixed(1)}%`;
     const color = PALETTE[i % PALETTE.length];
     return (
-      `<rect x="350" y="${y - 10}" width="11" height="11" rx="2" fill="${color}"/>` +
-      `<text x="367" y="${y}" font-size="11.5" fill="#1e293b">${escapeXml(truncateLabel(entry.label, 18))} (${formatNumber(entry.value)}, ${pct})</text>`
+      `<rect x="336" y="${y - 10}" width="11" height="11" rx="2" fill="${color}"/>` +
+      `<text x="353" y="${y}" font-size="11" fill="#1e293b">${escapeXml(truncateDisplay(entry.label, 22))} (${formatNumber(entry.value)}, ${pct})</text>`
     );
-  }).join('');
+  });
+  if (entries.length > maxLegendRows) {
+    const rest = entries.slice(maxLegendRows - 1);
+    const restSum = rest.reduce((sum, e) => sum + e.value, 0);
+    const restPct = `${((restSum / total) * 100).toFixed(1)}%`;
+    const y = 74 + (maxLegendRows - 1) * 20;
+    legendItems.push(
+      `<rect x="336" y="${y - 10}" width="11" height="11" rx="2" fill="#94a3b8"/>` +
+      `<text x="353" y="${y}" font-size="11" fill="#475569">… +${rest.length} (${formatNumber(restSum)}, ${restPct})</text>`
+    );
+  }
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" style="max-width:100%;height:auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','DejaVu Sans',sans-serif">` +
-    `${chart.title ? `<title>${escapeXml(chart.title)}</title><text x="${width / 2}" y="28" text-anchor="middle" font-size="14" font-weight="600" fill="#0f172a">${escapeXml(chart.title)}</text>` : ''}` +
-    `${slices.join('')}${legend}</svg>`;
+    `${chart.title ? `<title>${escapeXml(chart.title)}</title><text x="${width / 2}" y="28" text-anchor="middle" font-size="14" font-weight="600" fill="#0f172a">${escapeXml(truncateDisplay(chart.title, 44))}</text>` : ''}` +
+    `${slices.join('')}${legendItems.join('')}</svg>`;
 }
 
 function renderScatterSvg(chart: ParsedChart): string {
   const width = 640;
-  const legendRows = chart.series.length > 1 ? Math.ceil(chart.series.length / 5) : 0;
-  const height = 340 + legendRows * 18;
+  const legendLayout = layoutLegend(chart.series.map((s) => s.name), width);
+  const legendH = legendLayout.rows * 19;
+  const height = 340 + legendH;
   const left = 64;
-  const right = 24;
+  const right = 26;
   const top = chart.title ? 44 : 24;
-  const bottom = 44 + legendRows * 18;
+  const bottom = 46 + legendH;
   const plotW = width - left - right;
   const plotH = height - top - bottom;
 
@@ -390,77 +465,172 @@ function renderScatterSvg(chart: ParsedChart): string {
   for (const ser of chart.series) {
     ser.values.forEach((y, i) => {
       const x = ser.xValues?.[i] ?? i + 1;
-      if (y !== null && x !== null) {
+      if (y !== null && x !== null && Number.isFinite(y) && Number.isFinite(x)) {
         xs.push(x);
         ys.push(y);
       }
     });
   }
   if (xs.length === 0) return '';
-  const minX = Math.min(...xs);
-  const maxX = Math.max(...xs);
-  const minY = Math.min(0, ...ys);
-  const maxY = Math.max(0, ...ys);
-  const spanX = maxX - minX || 1;
-  const spanY = maxY - minY || 1;
-  const mapX = (x: number) => left + ((x - minX) / spanX) * plotW;
-  const mapY = (y: number) => top + plotH - ((y - minY) / spanY) * plotH;
+
+  const rawMinX = Math.min(...xs);
+  const rawMaxX = Math.max(...xs);
+  const rawMinY = Math.min(...ys);
+  const rawMaxY = Math.max(...ys);
+  const padX = (rawMaxX - rawMinX || 1) * 0.08;
+  const padY = (rawMaxY - rawMinY || 1) * 0.08;
+  const stepX = niceStep((rawMaxX - rawMinX || 1) + padX * 2, 5);
+  const stepY = niceStep((rawMaxY - rawMinY || 1) + padY * 2, 5);
+  const axisMinX = Math.floor((rawMinX - padX) / stepX) * stepX;
+  const axisMaxX = Math.ceil((rawMaxX + padX) / stepX) * stepX;
+  const axisMinY = Math.floor((rawMinY - padY) / stepY) * stepY;
+  const axisMaxY = Math.ceil((rawMaxY + padY) / stepY) * stepY;
+  const spanX = axisMaxX - axisMinX || 1;
+  const spanY = axisMaxY - axisMinY || 1;
+  const mapX = (x: number) => left + ((x - axisMinX) / spanX) * plotW;
+  const mapY = (y: number) => top + plotH - ((y - axisMinY) / spanY) * plotH;
 
   const grid: string[] = [];
-  const stepY = niceStep(spanY, 5);
-  for (let v = Math.floor(minY / stepY) * stepY; v <= maxY + stepY * 0.5; v += stepY) {
+  for (let v = axisMinY; v <= axisMaxY + stepY * 0.01; v += stepY) {
     const py = mapY(v);
-    if (py < top - 1 || py > top + plotH + 1) continue;
     grid.push(
       `<line x1="${left}" y1="${py.toFixed(1)}" x2="${left + plotW}" y2="${py.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>` +
-      `<text x="${left - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#64748b">${formatNumber(v)}</text>`
+      `<text x="${left - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#64748b">${formatNumber(Math.abs(v) < 1e-9 ? 0 : v)}</text>`
     );
   }
+  for (let v = axisMinX; v <= axisMaxX + stepX * 0.01; v += stepX) {
+    const px = mapX(v);
+    grid.push(
+      `<line x1="${px.toFixed(1)}" y1="${top}" x2="${px.toFixed(1)}" y2="${top + plotH}" stroke="#f1f5f9" stroke-width="1"/>` +
+      `<text x="${px.toFixed(1)}" y="${top + plotH + 17}" text-anchor="middle" font-size="10.5" fill="#64748b">${formatNumber(Math.abs(v) < 1e-9 ? 0 : v)}</text>`
+    );
+  }
+
+  const zeroX = axisMinX <= 0 && axisMaxX >= 0 ? mapX(0) : left;
+  const zeroY = axisMinY <= 0 && axisMaxY >= 0 ? mapY(0) : top + plotH;
 
   const dots: string[] = [];
   chart.series.forEach((ser, sIdx) => {
     const color = PALETTE[sIdx % PALETTE.length];
     ser.values.forEach((y, i) => {
       const x = ser.xValues?.[i] ?? i + 1;
-      if (y === null || x === null) return;
+      if (y === null || x === null || !Number.isFinite(y) || !Number.isFinite(x)) return;
       dots.push(`<circle cx="${mapX(x).toFixed(1)}" cy="${mapY(y).toFixed(1)}" r="4" fill="${color}" opacity="0.88"/>`);
     });
   });
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" style="max-width:100%;height:auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','DejaVu Sans',sans-serif">` +
-    `${chart.title ? `<title>${escapeXml(chart.title)}</title><text x="${width / 2}" y="26" text-anchor="middle" font-size="14" font-weight="600" fill="#0f172a">${escapeXml(chart.title)}</text>` : ''}` +
+    `${chart.title ? `<title>${escapeXml(chart.title)}</title><text x="${width / 2}" y="26" text-anchor="middle" font-size="14" font-weight="600" fill="#0f172a">${escapeXml(truncateDisplay(chart.title, 44))}</text>` : ''}` +
     `${grid.join('')}` +
-    `<line x1="${left}" y1="${top}" x2="${left}" y2="${top + plotH}" stroke="#94a3b8" stroke-width="1.2"/>` +
-    `<line x1="${left}" y1="${top + plotH}" x2="${left + plotW}" y2="${top + plotH}" stroke="#94a3b8" stroke-width="1.2"/>` +
+    `<line x1="${zeroX.toFixed(1)}" y1="${top}" x2="${zeroX.toFixed(1)}" y2="${top + plotH}" stroke="#94a3b8" stroke-width="1.2"/>` +
+    `<line x1="${left}" y1="${zeroY.toFixed(1)}" x2="${left + plotW}" y2="${zeroY.toFixed(1)}" stroke="#94a3b8" stroke-width="1.2"/>` +
     `${dots.join('')}` +
-    `${renderLegend(chart.series.map((s) => s.name), width, height - legendRows * 18 + 6)}` +
+    `${renderLegend(chart.series.map((s) => s.name), width, top + plotH + 34)}` +
     `</svg>`;
+}
+
+function computeAxisBounds(minVal: number, maxVal: number): { axisMin: number; axisMax: number; step: number; span: number } {
+  let lo = Number.isFinite(minVal) ? minVal : 0;
+  let hi = Number.isFinite(maxVal) ? maxVal : 1;
+  if (hi === lo) hi = lo + 1;
+  const step = niceStep(hi - lo, 5);
+  const axisMin = Math.floor(lo / step) * step;
+  const axisMax = Math.ceil(hi / step) * step;
+  return { axisMin, axisMax, step, span: axisMax - axisMin || 1 };
 }
 
 function renderCartesianSvg(chart: ParsedChart): string {
   const count = Math.max(...chart.series.map((s) => Math.max(s.values.length, s.categories.length)));
   if (count === 0) return '';
-  const categories = Array.from({ length: count }, (_, i) => chart.series[0].categories[i] || String(i + 1));
+  const primaryCats = chart.series.find((s) => s.categories.length > 0)?.categories ?? [];
+  const categories = Array.from({ length: count }, (_, i) => primaryCats[i] || String(i + 1));
+
   const width = 640;
-  const legendRows = chart.series.length > 1 ? Math.ceil(chart.series.length / 5) : 0;
-  const height = (chart.kind === 'bar' ? Math.max(300, Math.min(540, 100 + count * 28)) : 340) + legendRows * 18;
-  const left = chart.kind === 'bar' ? 110 : 64;
-  const right = 24;
+  const legendLayout = layoutLegend(chart.series.map((s) => s.name), width);
+  const legendH = legendLayout.rows * 19;
+
+  // Detect combo charts (column bars + line/area overlay in the same plotArea)
+  const colSeries = chart.series.map((s, idx) => ({ s, idx })).filter(({ s }) => s.kind === 'col');
+  const lineAreaSeries = chart.series.map((s, idx) => ({ s, idx })).filter(({ s }) => s.kind === 'line' || s.kind === 'area');
+  const isCombo = chart.kind !== 'bar' && colSeries.length > 0 && lineAreaSeries.length > 0;
+
+  // Dynamic left margin for horizontal bar charts so CJK labels never clip off the left edge
+  const maxCatUnits = Math.max(4, ...categories.map(displayUnits));
+  const barLabelMaxUnits = Math.min(24, maxCatUnits);
+  const left = chart.kind === 'bar'
+    ? Math.max(88, Math.min(200, Math.round(barLabelMaxUnits * 6.4) + 22))
+    : 64;
+
+  // Determine whether combo chart needs a secondary right Y-axis
+  let useSecondaryAxis = false;
+  let secMin = 0;
+  let secMax = 0;
+  if (isCombo) {
+    let pAbs = 0;
+    let sAbs = 0;
+    for (const { s } of colSeries) {
+      for (const v of s.values) if (v !== null && Number.isFinite(v)) pAbs = Math.max(pAbs, Math.abs(v));
+    }
+    for (const { s } of lineAreaSeries) {
+      for (const v of s.values) {
+        if (v !== null && Number.isFinite(v)) {
+          sAbs = Math.max(sAbs, Math.abs(v));
+          secMin = Math.min(secMin, v);
+          secMax = Math.max(secMax, v);
+        }
+      }
+    }
+    if (pAbs > 0 && sAbs > 0 && (pAbs / sAbs >= 4 || sAbs / pAbs >= 4)) {
+      useSecondaryAxis = true;
+    }
+  }
+
+  const right = useSecondaryAxis ? 56 : 24;
   const top = chart.title ? 44 : 24;
-  const bottom = (chart.kind === 'bar' ? 38 : 54) + legendRows * 18;
   const plotW = width - left - right;
+
+  // Check if vertical X-axis labels need rotation to prevent CJK overlap
+  const slotW = plotW / count;
+  const xLabelMaxUnits = Math.min(14, maxCatUnits);
+  const estCatPx = xLabelMaxUnits * 6.2;
+  const rotateXLabels = chart.kind !== 'bar' && estCatPx > slotW * 0.88;
+  const xAxisSpace = chart.kind === 'bar' ? 30 : rotateXLabels ? 64 : 36;
+  const bottom = xAxisSpace + (legendH > 0 ? legendH + 14 : 8);
+  const baseHeight = chart.kind === 'bar'
+    ? Math.max(300, Math.min(540, 100 + count * 28))
+    : rotateXLabels ? 375 : 340;
+  const height = baseHeight + legendH;
   const plotH = height - top - bottom;
 
+  // Compute primary axis bounds (with true negative & positive bounds for percentStacked too!)
+  const primaryPool = isCombo && useSecondaryAxis ? colSeries.map(({ s }) => s) : chart.series;
   let minVal = 0;
   let maxVal = 0;
-  if (chart.percentStacked) {
-    maxVal = 100;
-  } else if (chart.stacked) {
+  if (chart.percentStacked && !isCombo) {
+    for (let i = 0; i < count; i++) {
+      let totalAbs = 0;
+      let pos = 0;
+      let neg = 0;
+      for (const s of primaryPool) {
+        const v = s.values[i];
+        if (v === null || v === undefined || !Number.isFinite(v)) continue;
+        totalAbs += Math.abs(v);
+        if (v >= 0) pos += v;
+        else neg += v;
+      }
+      if (totalAbs > 0) {
+        maxVal = Math.max(maxVal, (pos / totalAbs) * 100);
+        minVal = Math.min(minVal, (neg / totalAbs) * 100);
+      }
+    }
+    if (maxVal === 0 && minVal === 0) maxVal = 100;
+  } else if (chart.stacked && !isCombo) {
     for (let i = 0; i < count; i++) {
       let pos = 0;
       let neg = 0;
-      for (const s of chart.series) {
-        const v = s.values[i] ?? 0;
+      for (const s of primaryPool) {
+        const v = s.values[i];
+        if (v === null || v === undefined || !Number.isFinite(v)) continue;
         if (v >= 0) pos += v;
         else neg += v;
       }
@@ -468,48 +638,49 @@ function renderCartesianSvg(chart: ParsedChart): string {
       minVal = Math.min(minVal, neg);
     }
   } else {
-    for (const s of chart.series) {
+    for (const s of primaryPool) {
       for (const v of s.values) {
-        if (v === null) continue;
+        if (v === null || v === undefined || !Number.isFinite(v)) continue;
         maxVal = Math.max(maxVal, v);
         minVal = Math.min(minVal, v);
       }
     }
   }
-  if (maxVal === minVal) maxVal = minVal + 1;
-  const step = niceStep(maxVal - minVal, 5);
-  const axisMin = Math.floor(minVal / step) * step;
-  const axisMax = Math.ceil(maxVal / step) * step;
-  const span = axisMax - axisMin || 1;
 
+  const primaryAxis = computeAxisBounds(minVal, maxVal);
+  const secondaryAxis = useSecondaryAxis ? computeAxisBounds(secMin, secMax) : primaryAxis;
   const shapes: string[] = [];
+
   if (chart.kind === 'bar') {
-    const mapX = (v: number) => left + ((v - axisMin) / span) * plotW;
+    const mapX = (v: number) => left + ((v - primaryAxis.axisMin) / primaryAxis.span) * plotW;
     const zeroX = mapX(0);
-    for (let v = axisMin; v <= axisMax + step * 0.01; v += step) {
+    for (let v = primaryAxis.axisMin; v <= primaryAxis.axisMax + primaryAxis.step * 0.01; v += primaryAxis.step) {
       const px = mapX(v);
+      const labelNum = Math.abs(v) < 1e-9 ? 0 : v;
       shapes.push(
         `<line x1="${px.toFixed(1)}" y1="${top}" x2="${px.toFixed(1)}" y2="${top + plotH}" stroke="#e2e8f0" stroke-width="1"/>` +
-        `<text x="${px.toFixed(1)}" y="${top + plotH + 16}" text-anchor="middle" font-size="10.5" fill="#64748b">${formatNumber(v)}${chart.percentStacked ? '%' : ''}</text>`
+        `<text x="${px.toFixed(1)}" y="${top + plotH + 16}" text-anchor="middle" font-size="10.5" fill="#64748b">${formatNumber(labelNum)}${chart.percentStacked ? '%' : ''}</text>`
       );
     }
     const slotH = plotH / count;
     const barGap = 4;
+    const fitUnits = Math.max(6, Math.floor((left - 18) / 6.4));
     categories.forEach((cat, i) => {
       const y0 = top + i * slotH;
       shapes.push(
-        `<text x="${left - 8}" y="${(y0 + slotH / 2 + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#334155">${escapeXml(truncateLabel(cat, 14))}</text>`
+        `<text x="${left - 8}" y="${(y0 + slotH / 2 + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="#334155">${escapeXml(truncateDisplay(cat, fitUnits))}</text>`
       );
       if (chart.stacked) {
         const totalAbs = chart.percentStacked
-          ? chart.series.reduce((sum, s) => sum + Math.abs(s.values[i] ?? 0), 0) || 1
+          ? chart.series.reduce((sum, s) => sum + (s.values[i] !== null && Number.isFinite(s.values[i]!) ? Math.abs(s.values[i]!) : 0), 0) || 1
           : 1;
         let accPos = 0;
         let accNeg = 0;
         const barH = Math.max(4, slotH * 0.65);
         const by = y0 + (slotH - barH) / 2;
         chart.series.forEach((s, sIdx) => {
-          const raw = s.values[i] ?? 0;
+          const raw = s.values[i];
+          if (raw === null || raw === undefined || !Number.isFinite(raw)) return;
           const v = chart.percentStacked ? (raw / totalAbs) * 100 : raw;
           const start = v >= 0 ? accPos : accNeg + v;
           const end = v >= 0 ? accPos + v : accNeg;
@@ -525,7 +696,7 @@ function renderCartesianSvg(chart: ParsedChart): string {
         const barH = Math.max(3, (slotH - barGap * 2) / chart.series.length);
         chart.series.forEach((s, sIdx) => {
           const v = s.values[i];
-          if (v === null) return;
+          if (v === null || v === undefined || !Number.isFinite(v)) return;
           const x1 = zeroX;
           const x2 = mapX(v);
           const by = y0 + barGap + sIdx * barH;
@@ -537,39 +708,64 @@ function renderCartesianSvg(chart: ParsedChart): string {
     });
     shapes.push(`<line x1="${zeroX.toFixed(1)}" y1="${top}" x2="${zeroX.toFixed(1)}" y2="${top + plotH}" stroke="#94a3b8" stroke-width="1.2"/>`);
   } else {
-    const mapY = (v: number) => top + plotH - ((v - axisMin) / span) * plotH;
+    const mapY = (v: number) => top + plotH - ((v - primaryAxis.axisMin) / primaryAxis.span) * plotH;
+    const mapSecY = (v: number) => top + plotH - ((v - secondaryAxis.axisMin) / secondaryAxis.span) * plotH;
     const zeroY = mapY(0);
-    for (let v = axisMin; v <= axisMax + step * 0.01; v += step) {
+
+    for (let v = primaryAxis.axisMin; v <= primaryAxis.axisMax + primaryAxis.step * 0.01; v += primaryAxis.step) {
       const py = mapY(v);
+      const labelNum = Math.abs(v) < 1e-9 ? 0 : v;
       shapes.push(
         `<line x1="${left}" y1="${py.toFixed(1)}" x2="${left + plotW}" y2="${py.toFixed(1)}" stroke="#e2e8f0" stroke-width="1"/>` +
-        `<text x="${left - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#64748b">${formatNumber(v)}${chart.percentStacked ? '%' : ''}</text>`
+        `<text x="${left - 8}" y="${(py + 4).toFixed(1)}" text-anchor="end" font-size="10.5" fill="#64748b">${formatNumber(labelNum)}${chart.percentStacked && !isCombo ? '%' : ''}</text>`
       );
     }
 
-    const slotW = plotW / count;
-    const labelEvery = Math.max(1, Math.ceil(count / 12));
+    if (useSecondaryAxis) {
+      for (let v = secondaryAxis.axisMin; v <= secondaryAxis.axisMax + secondaryAxis.step * 0.01; v += secondaryAxis.step) {
+        const py = mapSecY(v);
+        const labelNum = Math.abs(v) < 1e-9 ? 0 : v;
+        shapes.push(
+          `<text x="${left + plotW + 8}" y="${(py + 4).toFixed(1)}" text-anchor="start" font-size="10.5" fill="#e84514">${formatNumber(labelNum)}</text>`
+        );
+      }
+      shapes.push(`<line x1="${left + plotW}" y1="${top}" x2="${left + plotW}" y2="${top + plotH}" stroke="#cbd5e1" stroke-width="1"/>`);
+    }
+
+    // X-axis labels sit cleanly below the plot bottom (top + plotH), rotated when dense so CJK labels never overlap
+    const minSpacing = rotateXLabels ? 24 : Math.max(36, estCatPx + 8);
+    const labelEvery = Math.max(1, Math.ceil(minSpacing / Math.max(1, slotW)));
     categories.forEach((cat, i) => {
       if (i % labelEvery !== 0 && i !== count - 1) return;
       const cx = left + (i + 0.5) * slotW;
-      shapes.push(
-        `<text x="${cx.toFixed(1)}" y="${top + plotH + 18}" text-anchor="middle" font-size="10.5" fill="#334155">${escapeXml(truncateLabel(cat, 10))}</text>`
-      );
+      const label = escapeXml(truncateDisplay(cat, xLabelMaxUnits));
+      if (rotateXLabels) {
+        const ly = top + plotH + 14;
+        shapes.push(
+          `<text x="${cx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="end" font-size="10" fill="#334155" transform="rotate(-32 ${cx.toFixed(1)} ${ly.toFixed(1)})">${label}</text>`
+        );
+      } else {
+        shapes.push(
+          `<text x="${cx.toFixed(1)}" y="${(top + plotH + 18).toFixed(1)}" text-anchor="middle" font-size="10.5" fill="#334155">${label}</text>`
+        );
+      }
     });
 
-    if (chart.kind === 'col') {
+    // 1. Render column series (either standalone col chart or bar portion of combo chart)
+    if (colSeries.length > 0) {
       categories.forEach((_cat, i) => {
         const x0 = left + i * slotW;
-        if (chart.stacked) {
+        if (chart.stacked && !isCombo) {
           const totalAbs = chart.percentStacked
-            ? chart.series.reduce((sum, s) => sum + Math.abs(s.values[i] ?? 0), 0) || 1
+            ? colSeries.reduce((sum, { s }) => sum + (s.values[i] !== null && Number.isFinite(s.values[i]!) ? Math.abs(s.values[i]!) : 0), 0) || 1
             : 1;
           let accPos = 0;
           let accNeg = 0;
           const barW = Math.max(4, slotW * 0.58);
           const bx = x0 + (slotW - barW) / 2;
-          chart.series.forEach((s, sIdx) => {
-            const raw = s.values[i] ?? 0;
+          colSeries.forEach(({ s, idx: sIdx }) => {
+            const raw = s.values[i];
+            if (raw === null || raw === undefined || !Number.isFinite(raw)) return;
             const v = chart.percentStacked ? (raw / totalAbs) * 100 : raw;
             const start = v >= 0 ? accPos : accNeg + v;
             const end = v >= 0 ? accPos + v : accNeg;
@@ -583,54 +779,91 @@ function renderCartesianSvg(chart: ParsedChart): string {
           });
         } else {
           const groupW = slotW * 0.72;
-          const barW = Math.max(3, groupW / chart.series.length);
+          const barW = Math.max(3, groupW / colSeries.length);
           const gx = x0 + (slotW - groupW) / 2;
-          chart.series.forEach((s, sIdx) => {
+          colSeries.forEach(({ s, idx: sIdx }, localIdx) => {
             const v = s.values[i];
-            if (v === null) return;
+            if (v === null || v === undefined || !Number.isFinite(v)) return;
             const y1 = mapY(v);
             const y2 = zeroY;
-            const bx = gx + sIdx * barW;
+            const bx = gx + localIdx * barW;
             shapes.push(
               `<rect x="${bx.toFixed(1)}" y="${Math.min(y1, y2).toFixed(1)}" width="${Math.max(2, barW - 1.5).toFixed(1)}" height="${Math.max(1, Math.abs(y2 - y1)).toFixed(1)}" rx="1.5" fill="${PALETTE[sIdx % PALETTE.length]}"/>`
             );
           });
         }
       });
-    } else {
-      // Line or Area chart
-      chart.series.forEach((s, sIdx) => {
+    }
+
+    // 2. Render line / area series (stacked, 100% stacked, unstacked with null-gap segmentation, or combo overlay)
+    if (lineAreaSeries.length > 0) {
+      const yMapper = useSecondaryAxis ? mapSecY : mapY;
+      const baseZeroY = yMapper(0);
+      const isStackedLineArea = chart.stacked && !isCombo;
+      const accPos = Array<number>(count).fill(0);
+      const accNeg = Array<number>(count).fill(0);
+      const totalsAbs = chart.percentStacked && isStackedLineArea
+        ? Array.from({ length: count }, (_, i) =>
+            lineAreaSeries.reduce((sum, { s }) => sum + (s.values[i] !== null && Number.isFinite(s.values[i]!) ? Math.abs(s.values[i]!) : 0), 0) || 1
+          )
+        : [];
+
+      lineAreaSeries.forEach(({ s, idx: sIdx }) => {
         const color = PALETTE[sIdx % PALETTE.length];
-        const pts: Array<{ x: number; y: number }> = [];
-        s.values.forEach((v, i) => {
-          if (v === null) return;
-          pts.push({ x: left + (i + 0.5) * slotW, y: mapY(v) });
-        });
-        if (pts.length === 0) return;
-        const poly = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-        if (chart.kind === 'area' && pts.length > 1) {
-          const areaPath = `M ${pts[0].x.toFixed(1)} ${zeroY.toFixed(1)} ` +
-            pts.map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ') +
-            ` L ${pts[pts.length - 1].x.toFixed(1)} ${zeroY.toFixed(1)} Z`;
-          shapes.push(`<path d="${areaPath}" fill="${color}" opacity="0.22"/>`);
+        const segments: Array<Array<{ x: number; y: number; baseY: number }>> = [];
+        let currentSeg: Array<{ x: number; y: number; baseY: number }> = [];
+
+        for (let i = 0; i < count; i++) {
+          const raw = s.values[i];
+          if (raw === null || raw === undefined || !Number.isFinite(raw)) {
+            if (currentSeg.length > 0) {
+              segments.push(currentSeg);
+              currentSeg = [];
+            }
+            continue;
+          }
+          const x = left + (i + 0.5) * slotW;
+          if (isStackedLineArea) {
+            const val = chart.percentStacked ? (raw / totalsAbs[i]) * 100 : raw;
+            const prev = val >= 0 ? accPos[i] : accNeg[i];
+            const next = prev + val;
+            if (val >= 0) accPos[i] = next;
+            else accNeg[i] = next;
+            currentSeg.push({ x, y: yMapper(next), baseY: yMapper(prev) });
+          } else {
+            currentSeg.push({ x, y: yMapper(raw), baseY: baseZeroY });
+          }
         }
-        if (pts.length > 1) {
-          shapes.push(`<polyline points="${poly}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`);
-        }
-        for (const p of pts) {
-          shapes.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="${color}"/>`);
+        if (currentSeg.length > 0) segments.push(currentSeg);
+
+        for (const seg of segments) {
+          if (s.kind === 'area' && seg.length > 1) {
+            const topEdge = seg.map((p) => `L ${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' ');
+            const botEdge = [...seg].reverse().map((p) => `L ${p.x.toFixed(1)} ${p.baseY.toFixed(1)}`).join(' ');
+            const areaPath = `M ${seg[0].x.toFixed(1)} ${seg[0].baseY.toFixed(1)} ${topEdge} ${botEdge} Z`;
+            shapes.push(`<path d="${areaPath}" fill="${color}" opacity="0.32"/>`);
+          }
+          if (seg.length > 1) {
+            const poly = seg.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+            shapes.push(`<polyline points="${poly}" fill="none" stroke="${color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`);
+          }
+          for (const p of seg) {
+            shapes.push(`<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="${color}"/>`);
+          }
         }
       });
     }
 
     shapes.push(`<line x1="${left}" y1="${top}" x2="${left}" y2="${top + plotH}" stroke="#94a3b8" stroke-width="1.2"/>`);
-    shapes.push(`<line x1="${left}" y1="${zeroY.toFixed(1)}" x2="${left + plotW}" y2="${zeroY.toFixed(1)}" stroke="#94a3b8" stroke-width="1.2"/>`);
+    const axisBaselineY = primaryAxis.axisMin <= 0 && primaryAxis.axisMax >= 0 ? zeroY : top + plotH;
+    shapes.push(`<line x1="${left}" y1="${axisBaselineY.toFixed(1)}" x2="${left + plotW}" y2="${axisBaselineY.toFixed(1)}" stroke="#94a3b8" stroke-width="1.2"/>`);
   }
 
+  const legendY = top + plotH + xAxisSpace + 8;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" role="img" style="max-width:100%;height:auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:6px;font-family:'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','DejaVu Sans',sans-serif">` +
-    `${chart.title ? `<title>${escapeXml(chart.title)}</title><text x="${width / 2}" y="26" text-anchor="middle" font-size="14" font-weight="600" fill="#0f172a">${escapeXml(chart.title)}</text>` : ''}` +
+    `${chart.title ? `<title>${escapeXml(chart.title)}</title><text x="${width / 2}" y="26" text-anchor="middle" font-size="14" font-weight="600" fill="#0f172a">${escapeXml(truncateDisplay(chart.title, 44))}</text>` : ''}` +
     `${shapes.join('')}` +
-    `${renderLegend(chart.series.map((s) => s.name), width, height - legendRows * 18 + 6)}` +
+    `${renderLegend(chart.series.map((s) => s.name), width, legendY)}` +
     `</svg>`;
 }
 
@@ -689,6 +922,38 @@ function validateXmlEntry(xml: string, rootTagPattern: RegExp): void {
 }
 
 /**
+ * Validates OOXML/ODS XML integrity before SheetJS reads the package so truncated workbook.xml or worksheet XML
+ * always produces a clean localized DAMAGED_FILE error instead of a raw parser error or empty sheet.
+ */
+export async function assertExcelPackageIntegrity(bytes: Buffer): Promise<void> {
+  // Legacy OLE2 .xls (not a ZIP)
+  if (bytes.length < 2 || bytes.readUInt16LE(0) !== 0x4b50) return;
+  assertSoundZip(bytes);
+  let zip: JSZip;
+  try {
+    zip = await JSZip.loadAsync(bytes);
+  } catch (cause) {
+    throw new Error(DAMAGED_FILE, { cause });
+  }
+  const odsContent = zip.file('content.xml');
+  if (odsContent && !zip.file('xl/workbook.xml')) {
+    validateXmlEntry(await odsContent.async('string'), /<\/office:document-content>\s*$/);
+    return;
+  }
+  const workbookFile = zip.file('xl/workbook.xml');
+  if (!workbookFile) {
+    if (!zip.file('xl/workbook.bin')) throw new Error(DAMAGED_FILE);
+    return;
+  }
+  validateXmlEntry(await workbookFile.async('string'), /<\/(?:[a-z0-9_-]+:)?workbook>\s*$/i);
+  const sst = zip.file('xl/sharedStrings.xml');
+  if (sst) validateXmlEntry(await sst.async('string'), /<\/(?:[a-z0-9_-]+:)?sst>\s*$/i);
+  for (const sheetFile of zip.file(/^xl\/worksheets\/[^/]+\.xml$/)) {
+    validateXmlEntry(await sheetFile.async('string'), /<\/(?:[a-z0-9_-]+:)?worksheet>\s*$/i);
+  }
+}
+
+/**
  * Counts legacy BIFF8 chart substreams inside an OLE2 `.xls` file.
  * In BIFF8, a chart substream begins with BOF record 0x0809, length 0x0010, version 0x0600, type 0x0020.
  */
@@ -714,7 +979,7 @@ function countLegacyXlsCharts(bytes: Buffer): number {
 
 /**
  * Validates OOXML/ODS spreadsheet XML integrity, counts uncalculated formulas, and extracts & renders
- * embedded charts (and chartsheets) from Excel/ODS workbooks.
+ * embedded charts (and chartsheets) from visible Excel/ODS sheets without leaking hidden-sheet charts.
  */
 export async function inspectExcelPackage(
   bytes: Buffer,
@@ -739,18 +1004,17 @@ export async function inspectExcelPackage(
     return report;
   }
 
+  if (checkIntegrity) await assertExcelPackageIntegrity(bytes);
   const zip = await JSZip.loadAsync(bytes);
 
   // ODS spreadsheet (ZIP with content.xml)
   const odsContent = zip.file('content.xml');
   if (odsContent && !zip.file('xl/workbook.xml')) {
-    const xml = await odsContent.async('string');
-    if (checkIntegrity) validateXmlEntry(xml, /<\/office:document-content>\s*$/);
     let odsCharts = 0;
     for (const file of zip.file(/content\.xml$/)) {
       if (file.name === 'content.xml') continue;
       const subXml = await file.async('string').catch(() => '');
-      if (/<chart:chart\b/.test(subXml)) odsCharts++;
+      if (/<(?:[a-z0-9_-]+:)?chart\b/.test(subXml)) odsCharts++;
     }
     report.totalCharts = odsCharts;
     report.unrenderedCharts = odsCharts;
@@ -759,21 +1023,10 @@ export async function inspectExcelPackage(
 
   // OOXML .xlsx / .xlsm
   const workbookFile = zip.file('xl/workbook.xml');
-  if (checkIntegrity) {
-    if (!workbookFile) {
-      // Only treat missing workbook.xml as damaged if this isn't an xlsb binary workbook
-      if (!zip.file('xl/workbook.bin')) throw new Error(DAMAGED_FILE);
-      return report;
-    }
-    validateXmlEntry(await workbookFile.async('string'), /<\/(?:[a-z0-9_-]+:)?workbook>\s*$/i);
-    const sst = zip.file('xl/sharedStrings.xml');
-    if (sst) validateXmlEntry(await sst.async('string'), /<\/(?:[a-z0-9_-]+:)?sst>\s*$/i);
-  }
+  if (!workbookFile) return report;
 
-  const worksheetFiles = zip.file(/^xl\/worksheets\/[^/]+\.xml$/);
-  for (const sheetFile of worksheetFiles) {
+  for (const sheetFile of zip.file(/^xl\/worksheets\/[^/]+\.xml$/)) {
     const xml = await sheetFile.async('string');
-    if (checkIntegrity) validateXmlEntry(xml, /<\/(?:[a-z0-9_-]+:)?worksheet>\s*$/i);
     if (/<f[\s>/]/.test(xml)) {
       for (const [, attributes, content] of xml.matchAll(/<c\b([^>]*[^/>])>([\s\S]*?)<\/c>/g)) {
         if (/<f[\s>/]/.test(content) && !/<v[^>]*>[^<]/.test(content) && !/\st="str"/.test(attributes)) {
@@ -782,8 +1035,6 @@ export async function inspectExcelPackage(
       }
     }
   }
-
-  if (!workbookFile) return report;
 
   // Map sheet names -> zip paths (worksheets and chartsheets)
   const wbRels = await readRels(zip, 'xl/_rels/workbook.xml.rels');
@@ -817,16 +1068,20 @@ export async function inspectExcelPackage(
     report.chartsBySheet.set(sheetName, list);
   };
 
+  const DRAWING_REF = /<(?:[a-z0-9_-]+:)?drawing\b[^>]*\b(?:[a-z0-9_-]+:)?id="([^"]+)"/g;
+  const CHART_REF = /<([a-z0-9_-]+:)?chart\b[^>]*\b(?:[a-z0-9_-]+:)?id="([^"]+)"/g;
+  const PIC_TAG = /<(?:[a-z0-9_-]+:)?pic\b/g;
+
   for (const entry of sheetEntries) {
-    if (entry.hidden || !entry.target) continue;
+    if (!entry.target) continue;
     const sheetXml = await zip.file(entry.target)?.async('string');
     if (!sheetXml) continue;
-    if (entry.isChartSheet) report.chartSheets.push(entry.name);
+    if (!entry.hidden && entry.isChartSheet) report.chartSheets.push(entry.name);
 
     const sheetDir = entry.target.slice(0, entry.target.lastIndexOf('/'));
     const sheetBase = entry.target.slice(entry.target.lastIndexOf('/') + 1);
     const sheetRels = await readRels(zip, `${sheetDir}/_rels/${sheetBase}.rels`);
-    const drawingIds = [...sheetXml.matchAll(/<drawing\b[^>]*\br:id="([^"]+)"/g)].map((m) => m[1]);
+    const drawingIds = [...sheetXml.matchAll(DRAWING_REF)].map((m) => m[1]);
     for (const dId of drawingIds) {
       const dRel = sheetRels.get(dId);
       if (!dRel) continue;
@@ -837,25 +1092,36 @@ export async function inspectExcelPackage(
       const drawingBase = drawingPath.slice(drawingPath.lastIndexOf('/') + 1);
       const drawingRels = await readRels(zip, `${drawingDir}/_rels/${drawingBase}.rels`);
 
-      for (const [, rId] of drawingXml.matchAll(/<c:chart\b[^>]*\br:id="([^"]+)"/g)) {
+      for (const [, prefix, rId] of drawingXml.matchAll(CHART_REF)) {
         const cRel = drawingRels.get(rId);
         if (!cRel) continue;
         const chartPath = resolveZipTarget(drawingDir, cRel.target);
+        // Never leak hidden-sheet charts onto visible sheets: mark them seen and skip rendering/counting
+        if (entry.hidden) {
+          seenChartPaths.add(chartPath);
+          continue;
+        }
+        const isChartEx =
+          prefix?.toLowerCase() === 'cx:' ||
+          /chartex/i.test(cRel.type) ||
+          /\/chartEx[^/]*\.xml$/i.test(chartPath);
+        if (isChartEx) {
+          seenChartPaths.add(chartPath);
+          report.totalCharts++;
+          report.unrenderedCharts++;
+          continue;
+        }
         const chartXml = await zip.file(chartPath)?.async('string');
         if (chartXml) addChartToSheet(entry.name, chartPath, chartXml);
       }
-      for (const [, rId] of drawingXml.matchAll(/<cx:chart\b[^>]*\br:id="([^"]+)"/g)) {
-        const cRel = drawingRels.get(rId);
-        if (!cRel) continue;
-        seenChartPaths.add(resolveZipTarget(drawingDir, cRel.target));
-        report.totalCharts++;
-        report.unrenderedCharts++;
+
+      if (!entry.hidden) {
+        report.embeddedPictures += (drawingXml.match(PIC_TAG) ?? []).length;
       }
-      report.embeddedPictures += (drawingXml.match(/<xdr:pic\b/g) ?? []).length;
     }
   }
 
-  // Catch any chartEx* or unlinked chart*.xml files not referenced via sheet drawings
+  // Catch any truly unlinked chartEx* or chart*.xml files not referenced by any sheet (hidden sheets were already marked seen)
   for (const file of zip.file(/^xl\/charts\/chartEx[^/]*\.xml$/i)) {
     if (seenChartPaths.has(file.name)) continue;
     seenChartPaths.add(file.name);

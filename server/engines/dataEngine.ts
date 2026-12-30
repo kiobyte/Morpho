@@ -14,7 +14,7 @@ import { mergePdfs } from './pdfToolboxEngine.js';
 import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { EXACT_YAML, isRawJSON, parseJson, toJson } from './exactNumbers.js';
-import { inspectExcelPackage, type ExcelPackageReport, type RenderedChart } from './ooxmlCharts.js';
+import { assertExcelPackageIntegrity, inspectExcelPackage, type ExcelPackageReport, type RenderedChart } from './ooxmlCharts.js';
 import { EXCEL_LIMITS, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
@@ -715,11 +715,12 @@ export async function convertData(
   let excelReport: ExcelPackageReport | undefined;
   if (sourceFormat === 'xlsx') {
     const bytes = await fs.readFile(inputPath);
+    await assertExcelPackageIntegrity(bytes);
     const opened = openWorkbook(bytes, targetFormat === 'xlsx');
     workbook = opened.workbook;
     const isVisualTarget = targetFormat === 'pdf' || targetFormat === 'html';
-    excelReport = await inspectExcelPackage(bytes, workbook, { renderCharts: isVisualTarget, checkIntegrity: true });
     if (targetFormat === 'xlsx') {
+      excelReport = await inspectExcelPackage(bytes, workbook, { renderCharts: false, checkIntegrity: false });
       if (opened.moved.length > 0) warnings.push(`有些单元格离得太远，中间的空行和空列已去掉，公式换成了算好的结果：${opened.moved.join('、')}`);
       if (excelReport.totalCharts > 0) {
         warnings.push(`工作簿包含 ${excelReport.totalCharts} 个图表，重新保存为 Excel 时仅保留单元格数据和公式，图表未保留`);
@@ -728,6 +729,7 @@ export async function convertData(
         warnings.push(`工作簿包含 ${excelReport.embeddedPictures} 张嵌入图片，重新保存为 Excel 时仅保留单元格数据和公式，图片未保留`);
       }
     } else {
+      excelReport = await inspectExcelPackage(bytes, workbook, { renderCharts: isVisualTarget, checkIntegrity: false });
       const { tables: visible, hidden } = readWorkbookTables(workbook, ['html', 'md', 'pdf'].includes(targetFormat));
       sheets = visible;
       data = sheets.length === 1 ? sheets[0].rows : sheets.length === 0 ? [] : Object.fromEntries(sheets.map((t) => [t.name, t.rows]));

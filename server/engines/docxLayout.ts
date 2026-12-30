@@ -35,6 +35,8 @@ interface DocxSectionMeta {
   marginLeftMm: number;
   columns: number;
   titlePage: boolean;
+  sectionType: 'nextPage' | 'continuous' | 'evenPage' | 'oddPage';
+  hasEvenHeaderFooter: boolean;
   headerDefault?: HeaderFooterSlots;
   footerDefault?: HeaderFooterSlots;
   headerFirst?: HeaderFooterSlots;
@@ -98,13 +100,56 @@ function childrenOf(node: OrderedNode, key: string): OrderedNode[] {
   return Array.isArray(val) ? (val as OrderedNode[]) : [];
 }
 
+function decodeBasicXmlEntities(s: string): string {
+  return s
+    .replace(/&#x([0-9a-fA-F]+);/g, (all, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
+    })
+    .replace(/&#(\d+);/g, (all, dec: string) => {
+      const cp = Number.parseInt(dec, 10);
+      return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
+    })
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function findBalancedElements(xml: string, tagName: string): Array<{ start: number; end: number; text: string }> {
+  const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tagRegex = new RegExp(`<(\\/?)${escapedTag}(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^'">])*>`, 'g');
+  const spans: Array<{ start: number; end: number; text: string }> = [];
+  let depth = 0;
+  let openStart = -1;
+  for (const m of xml.matchAll(tagRegex)) {
+    const token = m[0];
+    const isClose = m[1] === '/';
+    const isSelfClosing = !isClose && token.endsWith('/>');
+    if (isSelfClosing) continue;
+    if (!isClose) {
+      if (depth === 0) openStart = m.index!;
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0 && openStart >= 0) {
+        const end = m.index! + token.length;
+        spans.push({ start: openStart, end, text: xml.slice(openStart, end) });
+        openStart = -1;
+      }
+    }
+  }
+  return spans;
+}
+
 function attrOf(node: OrderedNode, name: string): string | undefined {
   const attrs = node[':@'];
   if (!attrs) return undefined;
-  if (attrs[`@_${name}`] !== undefined) return attrs[`@_${name}`];
+  if (attrs[`@_${name}`] !== undefined) return decodeBasicXmlEntities(String(attrs[`@_${name}`]));
   for (const [k, v] of Object.entries(attrs)) {
     const clean = k.startsWith('@_') ? k.slice(2) : k;
-    if (localName(clean) === name) return v;
+    if (localName(clean) === name) return decodeBasicXmlEntities(String(v));
   }
   return undefined;
 }
@@ -130,7 +175,7 @@ function collectOrderedText(nodes: OrderedNode[]): string {
   let out = '';
   for (const node of nodes) {
     if (node['#text'] !== undefined) {
-      out += String(node['#text']);
+      out += decodeBasicXmlEntities(String(node['#text']));
       continue;
     }
     const key = tagOf(node);
@@ -239,12 +284,14 @@ function ommlNodesToMath(nodes: OrderedNode[], display: boolean): { mathml: stri
       }
       case 'rad': {
         const radPr = findChild(kids, 'radPr');
-        const degHide = attrOf(findChild(radPr ? childrenOf(radPr.node, radPr.key) : [], 'degHide')?.node ?? {}, 'val');
+        const degHideNode = findChild(radPr ? childrenOf(radPr.node, radPr.key) : [], 'degHide');
+        const degHideVal = degHideNode ? (attrOf(degHideNode.node, 'val') ?? '1').toLowerCase() : '0';
+        const degHidden = Boolean(degHideNode) && degHideVal !== '0' && degHideVal !== 'false';
         const degNode = findChild(kids, 'deg');
         const eNode = findChild(kids, 'e');
         const deg = degNode ? ommlNodesToMath(childrenOf(degNode.node, degNode.key), display) : { mathml: '', text: '' };
         const body = eNode ? ommlNodesToMath(childrenOf(eNode.node, eNode.key), display) : { mathml: '', text: '' };
-        if (degHide === '1' || !deg.text.trim()) {
+        if (degHidden || !deg.text.trim()) {
           mlParts.push(`<msqrt><mrow>${body.mathml}</mrow></msqrt>`);
           txtParts.push(`√(${body.text.trim()})`);
         } else {
@@ -352,7 +399,7 @@ function ommlNodesToMath(nodes: OrderedNode[], display: boolean): { mathml: stri
       case 'eqArr': {
         const lines = findChildren(kids, 'e').map(({ node: n, key: k }) => ommlNodesToMath(childrenOf(n, k), display));
         mlParts.push(`<mtable>${lines.map((l) => `<mtr><mtd>${l.mathml}</mtd></mtr>`).join('')}</mtable>`);
-        txtParts.push(lines.map((l) => l.text.trim()).join('\n'));
+        txtParts.push(lines.map((l) => l.text.trim()).filter(Boolean).join('; '));
         break;
       }
       case 'acc': {
@@ -401,7 +448,7 @@ function ommlNodesToMath(nodes: OrderedNode[], display: boolean): { mathml: stri
         const eNode = findChild(kids, 'e');
         const body = eNode ? ommlNodesToMath(childrenOf(eNode.node, eNode.key), display) : { mathml: '', text: '' };
         const tag = pos === 'top' ? 'mover' : 'munder';
-        mlParts.push(`<${tag}><mrow>${body.mathml}</mrow><mo>${escapeHtml(chr)}</mo></${tag}>`);
+        mlParts.push(`<${tag}><mrow>${body.mathml}</mrow><mo stretchy="true">${escapeHtml(chr)}</mo></${tag}>`);
         txtParts.push(body.text);
         break;
       }
@@ -432,7 +479,10 @@ export function convertOmmlToMathMl(ommlXml: string, display: boolean): { mathml
     };
   } catch {
     // Fallback: extract literal <m:t> runs so text is never silently dropped
-    const fallback = [...ommlXml.matchAll(/<m:t\b[^>]*>([\s\S]*?)<\/m:t>/g)].map((m) => m[1]).join('').trim();
+    const fallback = [...ommlXml.matchAll(/<m:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/m:t>/g)]
+      .map((m) => decodeBasicXmlEntities(m[1]))
+      .join('')
+      .trim();
     return { mathml: fallback ? `<span class="docx-math-fallback">${escapeHtml(fallback)}</span>` : '', text: fallback };
   }
 }
@@ -539,12 +589,15 @@ function extractHeaderFooterParagraphTokens(pXml: string): { alignment: 'left' |
   });
 
   const tokenRegex =
-    /<w:fldSimple\b[^>]*\bw:instr="([^"]*)"[^>]*>[\s\S]*?<\/w:fldSimple>|<w:fldChar\b[^>]*\bw:fldCharType="([^"]+)"[^>]*\/?>|<w:instrText\b[^>]*>([\s\S]*?)<\/w:instrText>|<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/?>/g;
+    /<w:fldSimple\b[^>]*\bw:instr="([^"]*)"[^>]*\/>|<w:fldSimple\b[^>]*\bw:instr="([^"]*)"(?<!\/)>[\s\S]*?<\/w:fldSimple>|<w:fldChar\b[^>]*\bw:fldCharType="([^"]+)"[^>]*\/?>|<w:instrText(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/w:instrText>|<w:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/w:t>|<w:br\b[^>]*\/?>|<w:tab\b[^>]*\/?>/g;
   for (const m of normalized.matchAll(tokenRegex)) {
-    const [, simpleInstr, fldType, instrText, runText] = m;
+    const [full, selfSimpleInstr, pairedSimpleInstr, fldType, instrText, runText] = m;
+    const simpleInstr = selfSimpleInstr ?? pairedSimpleInstr;
     if (simpleInstr !== undefined) {
-      if (!emitFieldKind(simpleInstr)) {
-        const inner = [...m[0].matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)].map((t) => decodeBasicXmlEntities(t[1])).join('');
+      if (!emitFieldKind(decodeBasicXmlEntities(simpleInstr))) {
+        const inner = [...full.matchAll(/<w:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/w:t>/g)]
+          .map((t) => decodeBasicXmlEntities(t[1]))
+          .join('');
         pushToken(current, { kind: 'text', value: inner });
       }
     } else if (fldType !== undefined) {
@@ -566,6 +619,8 @@ function extractHeaderFooterParagraphTokens(pXml: string): { alignment: 'left' |
     } else if (runText !== undefined) {
       if (fieldState === 'result' && fieldEmitted) continue;
       pushToken(current, { kind: 'text', value: decodeBasicXmlEntities(runText) });
+    } else if (full.startsWith('<w:br')) {
+      pushToken(current, { kind: 'text', value: '\n' });
     } else {
       // <w:tab/>
       current = [];
@@ -574,15 +629,6 @@ function extractHeaderFooterParagraphTokens(pXml: string): { alignment: 'left' |
   }
 
   return { alignment, tabGroups: groups };
-}
-
-function decodeBasicXmlEntities(s: string): string {
-  return s
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
 }
 
 function tokensHaveContent(tokens: HeaderFooterToken[]): boolean {
@@ -606,7 +652,7 @@ function trimTokens(tokens: HeaderFooterToken[]): HeaderFooterToken[] {
 function parseHeaderFooterXml(xml: string): HeaderFooterSlots {
   const hasUnsupportedVisuals = /<w:drawing\b|<w:pict\b|<w:tbl\b/.test(xml);
   const slots: HeaderFooterSlots = { left: [], center: [], right: [], hasUnsupportedVisuals };
-  const paragraphs = xml.match(/<w:p(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/w:p>/g) ?? [];
+  const paragraphs = findBalancedElements(xml, 'w:p').map((s) => s.text);
 
   const appendToSlot = (target: HeaderFooterToken[], tokens: HeaderFooterToken[]) => {
     const clean = trimTokens(tokens);
@@ -654,6 +700,8 @@ function tokensToCssContent(tokens: HeaderFooterToken[]): string {
       const escaped = t.value
         .replace(/\\/g, '\\\\')
         .replace(/"/g, '\\"')
+        .replace(/</g, '\\3c ')
+        .replace(/>/g, '\\3e ')
         .replace(/\r?\n/g, '\\A ');
       return `"${escaped}"`;
     })
@@ -698,6 +746,16 @@ async function parseSectionPr(
 
   const colsNum = Number(sectPrXml.match(/<w:cols\b[^>]*\bw:num="(\d+)"/)?.[1] ?? 1);
   const titlePage = /<w:titlePg\b(?![^>]*w:val="(?:0|false)")/.test(sectPrXml);
+  const rawType = sectPrXml.match(/<w:type\b[^>]*\bw:val="([^"]+)"/)?.[1]?.toLowerCase();
+  const sectionType: DocxSectionMeta['sectionType'] =
+    rawType === 'continuous'
+      ? 'continuous'
+      : rawType === 'evenpage'
+        ? 'evenPage'
+        : rawType === 'oddpage'
+          ? 'oddPage'
+          : 'nextPage';
+  const hasEvenHeaderFooter = /<w:(?:header|footer)Reference\b[^>]*\bw:type="even"/i.test(sectPrXml);
 
   let hfVisuals = 0;
   const loadRef = async (tag: 'headerReference' | 'footerReference', type: 'default' | 'first'): Promise<HeaderFooterSlots | undefined> => {
@@ -739,6 +797,8 @@ async function parseSectionPr(
       marginLeftMm,
       columns: Number.isFinite(colsNum) && colsNum > 1 ? colsNum : 1,
       titlePage,
+      sectionType,
+      hasEvenHeaderFooter,
       headerDefault,
       footerDefault,
       headerFirst,
@@ -751,7 +811,7 @@ async function parseSectionPr(
 function extractTextBoxContent(txbxXml: string): { html: string; text: string } {
   const htmlParas: string[] = [];
   const textParas: string[] = [];
-  for (const pXml of txbxXml.match(/<w:p(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/w:p>/g) ?? []) {
+  for (const { text: pXml } of findBalancedElements(txbxXml, 'w:p')) {
     const htmlParts: string[] = [];
     const textParts: string[] = [];
     const withMath = pXml.replace(/<m:oMath\b[\s\S]*?<\/m:oMath>/g, (m) => {
@@ -760,7 +820,7 @@ function extractTextBoxContent(txbxXml: string): { html: string; text: string } 
       if (converted.text) textParts.push(converted.text);
       return '';
     });
-    for (const m of withMath.matchAll(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g)) {
+    for (const m of withMath.matchAll(/<w:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/w:t>/g)) {
       const value = decodeBasicXmlEntities(m[1]);
       htmlParts.push(escapeHtml(value));
       textParts.push(value);
@@ -830,14 +890,40 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
   let unsupportedOle = 0;
   let headerFooterVisuals = 0;
 
-  // 1. Resolve <mc:AlternateContent> so Choice (DrawingML/Math/Charts) is not duplicated by VML Fallback
-  docXml = docXml.replace(/<mc:AlternateContent\b[\s\S]*?<\/mc:AlternateContent>/g, (block) => {
-    const choice = block.match(/<mc:Choice\b[^>]*>([\s\S]*?)<\/mc:Choice>/)?.[1];
-    if (choice && /<w:drawing\b|<c:chart\b|<w:txbxContent\b|<m:oMath/.test(choice)) {
-      return choice;
+  // 1. Resolve <mc:AlternateContent> iteratively using balanced tags so nested AlternateContent inside textboxes never breaks XML or duplicates Choice+Fallback
+  for (let pass = 0; pass < 8; pass++) {
+    const spans = findBalancedElements(docXml, 'mc:AlternateContent');
+    if (spans.length === 0) break;
+    let changed = false;
+    let rewritten = '';
+    let last = 0;
+    for (const span of spans) {
+      rewritten += docXml.slice(last, span.start);
+      last = span.end;
+      const choiceSpans = findBalancedElements(span.text, 'mc:Choice');
+      const supportedChoice = choiceSpans
+        .map((c) => c.text.replace(/^<mc:Choice\b(?:"[^"]*"|'[^']*'|[^'">])*>/, '').replace(/<\/mc:Choice>$/, ''))
+        .find((inner) => /<w:drawing\b|<c:chart\b|<w:txbxContent\b|<m:oMath/.test(inner));
+      if (supportedChoice !== undefined) {
+        rewritten += supportedChoice;
+        changed = true;
+        continue;
+      }
+      const afterChoices = choiceSpans.length > 0 ? span.text.slice(choiceSpans[choiceSpans.length - 1].end) : span.text;
+      const fallbackSpan = findBalancedElements(afterChoices, 'mc:Fallback')[0];
+      if (fallbackSpan) {
+        rewritten += fallbackSpan.text.replace(/^<mc:Fallback\b(?:"[^"]*"|'[^']*'|[^'">])*>/, '').replace(/<\/mc:Fallback>$/, '');
+        changed = true;
+      } else if (choiceSpans.length > 0) {
+        rewritten += choiceSpans[0].text.replace(/^<mc:Choice\b(?:"[^"]*"|'[^']*'|[^'">])*>/, '').replace(/<\/mc:Choice>$/, '');
+        changed = true;
+      } else {
+        rewritten += span.text;
+      }
     }
-    return block;
-  });
+    docXml = rewritten + docXml.slice(last);
+    if (!changed) break;
+  }
 
   // 2. Replace display equations <m:oMathPara>...</m:oMathPara>
   docXml = docXml.replace(/<m:oMathPara\b[\s\S]*?<\/m:oMathPara>/g, (match) => {
@@ -855,16 +941,15 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
     return `<w:r><w:t>${key}</w:t></w:r>`;
   });
 
-  // 4. Extract embedded Word charts (<c:chart>) and text boxes (<w:txbxContent>) inside drawings
-  const drawingMatches = [...docXml.matchAll(/<w:drawing\b[\s\S]*?<\/w:drawing>/g)];
-  if (drawingMatches.length > 0) {
+  // 4. Extract embedded Word charts (<c:chart>) and text boxes (<w:txbxContent>) inside top-level balanced drawings
+  const drawingSpans = findBalancedElements(docXml, 'w:drawing');
+  if (drawingSpans.length > 0) {
     let rewritten = '';
     let last = 0;
-    for (const match of drawingMatches) {
-      const drawing = match[0];
-      const start = match.index!;
-      rewritten += docXml.slice(last, start);
-      last = start + drawing.length;
+    for (const span of drawingSpans) {
+      const drawing = span.text;
+      rewritten += docXml.slice(last, span.start);
+      last = span.end;
 
       const chartId = drawing.match(/<c:chart\b[^>]*\br:id="([^"]+)"/)?.[1];
       if (chartId) {
@@ -891,7 +976,7 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
         continue;
       }
 
-      const txbx = drawing.match(/<w:txbxContent\b[\s\S]*?<\/w:txbxContent>/)?.[0];
+      const txbx = findBalancedElements(drawing, 'w:txbxContent')[0]?.text;
       if (txbx) {
         const extracted = extractTextBoxContent(txbx);
         if (extracted.html) {
@@ -908,14 +993,24 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
   }
 
   // Also check VML text boxes (<w:pict>...<v:textbox><w:txbxContent>)
-  docXml = docXml.replace(/<w:pict\b[\s\S]*?<\/w:pict>/g, (pict) => {
-    const txbx = pict.match(/<w:txbxContent\b[\s\S]*?<\/w:txbxContent>/)?.[0];
-    if (!txbx) return pict;
-    const extracted = extractTextBoxContent(txbx);
-    if (!extracted.html) return pict;
-    const key = makeSentinel({ html: extracted.html, text: extracted.text, block: true });
-    return `<w:t>${key}</w:t>`;
-  });
+  const pictSpans = findBalancedElements(docXml, 'w:pict');
+  if (pictSpans.length > 0) {
+    let rewritten = '';
+    let last = 0;
+    for (const span of pictSpans) {
+      rewritten += docXml.slice(last, span.start);
+      last = span.end;
+      const txbx = findBalancedElements(span.text, 'w:txbxContent')[0]?.text;
+      const extracted = txbx ? extractTextBoxContent(txbx) : { html: '', text: '' };
+      if (extracted.html) {
+        const key = makeSentinel({ html: extracted.html, text: extracted.text, block: true });
+        rewritten += `<w:t>${key}</w:t>`;
+      } else {
+        rewritten += span.text;
+      }
+    }
+    docXml = rewritten + docXml.slice(last);
+  }
 
   // 5. Mark explicit page breaks (<w:br w:type="page"/> and <w:pageBreakBefore/>)
   docXml = docXml.replace(/<w:br\b[^>]*\bw:type="page"[^>]*\/?>/g, () => {
@@ -923,24 +1018,35 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
     return `<w:t>${key}</w:t>`;
   });
 
-  // 6. Parse section properties (<w:sectPr>) and mark intermediate section boundaries & pageBreakBefore
+  // 6. Parse section properties (<w:sectPr> or self-closing <w:sectPr/>) and mark intermediate section boundaries & pageBreakBefore
+  const SECT_PR_PATTERN = /<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/;
   const sectionMarkers: string[] = [];
   const rawSectPrs: string[] = [];
-  docXml = docXml.replace(/<w:p(?:\s[^>]*)?(?<!\/)>[\s\S]*?<\/w:p>/g, (paraXml) => {
-    let result = paraXml;
-    if (/<w:pageBreakBefore\b(?![^>]*w:val="(?:0|false)")/.test(paraXml)) {
-      const key = makeSentinel({ html: '<div class="docx-page-break"></div>', text: '', block: true });
-      result = `<w:p><w:r><w:t>${key}</w:t></w:r></w:p>${result}`;
+  const paraSpans = findBalancedElements(docXml, 'w:p');
+  if (paraSpans.length > 0) {
+    let rewritten = '';
+    let last = 0;
+    for (const span of paraSpans) {
+      rewritten += docXml.slice(last, span.start);
+      last = span.end;
+      let result = span.text;
+      if (/<w:pageBreakBefore\b(?![^>]*w:val="(?:0|false)")/.test(span.text)) {
+        const key = makeSentinel({ html: '<div class="docx-page-break"></div>', text: '', block: true });
+        result = `<w:p><w:r><w:t>${key}</w:t></w:r></w:p>${result}`;
+      }
+      const sectMatch = span.text.match(SECT_PR_PATTERN);
+      if (sectMatch) {
+        rawSectPrs.push(sectMatch[0]);
+        const marker = `MTBX${nonce}SECT${sectionMarkers.length}Z`;
+        sectionMarkers.push(marker);
+        result = `${result}<w:p><w:r><w:t>${marker}</w:t></w:r></w:p>`;
+      }
+      rewritten += result;
     }
-    const sectMatch = paraXml.match(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/);
-    if (!sectMatch) return result;
-    rawSectPrs.push(sectMatch[0]);
-    const marker = `MTBX${nonce}SECT${sectionMarkers.length}Z`;
-    sectionMarkers.push(marker);
-    return `${result}<w:p><w:r><w:t>${marker}</w:t></w:r></w:p>`;
-  });
+    docXml = rewritten + docXml.slice(last);
+  }
   // Extract the final body-level <w:sectPr> (never spanning across an earlier section's <w:sectPr>)
-  const allSectPrs = [...docXml.matchAll(/<w:sectPr\b[\s\S]*?<\/w:sectPr>/g)];
+  const allSectPrs = [...docXml.matchAll(new RegExp(SECT_PR_PATTERN.source, 'g'))];
   const lastSect = allSectPrs.at(-1);
   const bodyEndSect =
     lastSect !== undefined && /^\s*<\/w:body>/.test(docXml.slice(lastSect.index! + lastSect[0].length))
@@ -963,12 +1069,18 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
     if (!/<v:imagedata\b/.test(objMatch[0])) unsupportedOle++;
   }
   const hasMultiColumn = sectionsMeta.some((s) => s.columns > 1);
+  const hasUnsupportedHeaderVariants = sectionsMeta.some(
+    (s, idx) =>
+      s.hasEvenHeaderFooter ||
+      (idx > 0 && s.titlePage && (hasAnyHeaderFooter(s.headerFirst) || hasAnyHeaderFooter(s.footerFirst)))
+  );
 
-  // 8. Run mammoth on the in-memory augmented DOCX package
-  zip.file('word/document.xml', docXml);
-  const augmentedBuffer = await zip.generateAsync({ type: 'nodebuffer' });
+  // 8. Run mammoth on the in-memory augmented DOCX package (fall back to original bytes if XML ever fails validation)
+  const validAugmented = XMLValidator.validate(docXml) === true;
+  if (validAugmented) zip.file('word/document.xml', docXml);
+  const augmentedBuffer = validAugmented ? await zip.generateAsync({ type: 'nodebuffer' }) : bytes;
   const mammothRes = await mammoth.convertToHtml({ buffer: augmentedBuffer });
-  let rawHtml = await wordPictureSizes(mammothRes.value, inputPath);
+  const rawHtml = await wordPictureSizes(mammothRes.value, inputPath);
 
   let unsupportedImages = 0;
   for (const msg of mammothRes.messages) {
@@ -1018,11 +1130,13 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
 
   // For HTML export, show first section's header/footer visibly as subtle chrome if present
   const firstSec = sectionsMeta[0];
-  const htmlHeader = hasAnyHeaderFooter(firstSec?.headerDefault)
-    ? `<header class="docx-doc-header" style="display:flex;justify-content:space-between;font-size:12px;color:#526071;border-bottom:1px solid #e2e8f0;padding-bottom:6px;margin-bottom:18px"><span>${tokensToHtmlPreview(firstSec.headerDefault!.left)}</span><span>${tokensToHtmlPreview(firstSec.headerDefault!.center)}</span><span>${tokensToHtmlPreview(firstSec.headerDefault!.right)}</span></header>\n`
+  const previewHeader = hasAnyHeaderFooter(firstSec?.headerDefault) ? firstSec?.headerDefault : firstSec?.headerFirst;
+  const previewFooter = hasAnyHeaderFooter(firstSec?.footerDefault) ? firstSec?.footerDefault : firstSec?.footerFirst;
+  const htmlHeader = hasAnyHeaderFooter(previewHeader)
+    ? `<header class="docx-doc-header" style="display:flex;justify-content:space-between;font-size:12px;color:#526071;border-bottom:1px solid #e2e8f0;padding-bottom:6px;margin-bottom:18px"><span>${tokensToHtmlPreview(previewHeader!.left)}</span><span>${tokensToHtmlPreview(previewHeader!.center)}</span><span>${tokensToHtmlPreview(previewHeader!.right)}</span></header>\n`
     : '';
-  const htmlFooter = hasAnyHeaderFooter(firstSec?.footerDefault)
-    ? `\n<footer class="docx-doc-footer" style="display:flex;justify-content:space-between;font-size:12px;color:#526071;border-top:1px solid #e2e8f0;padding-top:6px;margin-top:24px"><span>${tokensToHtmlPreview(firstSec.footerDefault!.left)}</span><span>${tokensToHtmlPreview(firstSec.footerDefault!.center)}</span><span>${tokensToHtmlPreview(firstSec.footerDefault!.right)}</span></footer>`
+  const htmlFooter = hasAnyHeaderFooter(previewFooter)
+    ? `\n<footer class="docx-doc-footer" style="display:flex;justify-content:space-between;font-size:12px;color:#526071;border-top:1px solid #e2e8f0;padding-top:6px;margin-top:24px"><span>${tokensToHtmlPreview(previewFooter!.left)}</span><span>${tokensToHtmlPreview(previewFooter!.center)}</span><span>${tokensToHtmlPreview(previewFooter!.right)}</span></footer>`
     : '';
   const bodyHtml = `${htmlHeader}${cleanJoinedHtml}${htmlFooter}`;
 
@@ -1032,6 +1146,7 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
   if (unsupportedOle > 0) warnings.push(`文档包含 ${unsupportedOle} 个旧版 OLE 对象或公式，内置排版无法还原`);
   if (unsupportedImages > 0) warnings.push(`文档包含 ${unsupportedImages} 张 WMF/EMF 矢量图，内置排版无法直接显示`);
   if (headerFooterVisuals > 0) warnings.push('页眉或页脚中包含图片或表格，内置排版仅保留其中的文字和页码');
+  if (hasUnsupportedHeaderVariants) warnings.push('文档包含奇偶页不同或后续分节首页不同的页眉页脚，内置排版仅按默认页眉页脚输出');
   if (hasMultiColumn) warnings.push('文档包含多栏版式，已按 CSS 分栏近似排版，分栏位置可能与 Word 略有差异');
 
   const buildPdfHtml = (
@@ -1046,29 +1161,39 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
 
     const pageRules: string[] = [];
     const renderedSections: string[] = [];
+    let prevPageName = '';
+    let prevPageSig = '';
 
     sectionsMeta.forEach((sec, idx) => {
-      const pageName = `docx-sec-${idx}`;
-      const wideName = `docx-sec-${idx}-wide`;
       const widthMm = sec.widthMm || defaultWidthMm;
       const heightMm = sec.heightMm || defaultHeightMm;
       const marginCss = `${sec.marginTopMm}mm ${sec.marginRightMm}mm ${sec.marginBottomMm}mm ${sec.marginLeftMm}mm`;
       const marginBoxes = formatMarginBoxes(sec.headerDefault, sec.footerDefault);
+      const pageSig = `${widthMm}x${heightMm}|${marginCss}|${marginBoxes}`;
 
-      pageRules.push(`@page ${pageName} { size: ${widthMm}mm ${heightMm}mm; margin: ${marginCss}; ${marginBoxes} }`);
-      if (sec.titlePage) {
-        const firstBoxes = formatMarginBoxes(sec.headerFirst, sec.footerFirst);
-        pageRules.push(`@page ${pageName}:first { ${firstBoxes} }`);
+      // Continuous section breaks with identical page geometry & headers stay on the same page without forcing a blank break
+      const keepContinuous = idx > 0 && sec.sectionType === 'continuous' && pageSig === prevPageSig && Boolean(prevPageName);
+      const pageName = keepContinuous ? prevPageName : `docx-sec-${idx}`;
+      const wideName = `${pageName}-wide`;
+
+      if (!keepContinuous) {
+        pageRules.push(`@page ${pageName} { size: ${widthMm}mm ${heightMm}mm; margin: ${marginCss}; ${marginBoxes} }`);
+        if (idx === 0 && sec.titlePage) {
+          const firstBoxes = formatMarginBoxes(sec.headerFirst, sec.footerFirst);
+          pageRules.push(`@page ${pageName}:first { ${firstBoxes} }`);
+        }
+        if (!sec.landscape) {
+          const landscapeW = Math.max(widthMm, heightMm);
+          const landscapeH = Math.min(widthMm, heightMm);
+          pageRules.push(`@page ${wideName} { size: ${landscapeW}mm ${landscapeH}mm; margin: ${marginCss}; ${marginBoxes} }`);
+        }
+        prevPageName = pageName;
+        prevPageSig = pageSig;
       }
 
       const portraitRoomPx = Math.max(240, Math.round(((widthMm - sec.marginLeftMm - sec.marginRightMm) / 25.4) * 96));
       const landscapeW = Math.max(widthMm, heightMm);
-      const landscapeH = Math.min(widthMm, heightMm);
       const landscapeRoomPx = Math.max(320, Math.round(((landscapeW - sec.marginLeftMm - sec.marginRightMm) / 25.4) * 96));
-
-      if (!sec.landscape) {
-        pageRules.push(`@page ${wideName} { size: ${landscapeW}mm ${landscapeH}mm; margin: ${marginCss}; ${marginBoxes} }`);
-      }
 
       const rawSectionHtml = sectionHtmlChunks[idx] ?? '';
       const fitted = sec.landscape
@@ -1076,7 +1201,7 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
         : fitTablesOf(rawSectionHtml, { portrait: portraitRoomPx, landscape: landscapeRoomPx }, 13, 24, theme === 'mono', wideName);
 
       const colStyle = sec.columns > 1 ? ` column-count: ${sec.columns}; column-gap: 8mm;` : '';
-      const pageBreak = idx > 0 ? ' break-before: page; page-break-before: always;' : '';
+      const pageBreak = idx > 0 && !keepContinuous ? ' break-before: page; page-break-before: always;' : '';
       renderedSections.push(`<section class="docx-section ${pageName}" style="page: ${pageName};${pageBreak}${colStyle}">${fitted}</section>`);
     });
 

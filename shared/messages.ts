@@ -283,6 +283,7 @@ const ENGLISH: Record<string, string> = {
     'Only text, headings, lists, tables and pictures were kept. With LibreOffice installed, headers, colours and page breaks stay as they are in Word',
   '没有找到能排版的浏览器（Chrome 或 Edge），PDF 里只有文字，没有版式和图片': 'Neither Chrome nor Edge was found, so the PDF has only the text, without layout and pictures',
   '浏览器排版失败，已降级为纯文本 PDF（无版式和图片）': 'Browser layout failed, so the PDF fell back to plain text without layout and pictures',
+  '已降级生成纯文本 PDF': 'Fell back to a plain-text PDF',
   '浏览器未生成有效的 PDF 文件': 'The browser did not produce a valid PDF',
   '文档排版超时，文件可能过大或样式过于复杂': 'Laying out the document timed out. The file may be too large or its styling too complex',
   '文档排版超时，文件可能过大或样式过于复杂。可以把它分成几份再转':
@@ -317,6 +318,8 @@ const ENGLISH: Record<string, string> = {
   '文档包含 {} 张 WMF/EMF 矢量图，内置排版无法直接显示': 'The document has {} WMF or EMF vector pictures, which the built-in layout cannot show directly',
   '页眉或页脚中包含图片或表格，内置排版仅保留其中的文字和页码':
     'Headers or footers contain pictures or tables; the built-in layout keeps only their text and page numbers',
+  '文档包含奇偶页不同或后续分节首页不同的页眉页脚，内置排版仅按默认页眉页脚输出':
+    'The document uses different even-page or later-section first-page headers or footers; the built-in layout prints only the default ones',
   '文档包含多栏版式，已按 CSS 分栏近似排版，分栏位置可能与 Word 略有差异':
     'The document uses multiple columns, which were laid out with CSS columns and may break at slightly different places than in Word',
   '工作簿包含 {} 个图表，重新保存为 Excel 时仅保留单元格数据和公式，图表未保留':

@@ -16,7 +16,7 @@ const MEANINGS: Array<[RegExp, string]> = [
   ],
   [/encrypted zip/i, '这个文件设了密码，打不开'],
   [/ZIP 目录缺失|corrupted zip|end of central directory|unexpected end of (file|data)|incorrect (header|data) check|invalid (block|stored|distance|code|bit)|TAR_BAD_ARCHIVE|data corruption detected|unknown frame descriptor/i, DAMAGED_ARCHIVE],
-  [/\[xmldom error\]|element parse error|unclosed xml|moov atom not found|Invalid data found when processing input|EBML header parsing failed|End of file$/i, DAMAGED_FILE],
+  [/\[xmldom error\]|element parse error|unclosed xml|Unknown Namespace|moov atom not found|Invalid data found when processing input|EBML header parsing failed|End of file$/i, DAMAGED_FILE],
   [/Unknown encoder|Encoder not found/i, '这台电脑上的 FFmpeg 做不出这种格式。到“设置”里的“转换用的组件”重新装一次就能用'],
   [TOO_FEW_BITS, '这段视频的画面变化太多，用这种旧格式压不到这么小。请放宽目标大小，或者改选 MP4'],
   [/^FFmpeg 退出码/, '这个文件转换不了：它的内容不符合这种格式，或者用了少见的编码'],

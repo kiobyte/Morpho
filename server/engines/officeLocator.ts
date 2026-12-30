@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ChildProcess, spawn } from 'node:child_process';
+import { XMLValidator } from 'fast-xml-parser';
 import JSZip from 'jszip';
 import { nanoid } from 'nanoid';
 import { PDFDocument } from 'pdf-lib';
@@ -158,7 +159,10 @@ async function assertLibreOfficeOutput(filePath: string, targetExt: 'pdf' | 'doc
     try {
       assertSoundZip(bytes);
       const zip = await JSZip.loadAsync(bytes);
-      if (!zip.file('word/document.xml')) throw new Error('missing document.xml');
+      const docEntry = zip.file('word/document.xml');
+      if (!docEntry) throw new Error('missing document.xml');
+      const docXml = await docEntry.async('string');
+      if (!docXml.trim() || XMLValidator.validate(docXml) !== true) throw new Error('invalid document.xml');
     } catch (cause) {
       throw new Error('LibreOffice 生成的结果文件不完整或已损坏', { cause });
     }

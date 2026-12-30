@@ -35,13 +35,15 @@ import {
   findHeadlessBrowser,
   headlessBrowser,
 } from '../dist-server/server/engines/docEngine.js';
-import { assertSoundDocx, prepareDocxWithoutLibreOffice } from '../dist-server/server/engines/docxLayout.js';
+import { embedLocalFiles, inlineLocalStylesheets } from '../dist-server/server/engines/documentPictures.js';
+import { assertSoundDocx, convertOmmlToMathMl, prepareDocxWithoutLibreOffice } from '../dist-server/server/engines/docxLayout.js';
 import {
   libreOfficeDetection,
   libreOfficeTimeout,
 } from '../dist-server/server/engines/officeLocator.js';
 import { inspectExcelPackage, renderOoxmlChartToSvg } from '../dist-server/server/engines/ooxmlCharts.js';
 import { withPdfDocument } from '../dist-server/server/engines/pdfiumEngine.js';
+import { toEnglish } from '../dist-server/shared/messages.js';
 import { createConverter } from './helpers/convert.mjs';
 
 const HAS_CHROME = Boolean(findHeadlessBrowser());
@@ -495,6 +497,204 @@ describe('Conversion quality regressions', () => {
       const rtfDocx = await converter.convert('note.rtf', rtf, 'docx');
       assert.ok(rtfDocx.warnings.some((w) => w.includes('RTF 仅保留纯文本')));
     });
+
+    it('escapes header CSS breakout payloads, decodes OMML numeric entities, and handles degHide/eqArr/groupChr', async () => {
+      // 1. Header/footer CSS breakout payload must never close <style>
+      const secDoc = await Packer.toBuffer(
+        new Document({
+          sections: [
+            {
+              headers: {
+                default: new Header({
+                  children: [new Paragraph('SAFE"</style><div id="pwned">INJECTED</div><style>a{content:"')],
+                }),
+              },
+              children: [new Paragraph('Normal body')],
+            },
+          ],
+        })
+      );
+      const secPrep = await prepareDocxWithoutLibreOffice(path.join(converter.work, 'hdr-inject.docx'), secDoc);
+      const secHtml = secPrep.buildPdfHtml('hdr-inject.docx');
+      assert.ok(!secHtml.includes('</style><div id="pwned">'), 'header text must never break out of <style>');
+      assert.match(secHtml, /\\3c \/style\\3e /);
+
+      // 2. OMML numeric entities (hex & decimal), bare <m:degHide/>, <m:eqArr>, and stretchy <m:groupChr>
+      const acc = convertOmmlToMathMl(
+        '<m:oMath><m:acc><m:accPr><m:chr m:val="&#x0302;"/></m:accPr><m:e><m:r><m:t>&#x03B1;+&#946;</m:t></m:r></m:e></m:acc></m:oMath>',
+        false
+      );
+      assert.ok(!acc.mathml.includes('&amp;#x0302;'), 'hex entity in m:chr must not double-escape');
+      assert.ok(acc.mathml.includes('\u0302'), 'accent character U+0302 must be decoded');
+      assert.equal(acc.text, 'α+β');
+
+      const rad = convertOmmlToMathMl(
+        '<m:oMath><m:rad><m:radPr><m:degHide/></m:radPr><m:deg><m:r><m:t>9</m:t></m:r></m:deg><m:e><m:r><m:t>y</m:t></m:r></m:e></m:rad></m:oMath>',
+        false
+      );
+      assert.match(rad.mathml, /<msqrt>/);
+      assert.ok(!rad.mathml.includes('<mroot>'), 'bare <m:degHide/> must hide degree');
+      assert.equal(rad.text, '√(y)');
+
+      const eqArr = convertOmmlToMathMl(
+        '<m:oMath><m:eqArr><m:e><m:r><m:t>f(x)=a</m:t></m:r></m:e><m:e><m:r><m:t>g(x)=b</m:t></m:r></m:e></m:eqArr></m:oMath>',
+        true
+      );
+      assert.equal(eqArr.text, 'f(x)=a; g(x)=b');
+
+      const grp = convertOmmlToMathMl(
+        '<m:oMath><m:groupChr><m:groupChrPr><m:chr m:val="&#x23DF;"/><m:pos m:val="bot"/></m:groupChrPr><m:e><m:r><m:t>a+b</m:t></m:r></m:e></m:groupChr></m:oMath>',
+        false
+      );
+      assert.match(grp.mathml, /stretchy="true"/);
+    });
+
+    it('resolves nested mc:AlternateContent, self-closing header tags, continuous sections, and DOCX->HTML styling', async () => {
+      // 1. Nested mc:AlternateContent inside textbox picks supported Choice once and resolves inner Fallback without duplication
+      const baseNested = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph('NESTED_ANCHOR')] }] }));
+      const nestedZip = await JSZip.loadAsync(baseNested);
+      const nestedXml = (await nestedZip.file('word/document.xml').async('string')).replace(
+        /<w:p>(?:(?!<\/w:p>)[\s\S])*NESTED_ANCHOR[\s\S]*?<\/w:p>/,
+        `<w:p><w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">
+          <mc:Choice Requires="wps"><w:drawing><wp:inline><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData><wps:wsp><wps:txbx><w:txbxContent>
+            <w:p><w:r><w:t>OUTER_START </w:t></w:r><mc:AlternateContent><mc:Choice Requires="w14"><w:r><w:t>INNER_CHOICE</w:t></w:r></mc:Choice><mc:Fallback><w:r><w:t>INNER_FALLBACK</w:t></w:r></mc:Fallback></mc:AlternateContent><w:r><w:t> OUTER_END</w:t></w:r></w:p>
+          </w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice>
+          <mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent><w:p><w:r><w:t>VML_DUPLICATE</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>
+        </mc:AlternateContent></w:r></w:p>`
+      );
+      nestedZip.file('word/document.xml', nestedXml);
+      const nestedPrep = await prepareDocxWithoutLibreOffice(
+        path.join(converter.work, 'nested-mc.docx'),
+        await nestedZip.generateAsync({ type: 'nodebuffer' })
+      );
+      assert.match(nestedPrep.bodyHtml, /OUTER_START INNER_FALLBACK OUTER_END/);
+      assert.ok(!nestedPrep.bodyHtml.includes('INNER_CHOICE'), 'unresolved inner Choice must not concatenate with Fallback');
+      assert.ok(!nestedPrep.bodyHtml.includes('VML_DUPLICATE'), 'outer VML Fallback must be discarded when DrawingML Choice is used');
+
+      // 2. Self-closing <w:t/>, <w:fldSimple w:instr="PAGE"/>, and <w:br/> inside header
+      const hdrDoc = await Packer.toBuffer(
+        new Document({
+          sections: [
+            {
+              headers: { default: new Header({ children: [new Paragraph('HDR_PLACEHOLDER')] }) },
+              children: [new Paragraph('Body')],
+            },
+          ],
+        })
+      );
+      const hdrZip = await JSZip.loadAsync(hdrDoc);
+      const hdrFile = Object.keys(hdrZip.files).find((k) => /^word\/header\d+\.xml$/.test(k));
+      const hdrXml = await hdrZip.file(hdrFile).async('string');
+      hdrZip.file(
+        hdrFile,
+        hdrXml.replace(
+          /<w:p\b[\s\S]*?<\/w:p>/,
+          '<w:p><w:r><w:t/><w:t>Hello</w:t><w:br/><w:t>World</w:t><w:tab/></w:r><w:fldSimple w:instr=" PAGE "/><w:r><w:tab/><w:t>Right</w:t></w:r></w:p>'
+        )
+      );
+      const hdrPrep = await prepareDocxWithoutLibreOffice(
+        path.join(converter.work, 'self-close-hdr.docx'),
+        await hdrZip.generateAsync({ type: 'nodebuffer' })
+      );
+      const hdrPdfHtml = hdrPrep.buildPdfHtml('self-close-hdr.docx');
+      assert.match(hdrPdfHtml, /@top-left \{ content: "Hello\\A World";/);
+      assert.match(hdrPdfHtml, /@top-center \{ content: counter\(page\);/);
+      assert.ok(!hdrPdfHtml.includes('</w:r>'), 'self-closing <w:t/> must not swallow sibling XML tags');
+
+      // 3. Continuous section break shares previous page name; self-closing <w:sectPr/> & even/Sec2-titlePg emit warning
+      const secDoc = await Packer.toBuffer(
+        new Document({
+          sections: [
+            {
+              headers: {
+                default: new Header({ children: [new Paragraph('ODD-HDR')] }),
+                even: new Header({ children: [new Paragraph('EVEN-HDR')] }),
+              },
+              children: [new Paragraph('SEC1_ANCHOR'), new Paragraph('SEC2_BODY')],
+            },
+          ],
+        })
+      );
+      const secZip = await JSZip.loadAsync(secDoc);
+      const sXml = (await secZip.file('word/document.xml').async('string'))
+        .replace(
+          /<w:p>(?:(?!<\/w:p>)[\s\S])*SEC1_ANCHOR[\s\S]*?<\/w:p>/,
+          '<w:p><w:pPr><w:sectPr/></w:pPr><w:r><w:t>Before self-closing sectPr</w:t></w:r></w:p>'
+        )
+        .replace(/<w:sectPr\b/, '<w:sectPr><w:type w:val="continuous"/></w:sectPr><!--keep--><w:sectPr')
+        .replace(/<w:sectPr><w:type w:val="continuous"\/><\/w:sectPr><!--keep-->/, '');
+      secZip.file('word/document.xml', sXml);
+      const contPrep = await prepareDocxWithoutLibreOffice(
+        path.join(converter.work, 'even-sect.docx'),
+        await secZip.generateAsync({ type: 'nodebuffer' })
+      );
+      assert.equal(
+        (contPrep.buildPdfHtml('even-sect.docx').match(/<section class="docx-section/g) ?? []).length,
+        2,
+        'self-closing <w:sectPr/> must split sections'
+      );
+      assert.ok(
+        contPrep.warnings.some((w) => w.includes('奇偶页不同或后续分节首页不同的页眉页脚')),
+        `expected even/titlePg header warning, got: ${JSON.stringify(contPrep.warnings)}`
+      );
+
+      // Continuous section with matching page geometry does not force a new CSS @page name
+      const contDoc = await Packer.toBuffer(
+        new Document({
+          sections: [
+            { children: [new Paragraph('Intro 1-col')] },
+            { properties: { type: 'continuous' }, children: [new Paragraph('Cont same page')] },
+          ],
+        })
+      );
+      const contHtml = (
+        await prepareDocxWithoutLibreOffice(path.join(converter.work, 'cont.docx'), contDoc)
+      ).buildPdfHtml('cont.docx');
+      const secClasses = [...contHtml.matchAll(/class="docx-section (docx-sec-\d+)/g)].map((m) => m[1]);
+      assert.deepEqual(secClasses, ['docx-sec-0', 'docx-sec-0']);
+
+      // 4. DOCX -> HTML export includes math/textbox/chart styles and falls back to first-page header when default is absent
+      libreOfficeDetection.get = async () => ({ available: false });
+      const firstOnlyDoc = await Packer.toBuffer(
+        new Document({
+          sections: [
+            {
+              properties: { titlePage: true },
+              headers: { first: new Header({ children: [new Paragraph('FIRST-ONLY-HDR')] }) },
+              children: [new Paragraph('Title Page Body')],
+            },
+          ],
+        })
+      );
+      const htmlOut = (await converter.convert('first-only.docx', firstOnlyDoc, 'html')).text;
+      assert.match(htmlOut, /\.docx-math-block/);
+      assert.match(htmlOut, /\.docx-textbox/);
+      assert.match(htmlOut, /\.docx-chart/);
+      assert.match(htmlOut, /FIRST-ONLY-HDR/);
+    });
+
+    it('rejects corrupt-XML DOCX produced by LibreOffice on POSIX', { skip: process.platform === 'win32' }, async () => {
+      const corruptDocxBin = await writePosixNodeScript(
+        converter.work,
+        'corrupt-docx-soffice',
+        `const fs = require('node:fs');
+         const path = require('node:path');
+         const JSZip = require(${JSON.stringify(path.resolve('node_modules/jszip'))});
+         const outIdx = process.argv.indexOf('--outdir');
+         const outdir = process.argv[outIdx + 1];
+         const src = process.argv[process.argv.length - 1];
+         const base = path.basename(src, path.extname(src));
+         const z = new JSZip();
+         z.file('[Content_Types].xml', '<Types/>');
+         z.file('word/document.xml', '<w:document><w:body><w:p><w:r><w:t>TRUNCATED');
+         z.generateAsync({ type: 'nodebuffer' }).then((b) => fs.writeFileSync(path.join(outdir, base + '.docx'), b));`
+      );
+      libreOfficeDetection.get = async () => ({ available: true, version: 'CorruptDocx 24', command: corruptDocxBin });
+      await assert.rejects(
+        converter.convert('from-rtf.rtf', '{\\rtf1\\ansi Safe fallback}', 'docx'),
+        /LibreOffice 生成的结果文件不完整或已损坏/
+      );
+    });
   });
 
   describe('HTML to Word heading contrast and styling', () => {
@@ -560,6 +760,92 @@ describe('Conversion quality regressions', () => {
         '<html><body><p>图表：</p><svg width="120" height="60" viewBox="0 0 120 60"><rect width="120" height="60" fill="#2563eb"/></svg></body></html>'
       );
       assert.match(withSvg.xml, /<w:drawing\b/);
+    });
+
+    it('fixes default text inside dark cards/tables, shorthand gradient overlays, 148 named colors, nested SVGs, and WCAG 3.0 floor', async () => {
+      const dir = path.join(converter.work, 'html-word-extended');
+      await fs.mkdir(dir, { recursive: true });
+
+      // 1. Dark card containing H1, p, th, td with NO explicit color must all receive light text
+      const darkCardFile = path.join(dir, 'dark-card.html');
+      await fs.writeFile(
+        darkCardFile,
+        '<html><head><style>.card{background:#0f172a;} th{background:#1e293b;} td{background:#0f172a;}</style></head>' +
+          '<body><div class="card"><h1>Card H1</h1><p>Card Body</p><table><tr><th>Dark TH</th></tr><tr><td>Dark TD</td></tr></table></div></body></html>'
+      );
+      const darkCard = await converter.convert('dark-card.html', darkCardFile, 'docx');
+      const darkCardXml = await (await JSZip.loadAsync(darkCard.bytes)).file('word/document.xml').async('string');
+      for (const label of ['Card H1', 'Card Body', 'Dark TH', 'Dark TD']) {
+        const runMatch = darkCardXml.match(new RegExp(`<w:r\\b[^>]*>(?:(?!</w:r>)[\\s\\S])*?<w:t[^>]*>${label}</w:t>[\\s\\S]*?</w:r>`));
+        assert.ok(runMatch, `run for ${label} should exist`);
+        const fg = runMatch[0].match(/<w:color\b[^>]*w:val="([0-9A-Fa-f]{6})"/i)?.[1]?.toUpperCase();
+        assert.ok(fg === 'FFFFFF' || fg === 'F8FAFC', `${label} over dark shading must get light ink, got ${fg}`);
+      }
+
+      // 2. Shorthand base color + translucent gradient overlay preserves dark shading, and W3C named color dodgerblue resolves
+      const gradFile = path.join(dir, 'shorthand-named.html');
+      await fs.writeFile(
+        gradFile,
+        '<html><head><style>' +
+          '.ov{background:#1e293b linear-gradient(rgba(255,255,255,0.2),transparent);color:#fff;}' +
+          '.named{background:linear-gradient(dodgerblue,deepskyblue);color:#fff;}' +
+          '.pale{color:#94a3b8;} .midgray{color:#a0a0a0;}' +
+          '</style></head><body>' +
+          '<div class="ov"><h1>Overlay Hero</h1></div>' +
+          '<div class="named"><h1>Dodgerblue Hero</h1></div>' +
+          '<p class="pale">Slate 400</p><p class="midgray">Mid Gray</p>' +
+          '<svg width="160" height="80" xmlns="http://www.w3.org/2000/svg"><rect width="160" height="80" fill="#0f766e"/><svg x="10" y="10" width="60" height="60"><circle cx="30" cy="30" r="24" fill="#fff"/></svg></svg>' +
+          '</body></html>'
+      );
+      const gradRes = await converter.convert('shorthand-named.html', gradFile, 'docx');
+      const gradZip = await JSZip.loadAsync(gradRes.bytes);
+      const gradXml = await gradZip.file('word/document.xml').async('string');
+      const paras = [...gradXml.matchAll(/<w:p\b[\s\S]*?<\/w:p>/g)].map((m) => m[0]);
+      const ovPara = paras.find((p) => p.includes('Overlay Hero')) ?? '';
+      assert.match(ovPara, /w:fill="4B5462"/i, 'dark #1e293b base + 20% white overlay must blend to dark #4B5462');
+      assert.match(ovPara, /w:val="FFFFFF"/i);
+      const namedPara = paras.find((p) => p.includes('Dodgerblue Hero')) ?? '';
+      assert.match(namedPara, /w:fill="0FA8FF"/i, 'W3C named colors dodgerblue/deepskyblue must resolve');
+      const palePara = paras.find((p) => p.includes('Slate 400')) ?? '';
+      assert.match(palePara, /w:val="14171C"/i, 'pale #94a3b8 on white (contrast < 3.0) must be darkened');
+      const midPara = paras.find((p) => p.includes('Mid Gray')) ?? '';
+      assert.match(midPara, /w:val="14171C"/i, 'pale #a0a0a0 on white (contrast < 3.0) must be darkened');
+      assert.match(gradXml, /<w:drawing\b/, 'nested <svg> must rasterize into embedded PNG drawing');
+    });
+
+    it('blocks parent directory traversal, symlink escapes, and nested </style> CSS breakout in local files', async () => {
+      const parentDir = path.join(converter.work, 'sec-parent');
+      const docDir = path.join(parentDir, 'sub');
+      await fs.mkdir(docDir, { recursive: true });
+      const secretCss = path.join(parentDir, 'secret.css');
+      const tinyPng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64'
+      );
+      const secretPng = path.join(parentDir, 'secret.png');
+      await fs.writeFile(secretCss, 'body { color: #ff00ff; }');
+      await fs.writeFile(secretPng, tinyPng);
+      await fs.writeFile(path.join(docDir, 'nested-breakout.css'), 'h1{color:red}</sty</stylele><div id="pwn">X</div><style>');
+
+      if (process.platform !== 'win32') {
+        await fs.symlink(secretCss, path.join(docDir, 'link.css')).catch(() => {});
+        await fs.symlink(secretPng, path.join(docDir, 'link.png')).catch(() => {});
+      }
+
+      const html =
+        '<link rel="stylesheet" href="../secret.css">' +
+        '<link rel="stylesheet" href="link.css">' +
+        '<link rel="stylesheet" href="nested-breakout.css">' +
+        '<img src="../secret.png"><img src="link.png">';
+
+      const inlined = await inlineLocalStylesheets(html, docDir);
+      assert.ok(!inlined.includes('#ff00ff'), 'parent traversal and symlink CSS must never be inlined');
+      assert.ok(!/<\/style><div id="pwn">/i.test(inlined), 'nested </sty</stylele> must not close <style> tag');
+      assert.equal((inlined.match(/<\/style>/gi) ?? []).length, 1);
+
+      const embedded = await embedLocalFiles(html, docDir);
+      assert.ok(!embedded.html.includes('data:image/png'), 'parent traversal and symlink images must never be embedded');
+      assert.ok(embedded.warnings.length > 0);
     });
   });
 
@@ -661,6 +947,168 @@ describe('Conversion quality regressions', () => {
       const html = (await converter.convert('one-row.xlsx', oneRow, 'html')).text;
       assert.match(html, /<th>项目<\/th><th>状态<\/th><th>负责人<\/th>/);
     });
+
+    it('renders sparse null-gap, 100%-stacked area/neg-col, CJK-rotated, combo, scatter-X, and >12-slice pie charts cleanly', () => {
+      const wrap = (title, plot) =>
+        `<?xml version="1.0" encoding="UTF-8"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>${title}</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea>${plot}</c:plotArea></c:chart></c:chartSpace>`;
+
+      // 1. Sparse null-gap line chart (missing idx 2, 3) -> no NaN, renders segmented polylines
+      const sparseLine = renderOoxmlChartToSvg(
+        wrap(
+          '空值断点折线图',
+          `<c:lineChart><c:ser><c:tx><c:v>温度</c:v></c:tx>` +
+            `<c:cat><c:strLit><c:pt idx="0"><c:v>Mon</c:v></c:pt><c:pt idx="1"><c:v>Tue</c:v></c:pt><c:pt idx="2"><c:v>Wed</c:v></c:pt><c:pt idx="3"><c:v>Thu</c:v></c:pt><c:pt idx="4"><c:v>Fri</c:v></c:pt><c:pt idx="5"><c:v>Sat</c:v></c:pt></c:strLit></c:cat>` +
+            `<c:val><c:numLit><c:pt idx="0"><c:v>12</c:v></c:pt><c:pt idx="1"><c:v>18</c:v></c:pt><c:pt idx="4"><c:v>24</c:v></c:pt><c:pt idx="5"><c:v>21</c:v></c:pt></c:numLit></c:val></c:ser></c:lineChart>`
+        )
+      );
+      assert.ok(sparseLine && !sparseLine.svg.includes('NaN'));
+      assert.equal((sparseLine.svg.match(/<polyline\b/g) ?? []).length, 2, 'two non-gap runs produce two polyline segments');
+
+      // 2. 100% stacked area uses cumulative ribbon polygons up to 100%
+      const pctArea = renderOoxmlChartToSvg(
+        wrap(
+          '100% 堆叠面积图',
+          `<c:areaChart><c:grouping val="percentStacked"/>` +
+            `<c:ser><c:tx><c:v>A</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>40</c:v></c:pt><c:pt idx="1"><c:v>60</c:v></c:pt></c:numLit></c:val></c:ser>` +
+            `<c:ser><c:tx><c:v>B</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>60</c:v></c:pt><c:pt idx="1"><c:v>40</c:v></c:pt></c:numLit></c:val></c:ser>` +
+            `</c:areaChart>`
+        )
+      );
+      assert.ok(pctArea && !pctArea.svg.includes('NaN'));
+      assert.match(pctArea.svg, /100%/);
+      assert.equal((pctArea.svg.match(/<path\b/g) ?? []).length, 2);
+
+      // 3. 100% stacked column with negatives includes negative tick rather than clamping to [0, 100]
+      const negPctCol = renderOoxmlChartToSvg(
+        wrap(
+          '负值 100% 堆叠柱状图',
+          `<c:barChart><c:barDir val="col"/><c:grouping val="percentStacked"/>` +
+            `<c:ser><c:tx><c:v>正</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>Q1</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>60</c:v></c:pt></c:numLit></c:val></c:ser>` +
+            `<c:ser><c:tx><c:v>负</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>Q1</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>-40</c:v></c:pt></c:numLit></c:val></c:ser>` +
+            `</c:barChart>`
+        )
+      );
+      assert.ok(negPctCol && !negPctCol.svg.includes('NaN'));
+      assert.match(negPctCol.svg, /-\d+%/, 'negative percent tick must appear on Y axis');
+
+      // 4. Dense CJK column chart rotates X-axis labels; horizontal bar expands left margin
+      const cats12 = Array.from({ length: 12 }, (_, i) => `<c:pt idx="${i}"><c:v>第${i + 1}周期华东区域业务</c:v></c:pt>`).join('');
+      const vals12 = Array.from({ length: 12 }, (_, i) => `<c:pt idx="${i}"><c:v>${(i + 1) * 10}</c:v></c:pt>`).join('');
+      const cjkCol = renderOoxmlChartToSvg(
+        wrap('长中文柱图', `<c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>营收</c:v></c:tx><c:cat><c:strLit>${cats12}</c:strLit></c:cat><c:val><c:numLit>${vals12}</c:numLit></c:val></c:ser></c:barChart>`)
+      );
+      assert.ok(cjkCol && cjkCol.svg.includes('rotate(-32'));
+
+      const horizBar = renderOoxmlChartToSvg(
+        wrap(
+          '长中文水平条图',
+          `<c:barChart><c:barDir val="bar"/><c:ser><c:tx><c:v>值</c:v></c:tx>` +
+            `<c:cat><c:strLit><c:pt idx="0"><c:v>人工智能与云计算核心产品研发部</c:v></c:pt></c:strLit></c:cat>` +
+            `<c:val><c:numLit><c:pt idx="0"><c:v>180</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart>`
+        )
+      );
+      assert.ok(horizBar && !horizBar.svg.includes('NaN'));
+      const axisX = Number(horizBar.svg.match(/<line x1="([\d.]+)" y1="[\d.]+" x2="[\d.]+" y2="[\d.]+" stroke="#e2e8f0"/)?.[1] ?? 0);
+      assert.ok(axisX >= 140, `horizontal bar left margin should expand for long CJK labels, got x=${axisX}`);
+
+      // 5. Combo chart (column + line overlay) renders bars AND polyline with secondary right axis
+      const combo = renderOoxmlChartToSvg(
+        wrap(
+          '组合图表',
+          `<c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>营收</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>1200</c:v></c:pt><c:pt idx="1"><c:v>2400</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart>` +
+            `<c:lineChart><c:ser><c:tx><c:v>增长率</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>0.15</c:v></c:pt><c:pt idx="1"><c:v>0.35</c:v></c:pt></c:numLit></c:val></c:ser></c:lineChart>`
+        )
+      );
+      assert.ok(combo && combo.svg.includes('<rect') && combo.svg.includes('<polyline') && combo.svg.includes('text-anchor="start"'));
+
+      // 6. Scatter chart with negative X & Y renders X-axis ticks and negative Y ticks
+      const scatter = renderOoxmlChartToSvg(
+        wrap(
+          '负坐标散点图',
+          `<c:scatterChart><c:ser><c:tx><c:v>A</c:v></c:tx>` +
+            `<c:xVal><c:numLit><c:pt idx="0"><c:v>-50</c:v></c:pt><c:pt idx="1"><c:v>80</c:v></c:pt></c:numLit></c:xVal>` +
+            `<c:yVal><c:numLit><c:pt idx="0"><c:v>-30</c:v></c:pt><c:pt idx="1"><c:v>90</c:v></c:pt></c:numLit></c:val></c:ser></c:scatterChart>`.replace('</c:val>', '</c:yVal>')
+        )
+      );
+      assert.ok(scatter && scatter.svg.includes('>-50<') && scatter.svg.includes('>-100<'));
+
+      // 7. Pie chart with 14 slices adds "+3" summary row instead of overflowing
+      const pieCats = Array.from({ length: 14 }, (_, i) => `<c:pt idx="${i}"><c:v>分类${i + 1}</c:v></c:pt>`).join('');
+      const pieVals = Array.from({ length: 14 }, (_, i) => `<c:pt idx="${i}"><c:v>${140 - i * 8}</c:v></c:pt>`).join('');
+      const pie14 = renderOoxmlChartToSvg(
+        wrap('多切片饼图', `<c:pieChart><c:ser><c:tx><c:v>占比</c:v></c:tx><c:cat><c:strLit>${pieCats}</c:strLit></c:cat><c:val><c:numLit>${pieVals}</c:numLit></c:val></c:ser></c:pieChart>`)
+      );
+      assert.ok(pie14 && pie14.svg.includes('… +3'));
+    });
+
+    it('isolates hidden-sheet charts, formats date/leading-equals chart formulas, and rejects truncated workbook/sharedStrings/ODS XML', async () => {
+      // 1. Workbook with formatted dates, currency, percentage, leading '=' formula chart, and HIDDEN sheet with confidential chart
+      const wb = XLSX.utils.book_new();
+      const wsVis = XLSX.utils.aoa_to_sheet([
+        ['Date', 'Revenue', 'Margin'],
+        [45292, 12500.5, 0.245],
+        [45323, 18900.0, 0.312],
+      ]);
+      wsVis.A2.z = 'yyyy-mm-dd';
+      wsVis.A3.z = 'yyyy-mm-dd';
+      wsVis.B2.z = '$#,##0.00';
+      wsVis.B3.z = '$#,##0.00';
+      wsVis.C2.z = '0.0%';
+      wsVis.C3.z = '0.0%';
+      XLSX.utils.book_append_sheet(wb, wsVis, 'Q1 Sales & Ops');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['Exec', 'Bonus'], ['CEO', 999999]]), 'HiddenPayroll');
+      wb.Workbook = { Sheets: [{ name: 'Q1 Sales & Ops', Hidden: 0 }, { name: 'HiddenPayroll', Hidden: 1 }] };
+
+      const zip = await JSZip.loadAsync(XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }));
+      zip.file('xl/worksheets/sheet1.xml', (await zip.file('xl/worksheets/sheet1.xml').async('string')).replace('</worksheet>', '<drawing r:id="rId1"/></worksheet>'));
+      zip.file('xl/worksheets/_rels/sheet1.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>');
+      zip.file('xl/drawings/drawing1.xml', '<?xml version="1.0" encoding="UTF-8"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:twoCellAnchor><xdr:graphicFrame><a:graphic><a:graphicData><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor></xdr:wsDr>');
+      zip.file('xl/drawings/_rels/drawing1.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/></Relationships>');
+      zip.file(
+        'xl/charts/chart1.xml',
+        `<?xml version="1.0" encoding="UTF-8"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Date Equals Chart</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:lineChart><c:ser><c:tx><c:v>Margin</c:v></c:tx><c:cat><c:numRef><c:f>='Q1 Sales &amp; Ops'!$A$2:$A$3</c:f></c:numRef></c:cat><c:val><c:numRef><c:f>='Q1 Sales &amp; Ops'!$C$2:$C$3</c:f></c:numRef></c:val></c:ser></c:lineChart></c:plotArea></c:chart></c:chartSpace>`
+      );
+
+      // Attach confidential chart to HIDDEN sheet2
+      zip.file('xl/worksheets/sheet2.xml', (await zip.file('xl/worksheets/sheet2.xml').async('string')).replace('</worksheet>', '<drawing r:id="rId1"/></worksheet>'));
+      zip.file('xl/worksheets/_rels/sheet2.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing2.xml"/></Relationships>');
+      zip.file('xl/drawings/drawing2.xml', '<?xml version="1.0" encoding="UTF-8"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:twoCellAnchor><xdr:graphicFrame><a:graphic><a:graphicData><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId1"/></a:graphicData></a:graphic></xdr:graphicFrame></xdr:twoCellAnchor></xdr:wsDr>');
+      zip.file('xl/drawings/_rels/drawing2.xml.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart2.xml"/></Relationships>');
+      zip.file(
+        'xl/charts/chart2.xml',
+        `<?xml version="1.0" encoding="UTF-8"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>SECRET_HIDDEN_PAYROLL_CHART</a:t></a:r></a:p></c:rich></c:tx></c:title><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:tx><c:v>Bonus</c:v></c:tx><c:cat><c:strLit><c:pt idx="0"><c:v>CEO</c:v></c:pt></c:strLit></c:cat><c:val><c:numLit><c:pt idx="0"><c:v>999999</c:v></c:pt></c:numLit></c:val></c:ser></c:barChart></c:plotArea></c:chart></c:chartSpace>`
+      );
+
+      const multiBuf = await zip.generateAsync({ type: 'nodebuffer' });
+      const htmlRes = await converter.convert('hidden-isolation.xlsx', multiBuf, 'html');
+      assert.ok(htmlRes.text.includes('Date Equals Chart'), 'leading = formula chart must render');
+      assert.ok(htmlRes.text.includes('2024-01-01'), 'date serial must format as ISO date on chart axis');
+      assert.ok(!htmlRes.text.includes('>45292<'), 'raw Excel date serial must not appear on chart axis');
+      assert.ok(!htmlRes.text.includes('SECRET_HIDDEN_PAYROLL_CHART'), 'hidden-sheet chart must never leak onto visible sheets');
+      assert.ok(htmlRes.warnings.some((w) => w.includes('HiddenPayroll')));
+      assert.ok(!htmlRes.warnings.some((w) => w.includes('无法直接渲染')));
+
+      // 2. Truncated xl/workbook.xml, xl/sharedStrings.xml, and ODS content.xml all reject with DAMAGED_FILE
+      const simpleWb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(simpleWb, XLSX.utils.aoa_to_sheet([['K', 'V'], ['Alpha', 1]]), 'S');
+      const xlsxBase = XLSX.write(simpleWb, { type: 'buffer', bookType: 'xlsx', bookSST: true });
+      for (const part of ['xl/workbook.xml', 'xl/sharedStrings.xml']) {
+        const z = await JSZip.loadAsync(xlsxBase);
+        const raw = await z.file(part).async('string');
+        z.file(part, raw.slice(0, 50));
+        await assert.rejects(
+          converter.convert(`trunc-${path.basename(part)}.xlsx`, await z.generateAsync({ type: 'nodebuffer' }), 'json'),
+          /文件已损坏或不完整/
+        );
+      }
+      const odsBase = XLSX.write(simpleWb, { type: 'buffer', bookType: 'ods' });
+      const odsZip = await JSZip.loadAsync(odsBase);
+      odsZip.file('content.xml', (await odsZip.file('content.xml').async('string')).slice(0, 80));
+      await assert.rejects(
+        converter.convert('trunc.ods', await odsZip.generateAsync({ type: 'nodebuffer' }), 'json'),
+        /文件已损坏或不完整/
+      );
+    });
   });
 
   describe('Browser timeouts, PDF integrity, and pdf-lib CJK fallback', () => {
@@ -705,6 +1153,48 @@ describe('Conversion quality regressions', () => {
       const t0 = Date.now();
       await assert.rejects(converter.convert('hang-cli.md', '# Hang\n', 'pdf'), /文档排版超时/);
       assert.ok(Date.now() - t0 < 8_000, 'hung headless browser must be terminated promptly');
+    });
+
+    it('renders visible CJK glyphs in pdf-lib fallback for 100+ Han chars, handles empty HTML, and translates new messages', async () => {
+      headlessBrowser.find = () => null;
+      configureDocumentPrinter(undefined);
+
+      const poem =
+        '# 简体中文长文档测试\n\n' +
+        '春眠不觉晓处处闻啼鸟夜来风雨声花落知多少。床前明月光疑是地上霜举头望明月低头思故乡。' +
+        '白日依山尽黄河入海流欲穷千里目更上一层楼。国破山河在城春草木深感时花溅泪恨别鸟惊心。' +
+        '两个黄鹂鸣翠柳一行白鹭上青天窗含西岭千秋雪门泊东吴万里船。人生自古谁无死留取丹心照汗青。';
+      const longZh = await converter.convert('long-zh.md', poem, 'pdf');
+      assert.equal(longZh.result.engineUsed, 'pdf-lib + System Font');
+      await withPdfDocument(longZh.bytes, (pdf) => {
+        const text = pdf.getPageText(0);
+        assert.ok(pdf.pageCount >= 1);
+        // Pixel check catches CFF-only font regressions (e.g. NotoSansCJK.ttc) where text extracts cleanly but renders 100% blank white!
+        if (text.includes('春眠不觉晓')) {
+          const { data } = pdf.renderPage(0, 1, { grayscale: true });
+          let inkPixels = 0;
+          for (let i = 0; i < data.length; i++) {
+            if (data[i] < 220) inkPixels++;
+          }
+          assert.ok(inkPixels > 1500, `pdf-lib CJK fallback must draw visible non-blank glyphs, found only ${inkPixels} dark pixels`);
+        }
+      });
+
+      // Comment-only / empty HTML must not crash pdf-lib font subsetting
+      const emptyHtml = await converter.convert('empty-comment.html', '<!-- only comment -->', 'pdf');
+      assert.equal(emptyHtml.result.engineUsed, 'pdf-lib + System Font');
+      await withPdfDocument(emptyHtml.bytes, (pdf) => {
+        assert.equal(pdf.pageCount, 1);
+      });
+
+      // Newly added messages translate to English with zero Han characters remaining
+      for (const zh of [
+        '已降级生成纯文本 PDF',
+        '文档包含奇偶页不同或后续分节首页不同的页眉页脚，内置排版仅按默认页眉页脚输出',
+      ]) {
+        const en = toEnglish(zh);
+        assert.ok(!/[\u4e00-\u9fff]/.test(en), `expected English translation for "${zh}", got "${en}"`);
+      }
     });
   });
 });

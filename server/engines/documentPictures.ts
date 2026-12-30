@@ -14,8 +14,13 @@ async function localFile(source: string, baseDir: string): Promise<string | unde
   const relative = decodeURIComponent(source.split(/[?#]/)[0]);
   // Also refuses \\server\share, which Windows would contact over the network
   if (!relative.trim() || /^\s*([a-z][a-z\d+.-]*:|[\\/])/i.test(relative)) return undefined;
-  const file = path.resolve(baseDir, relative);
-  return (await fs.stat(file)).size <= MAX_LOCAL_FILE_BYTES ? file : undefined;
+  const escapes = (r: string) => r === '..' || /^\.\.[\\/]/.test(r) || path.isAbsolute(r);
+  const resolvedBase = path.resolve(baseDir);
+  const file = path.resolve(resolvedBase, relative);
+  if (escapes(path.relative(resolvedBase, file))) return undefined;
+  const [realBase, realFile] = await Promise.all([fs.realpath(resolvedBase), fs.realpath(file)]);
+  if (escapes(path.relative(realBase, realFile))) return undefined;
+  return (await fs.stat(realFile)).size <= MAX_LOCAL_FILE_BYTES ? realFile : undefined;
 }
 
 const WORD_SHOWS = ['png', 'jpeg', 'gif']; // and BMP
@@ -64,8 +69,10 @@ export async function inlineLocalStylesheets(html: string, baseDir: string): Pro
     const file = href && (await localFile(decode(href[1] ?? href[2] ?? ''), baseDir).catch(() => undefined));
     if (!file || path.extname(file).toLowerCase() !== '.css') continue;
     const media = link.match(/\smedia\s*=\s*(?:"([^"<>]*)"|'([^'"<>]*)')/i);
-    const css = await readTextFile(file).catch(() => '');
-    result = result.replace(link, () => `<style${media ? ` media="${media[1] ?? media[2]}"` : ''}>${css.replace(/<\/style/gi, '')}</style>`);
+    let safeCss = await readTextFile(file).catch(() => '');
+    // Loop until no </style sequence remains so nested sequences like </sty</stylele> cannot break out
+    while (/<\/style/i.test(safeCss)) safeCss = safeCss.replace(/<\/style/gi, '');
+    result = result.replace(link, () => `<style${media ? ` media="${media[1] ?? media[2]}"` : ''}>${safeCss}</style>`);
   }
   return result;
 }

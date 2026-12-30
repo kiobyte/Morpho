@@ -2,7 +2,7 @@ import { conversionNote } from '../../shared/conversionNotes.js';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { ChildProcess, spawn } from 'node:child_process';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { nanoid } from 'nanoid';
@@ -74,13 +74,10 @@ const CJK_FONT_CANDIDATES = [
   'C:\\Windows\\Fonts\\simhei.ttf',
   'C:\\Windows\\Fonts\\simsun.ttc',
   'C:\\Windows\\Fonts\\arial.ttf',
-  '/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf',
-  '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.otf',
-  '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
   '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc',
   '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc',
-  '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf',
   '/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf',
+  '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf',
   '/System/Library/Fonts/PingFang.ttc',
   '/System/Library/Fonts/STHeiti Medium.ttc',
   '/System/Library/Fonts/Supplemental/Arial Unicode.ttf',
@@ -212,6 +209,10 @@ ${htmlOpening(bodyHtml)}
   ul, ol { padding-left: 22px; margin: 0 0 12px; }
   li { margin-bottom: 4px; }
   hr { border: none; border-top: 1px solid #dfe3ea; margin: 24px 0; }
+  math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", "DejaVu Math TeX Gyre", "Noto Sans Math", serif; font-size: 1.05em; }
+  .docx-math-block { display: block; text-align: center; margin: 12px 0; }
+  .docx-textbox { border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 6px; padding: 10px 14px; margin: 12px 0; }
+  .docx-chart { margin: 16px 0; text-align: center; }
 </style>
 </head>
 <body>
@@ -271,12 +272,25 @@ async function assertValidPdf(filePath: string, fullParse = true): Promise<void>
 
 function stopBrowser(proc: ReturnType<typeof spawn>): void {
   try {
-    proc.kill('SIGTERM');
-    setTimeout(() => {
+    if (process.platform === 'win32' && proc.pid) {
+      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => proc.kill());
+      return;
+    }
+    const isRealChild = proc instanceof ChildProcess;
+    if (isRealChild && proc.pid) {
       try {
-        proc.kill('SIGKILL');
+        process.kill(-proc.pid, 'SIGTERM');
       } catch {}
-    }, 300).unref();
+      setTimeout(() => {
+        try {
+          process.kill(-proc.pid!, 'SIGKILL');
+        } catch {}
+        try {
+          proc.kill('SIGKILL');
+        } catch {}
+      }, 300).unref();
+    }
+    proc.kill('SIGTERM');
   } catch {}
 }
 
@@ -300,7 +314,7 @@ function printWithBrowser(
       '--no-pdf-header-footer',
       pageUrl,
     ];
-    const proc = spawn(browserPath, args, { windowsHide: true });
+    const proc = spawn(browserPath, args, { windowsHide: true, detached: process.platform !== 'win32' });
     let errOut = '';
     let settled = false;
     let aborted = false;
@@ -422,33 +436,50 @@ export async function renderHtmlToPdf(
   );
   const plainText = htmlToPlainText(htmlContent, 72);
   const pdfDoc = await PDFDocument.create();
+  interface FontFaceLike {
+    postscriptName?: string;
+    directory?: { tables?: Record<string, unknown> };
+  }
+  const hasTrueTypeGlyf = (face: FontFaceLike | undefined): boolean =>
+    Boolean(face?.directory?.tables && 'glyf' in face.directory.tables && !('CFF ' in face.directory.tables));
   const unwrappedFontkit = {
     create(buffer: Uint8Array, postscriptName?: string) {
-      const created = fontkit.create(buffer as Buffer, postscriptName) as unknown as {
-        fonts?: Array<{ postscriptName?: string }>;
+      const created = fontkit.create(buffer as Buffer, postscriptName) as unknown as FontFaceLike & {
+        fonts?: FontFaceLike[];
       };
+      let face: FontFaceLike | undefined = created;
       if (created && Array.isArray(created.fonts) && created.fonts.length > 0) {
-        return (
-          created.fonts.find((f) => /SC|CN|Hans|YaHei|PingFang|SimSun|Hei|Song/i.test(f.postscriptName ?? '')) ??
-          created.fonts[0]
-        );
+        const ttfFaces = created.fonts.filter(hasTrueTypeGlyf);
+        const pool = ttfFaces.length > 0 ? ttfFaces : created.fonts;
+        face =
+          pool.find((f) =>
+            /(?:CJKsc|Hans|WenQuanYi|YaHei|PingFang|SimSun|SimHei|DengXian|(?:^|[^A-Za-z])(?:SC|CN)(?:$|[^A-Za-z]))/.test(
+              f.postscriptName ?? ''
+            )
+          ) ?? pool[0];
       }
-      return created;
+      // pdf-lib + fontkit cannot visibly draw CID CFF outlines and can throw uncaught RangeError inside CFFSubset.encode
+      if (!hasTrueTypeGlyf(face)) {
+        throw new Error('Font lacks TrueType glyf outlines');
+      }
+      return face;
     },
   };
   pdfDoc.registerFontkit(unwrappedFontkit as unknown as typeof fontkit);
 
   let font;
-  for (const fontPath of CJK_FONT_CANDIDATES) {
-    if (!existsSync(fontPath)) continue;
-    try {
-      const bytes = await fs.readFile(fontPath);
-      const embedded = await pdfDoc.embedFont(bytes, { subset: true });
-      embedded.widthOfTextAtSize(`${String.fromCodePoint(0x4e2d)}A`, 11);
-      font = embedded;
-      break;
-    } catch {
-      // Skip damaged or incompatible system fonts
+  if (plainText.trim().length > 0) {
+    for (const fontPath of CJK_FONT_CANDIDATES) {
+      if (!existsSync(fontPath)) continue;
+      try {
+        const bytes = await fs.readFile(fontPath);
+        const embedded = await pdfDoc.embedFont(bytes, { subset: true });
+        embedded.widthOfTextAtSize(`${String.fromCodePoint(0x4e2d)}A`, 11);
+        font = embedded;
+        break;
+      } catch {
+        // Skip damaged, CFF-only, or incompatible system fonts
+      }
     }
   }
   if (!font) {
