@@ -282,14 +282,59 @@ const ENGLISH: Record<string, string> = {
   '只保留了文字、标题、列表、表格和图片。安装 LibreOffice 以后，页眉页脚、颜色和分页也会和 Word 里一样':
     'Only text, headings, lists, tables and pictures were kept. With LibreOffice installed, headers, colours and page breaks stay as they are in Word',
   '没有找到能排版的浏览器（Chrome 或 Edge），PDF 里只有文字，没有版式和图片': 'Neither Chrome nor Edge was found, so the PDF has only the text, without layout and pictures',
+  '浏览器排版失败，已降级为纯文本 PDF（无版式和图片）': 'Browser layout failed, so the PDF fell back to plain text without layout and pictures',
+  '本机未找到可用的 TrueType 中文字体，降级生成的纯文本 PDF 中中文字符可能无法显示；安装浏览器或 LibreOffice 可完整排版':
+    'No usable TrueType Chinese font was found on this computer, so Chinese characters may not show in the plain-text PDF fallback. Install Chrome, Edge, or LibreOffice for full layout',
+  '已降级生成纯文本 PDF': 'Fell back to a plain-text PDF',
+  'Excel 工作簿已原样保存 ({} 个工作表)': 'Excel workbook saved as-is ({} sheets)',
+  '浏览器未生成有效的 PDF 文件': 'The browser did not produce a valid PDF',
+  '文档排版超时，文件可能过大或样式过于复杂': 'Laying out the document timed out. The file may be too large or its styling too complex',
+  '文档排版超时，文件可能过大或样式过于复杂。可以把它分成几份再转':
+    'Laying out the document timed out. The file may be too large or its styling too complex. Split it and try again',
   '这份文件太大或太复杂，内存不够，没法排成 PDF。可以把它分成几份再转': 'This file is too large or too complex to lay out as PDF: there is not enough memory. Split it and try again',
+  '转换结果文件为空，未生成有效文件': 'The output file is empty; no valid file was created',
   '有 {} 张图片未放入 Word：网络图片不会自动下载，本地图片需与文档保持原来的相对位置':
     '{} pictures are missing in the Word file. Pictures from the web are not downloaded, others have to stay where the document expects them',
   '有 {} 处内容（如视频、内嵌网页）Word 无法显示，已略去': '{} things Word cannot show, such as videos, were left out',
+  '有 {} 处数学公式无法解析为 Word 公式，已保留纯文本': '{} formulas could not be turned into Word equations and were kept as plain text',
+  '网页嵌套层级过深，部分深层内容仅保留文字，未保留样式': 'The web page is nested too deeply, so some deeply nested content kept only its text without styling',
+  '部分浅色或低对比度文字颜色已自动调整，避免在 Word 页面上看不见':
+    'Some light or low-contrast text colours were adjusted automatically so they stay readable on a Word page',
   '该办公文档格式（PPTX / DOC / ODT）需要本机安装 LibreOffice。装好后重新打开 Mutabo 就能用。':
     'PPTX, DOC and ODT need LibreOffice on this computer. Open Mutabo again after installing it.',
+  'LibreOffice 转换超时': 'LibreOffice timed out',
+  'LibreOffice 生成的结果文件为空，转换未完成': 'LibreOffice wrote an empty file, so the conversion did not finish',
+  'LibreOffice 生成的结果文件不完整或已损坏': 'LibreOffice wrote an incomplete or damaged file',
   'LibreOffice 转换失败 (exit {})': 'LibreOffice did not finish (exit {})',
   'LibreOffice 打不开这个文件。它可能已经损坏，或者设置了密码': 'LibreOffice cannot open this file. It may be damaged or have a password',
+  'LibreOffice 转换超时，已改用内置排版引擎生成 PDF；复杂版式可能与 Word 原样略有差异':
+    'LibreOffice timed out, so the built-in layout engine made the PDF instead. Complex layout may differ slightly from Word',
+  'LibreOffice 转换失败，已改用内置排版引擎生成 PDF；复杂版式可能与 Word 原样略有差异':
+    'LibreOffice failed, so the built-in layout engine made the PDF instead. Complex layout may differ slightly from Word',
+  '未安装 LibreOffice，已使用内置排版引擎生成 PDF（保留页眉页脚、页面方向、表格、图片与常见公式）；安装 LibreOffice 可获得更接近 Word 原样的复杂版式':
+    'LibreOffice is not installed, so the built-in layout engine made the PDF (keeping headers, footers, page orientation, tables, pictures and common formulas). Install LibreOffice for closer complex Word layout',
+  '未安装 LibreOffice，RTF 仅保留纯文本，未保留样式、图片和表格；安装 LibreOffice 后可完整还原版式':
+    'LibreOffice is not installed, so the RTF kept only plain text without styles, pictures or tables. Install LibreOffice to keep the full layout',
+  '文档包含 SmartArt 图形，内置排版无法还原该图形': 'The document has SmartArt graphics, which the built-in layout cannot draw',
+  '文档包含 {} 个扩展或无法解析的图表，未放入结果': 'The document has {} extended or unreadable charts, which were left out',
+  '文档包含 {} 个旧版 OLE 对象或公式，内置排版无法还原': 'The document has {} legacy OLE objects or equations, which the built-in layout cannot draw',
+  '文档包含 {} 张 WMF/EMF 矢量图，内置排版无法直接显示': 'The document has {} WMF or EMF vector pictures, which the built-in layout cannot show directly',
+  '页眉或页脚中包含图片或表格，内置排版仅保留其中的文字和页码':
+    'Headers or footers contain pictures or tables; the built-in layout keeps only their text and page numbers',
+  '文档包含奇偶页不同或后续分节首页不同的页眉页脚，内置排版仅按默认页眉页脚输出':
+    'The document uses different even-page or later-section first-page headers or footers; the built-in layout prints only the default ones',
+  '文档包含多栏版式，已按 CSS 分栏近似排版，分栏位置可能与 Word 略有差异':
+    'The document uses multiple columns, which were laid out with CSS columns and may break at slightly different places than in Word',
+  '工作簿包含 {} 个图表，重新保存为 Excel 时仅保留单元格数据和公式，图表未保留':
+    'This workbook has {} charts. Saving as Excel keeps only cell data and formulas; charts are not kept',
+  '工作簿包含 {} 张嵌入图片，重新保存为 Excel 时仅保留单元格数据和公式，图片未保留':
+    'This workbook has {} embedded pictures. Saving as Excel keeps only cell data and formulas; pictures are not kept',
+  '有 {} 个图表无法直接渲染（如旧版 XLS、ODS 或扩展图表类型），未放入结果':
+    '{} charts could not be drawn directly (such as legacy XLS, ODS, or extended chart types) and were left out',
+  '工作簿包含 {} 张嵌入图片，当前仅保留数据和图表，未导出图片':
+    'This workbook has {} embedded pictures. Only data and charts were kept; pictures were left out',
+  '工作簿包含 {} 个图表，{} 格式仅保留数据，未导出图表':
+    'This workbook has {} charts. {} keeps only data, so charts were left out',
   '找不到这份 PDF': 'The PDF is no longer there',
   '无法读取这份 PDF': 'The PDF cannot be read',
   'PDF 文件过大，内存不足': 'The PDF is too large for the memory',
@@ -382,6 +427,10 @@ const ENGLISH: Record<string, string> = {
   '{} 不支持 {} kHz，已改用 {} kHz': '{} cannot do {} kHz, {} kHz was used instead',
   '这组采样率和声道下 {} 最高只支持 {}，已按 {} 输出': 'With these settings {} goes up to {}, so {} was used',
   '源文件有 {} 条音轨，只提取了 1 条': 'Of {} sound tracks one was taken',
+  '无法完成音频时长校验，请检查音轨': 'Could not verify the audio length. Check the sound track',
+  '源音轨没有有效时长，已按解码样本重建时间戳，请核对音频': 'The source audio track has no valid duration; timestamps were rebuilt from decoded samples, please check the result',
+  '音频疑似严重截短，实际只解码出 {} 秒，未保存': 'The audio appears severely cut short ({} s decoded), so the output was not saved',
+  '容器标明的时长不准确，实际解码约 {} 秒': 'The container duration is inaccurate; about {} s was decoded',
   '{} 不能内嵌封面，封面图片未保留': '{} cannot hold a cover, so it was left out',
   '封面图片无法写入，已只保留声音': 'The cover could not be written, only the sound was kept',
   '{}不能直接放进 {}，已重新编码，不是无损换封装': '{} does not fit into {} as it is and was encoded anew, with a small loss',
@@ -498,6 +547,7 @@ const ENGLISH: Record<string, string> = {
   '这一步要用 {}，这台电脑上还没有。到“设置”里的“转换用的组件”装上就能用': 'This needs {}, which is not on this computer yet. Install it in Settings under Components',
   '{} 打不开，可能已经损坏。到“设置”里的“转换用的组件”重新装一次就能用': '{} does not start and may be damaged. Install it again in Settings under Components',
   '已下载 7z.exe，但运行校验失败': '7-Zip was downloaded but does not run',
+  '当前 7-Zip 未包含 RAR 解压模块，请使用支持 RAR 的完整版本': 'The installed 7-Zip lacks the RAR module. Use the full 7-Zip build that supports RAR',
   下载长时间没有响应: 'the download does not answer',
   'SHA-256 校验不匹配': 'the download does not match its checksum',
   '无法下载 {}（{}）': 'Could not download {} ({})',

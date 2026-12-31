@@ -368,7 +368,7 @@ export async function inspectArchive(archivePath: string, format: string, passwo
       const directory = await readZipDirectory(archivePath);
       return { entries: directory.length, locked: directory.some((entry) => entry.locked) };
     }
-    const { entries, locked } = await listWithSevenZip(archivePath, password, [], timeout);
+    const { entries, locked } = await listWithSevenZip(archivePath, password, [], timeout, format);
     return { entries: entries.length, locked: locked.length > 0 };
   } catch (err) {
     if (timeout.aborted) throw new Error('读取压缩包目录超时，无法确定是否需要密码', { cause: err });
@@ -394,8 +394,8 @@ export async function verifyArchivePassword(
   let signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
   try {
     const codePage = codePageArgs(format === 'zip' ? await readZipDirectory(archivePath) : []);
-    const { entries } = await listWithSevenZip(archivePath, password, codePage, signal);
-    const cmd = await resolveSevenZipCommand();
+    const { entries } = await listWithSevenZip(archivePath, password, codePage, signal, format);
+    const cmd = await resolveSevenZipCommand(format);
     if (signal.aborted) throw new ConversionCancelledError();
     timeout = AbortSignal.timeout(testTime(entries));
     signal = cancel ? AbortSignal.any([cancel, timeout]) : timeout;
@@ -420,9 +420,15 @@ interface SevenZipListing {
   locked: Array<{ path: string; size: number }>;
 }
 
-export async function listWithSevenZip(archivePath: string, password?: string, codePage: string[] = [], signal?: AbortSignal): Promise<SevenZipListing> {
+export async function listWithSevenZip(
+  archivePath: string,
+  password?: string,
+  codePage: string[] = [],
+  signal?: AbortSignal,
+  format?: string
+): Promise<SevenZipListing> {
   if (signal?.aborted) throw new ConversionCancelledError();
-  const cmd = await resolveSevenZipCommand();
+  const cmd = await resolveSevenZipCommand(format);
   const { stdout } = await runSevenZip(cmd, ['l', '-slt', ...passwordArgs(password), ...codePage, '--', archivePath], undefined, signal, password);
   const entries: ArchiveEntryInfo[] = [];
   const links: string[] = [];
@@ -643,9 +649,9 @@ export async function convertArchive(
       }
     } else if (LISTED_BY_SEVEN_ZIP.has(sourceFormat) || sourceFormat === 'zip') {
       if (sourceFormat === 'zip' && !password) throw new LockedFileError();
-      const cmd = await resolveSevenZipCommand();
+      const cmd = await resolveSevenZipCommand(sourceFormat);
       const codePage = codePageArgs(directory);
-      const { entries: listed, links } = await listWithSevenZip(inputPath, password, codePage, signal);
+      const { entries: listed, links } = await listWithSevenZip(inputPath, password, codePage, signal, sourceFormat);
       for (const entry of listed) budget.add(entry.size, 1);
       // 7-Zip gives up on links that lead outside, and on every link when Windows does not allow the user to create them
       const linkList = `${extractDir}.links.txt`;

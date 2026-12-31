@@ -14,7 +14,8 @@ import { mergePdfs } from './pdfToolboxEngine.js';
 import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { EXACT_YAML, isRawJSON, parseJson, toJson } from './exactNumbers.js';
-import { countUncalculated, EXCEL_LIMITS, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
+import { assertExcelPackageIntegrity, inspectExcelPackage, type ExcelPackageReport, type RenderedChart } from './ooxmlCharts.js';
+import { canCopyXlsx, EXCEL_LIMITS, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 import { generateTypeScript } from './typeInference.js';
@@ -267,6 +268,11 @@ const CELLS_PER_PRINT = 16_000;
 const ROWS_PER_TABLE = 100;
 const PRINT_MARGIN = 53; // 14 mm in px
 
+function renderChartFigures(charts: RenderedChart[] | undefined): string {
+  if (!charts || charts.length === 0) return '';
+  return charts.map((chart) => `<figure class="chart">${chart.svg}</figure>`).join('\n');
+}
+
 async function printTables(
   tables: DataTable[],
   title: string,
@@ -275,40 +281,63 @@ async function printTables(
   tempDir: string,
   warnings: string[],
   onProgress?: (pct: number, msg: string) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  chartsBySheet?: Map<string, RenderedChart[]>,
+  sheetNames?: string[]
 ): Promise<void> {
   const paper = options.pageSize === 'Letter' ? 'Letter' : 'A4';
   const look = tableLook(options.pdfTheme);
   const { width, height } = PAPER[paper];
   const room = { portrait: width - 2 * PRINT_MARGIN, landscape: height - 2 * PRINT_MARGIN };
 
+  const usedChartSheets = new Set<string>();
   const prints: Array<{ landscape: boolean; cells: number; body: string[] }> = [];
-  for (const table of tables) {
+  for (const [tableIndex, table] of tables.entries()) {
     const { name, rows } = table;
+    const sheetKey = name || sheetNames?.[tableIndex] || '';
+    const sheetCharts = sheetKey ? chartsBySheet?.get(sheetKey) : undefined;
+    if (sheetCharts && sheetKey) usedChartSheets.add(sheetKey);
+
     const cols = columnsOf(table);
     const headings = headingsOf(table);
     const texts = rows.map((r) => cols.map((c) => String(r[c] ?? '')));
-    const { landscape, scale, widths } = fitTable([headings, ...texts], cols.length, room, 13, 24, options.pdfTheme === 'mono');
-    const columns = `<colgroup>${widths.map((w) => `<col style="width: ${w.toFixed(3)}%">`).join('')}</colgroup>`;
-    const rowsPerPrint = Math.max(1, Math.floor(CELLS_PER_PRINT / Math.max(1, cols.length)));
-    for (let from = 0; from === 0 || from < texts.length; from += rowsPerPrint) {
-      const part = texts.slice(from, from + rowsPerPrint);
-      const cells = part.length * cols.length;
-      let print = prints.at(-1);
-      if (!print || print.landscape !== landscape || print.cells + cells > CELLS_PER_PRINT) prints.push((print = { landscape, cells: 0, body: [] }));
-      print.cells += cells;
-      const blocks: string[] = [];
-      for (let i = 0; i < part.length; i += ROWS_PER_TABLE) {
-        // A row stays on one page unless it may be longer than that
-        const lines = part.slice(i, i + ROWS_PER_TABLE).map((r) => `<tr${r.some((text) => text.length > 300) ? '' : ' class="whole"'}>${r.map((text) => `<td>${escapeHtml(text)}</td>`).join('')}</tr>`);
-        blocks.push(`<table>${columns}<tbody>${lines.join('\n')}</tbody></table>`);
+    if (cols.length > 0) {
+      const { landscape, scale, widths } = fitTable([headings, ...texts], cols.length, room, 13, 24, options.pdfTheme === 'mono');
+      const columns = `<colgroup>${widths.map((w) => `<col style="width: ${w.toFixed(3)}%">`).join('')}</colgroup>`;
+      const rowsPerPrint = Math.max(1, Math.floor(CELLS_PER_PRINT / Math.max(1, cols.length)));
+      for (let from = 0; from === 0 || from < texts.length; from += rowsPerPrint) {
+        const part = texts.slice(from, from + rowsPerPrint);
+        const cells = part.length * cols.length;
+        let print = prints.at(-1);
+        if (!print || print.landscape !== landscape || print.cells + cells > CELLS_PER_PRINT) prints.push((print = { landscape, cells: 0, body: [] }));
+        print.cells += cells;
+        const blocks: string[] = [];
+        for (let i = 0; i < part.length; i += ROWS_PER_TABLE) {
+          // A row stays on one page unless it may be longer than that
+          const lines = part.slice(i, i + ROWS_PER_TABLE).map((r) => `<tr${r.some((text) => text.length > 300) ? '' : ' class="whole"'}>${r.map((text) => `<td>${escapeHtml(text)}</td>`).join('')}</tr>`);
+          blocks.push(`<table>${columns}<tbody>${lines.join('\n')}</tbody></table>`);
+        }
+        const isLastPart = from + rowsPerPrint >= texts.length;
+        // The browser repeats the head of the outer table on every page
+        print.body.push(
+          `${name && from === 0 ? `<h2>${escapeHtml(name)}</h2>` : ''}${from === 0 ? titlesAsHtml(table) : ''}<table style="--fit: ${scale.toFixed(3)}">${columns}` +
+            `<thead><tr>${headings.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>` +
+            `<tbody><tr><td class="rows" colspan="${Math.max(1, cols.length)}">${blocks.join('\n')}</td></tr></tbody></table>` +
+            `${isLastPart ? renderChartFigures(sheetCharts) : ''}`
+        );
       }
-      // The browser repeats the head of the outer table on every page
-      print.body.push(
-        `${name && from === 0 ? `<h2>${escapeHtml(name)}</h2>` : ''}${from === 0 ? titlesAsHtml(table) : ''}<table style="--fit: ${scale.toFixed(3)}">${columns}` +
-          `<thead><tr>${headings.map((c) => `<th>${escapeHtml(c)}</th>`).join('')}</tr></thead>` +
-          `<tbody><tr><td class="rows" colspan="${Math.max(1, cols.length)}">${blocks.join('\n')}</td></tr></tbody></table>`
-      );
+    } else if (sheetCharts && sheetCharts.length > 0) {
+      let print = prints.at(-1);
+      if (!print || print.landscape) prints.push((print = { landscape: false, cells: 0, body: [] }));
+      print.body.push(`${sheetKey ? `<h2>${escapeHtml(sheetKey)}</h2>` : ''}${renderChartFigures(sheetCharts)}`);
+    }
+  }
+  if (chartsBySheet) {
+    for (const [sheetKey, charts] of chartsBySheet) {
+      if (usedChartSheets.has(sheetKey) || charts.length === 0) continue;
+      let print = prints.at(-1);
+      if (!print || print.landscape) prints.push((print = { landscape: false, cells: 0, body: [] }));
+      print.body.push(`${sheetKey ? `<h2>${escapeHtml(sheetKey)}</h2>` : ''}${renderChartFigures(charts)}`);
     }
   }
   if (prints.length === 0) prints.push({ landscape: false, cells: 0, body: [] });
@@ -335,6 +364,8 @@ ${htmlOpening(body.join(''))}
   tr:nth-child(even) td { background: #fafbfc; }
   .whole { break-inside: avoid; }
   td.rows { padding: 0; border: 0; white-space: normal; }
+  figure.chart { margin: 18px 0; break-inside: avoid; text-align: center; }
+  figure.chart svg { max-width: 100%; height: auto; }
 </style>
 </head>
 <body>
@@ -355,17 +386,35 @@ ${body.join('\n')}
   }
 }
 
-function generateHtmlTables(tables: DataTable[], title: string, theme: ConversionOptions['pdfTheme']): string {
+function generateHtmlTables(
+  tables: DataTable[],
+  title: string,
+  theme: ConversionOptions['pdfTheme'],
+  chartsBySheet?: Map<string, RenderedChart[]>,
+  sheetNames?: string[]
+): string {
   const look = tableLook(theme);
-  const body = tables
-    .map((table) => {
-      const { name, rows } = table;
-      const cols = columnsOf(table);
-      const head = headingsOf(table).map((c) => `<th>${escapeHtml(c)}</th>`).join('');
-      const lines = rows.map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(String(r[c] ?? ''))}</td>`).join('')}</tr>`);
-      return `${name ? `<h2>${escapeHtml(name)}</h2>\n  ` : ''}${titlesAsHtml(table)}<table><thead><tr>${head}</tr></thead><tbody>${lines.join('\n')}</tbody></table>`;
-    })
-    .join('\n  ');
+  const usedChartSheets = new Set<string>();
+  const parts = tables.map((table, tableIndex) => {
+    const { name, rows } = table;
+    const sheetKey = name || sheetNames?.[tableIndex] || '';
+    const sheetCharts = sheetKey ? chartsBySheet?.get(sheetKey) : undefined;
+    if (sheetCharts && sheetKey) usedChartSheets.add(sheetKey);
+    const cols = columnsOf(table);
+    const head = headingsOf(table).map((c) => `<th>${escapeHtml(c)}</th>`).join('');
+    const lines = rows.map((r) => `<tr>${cols.map((c) => `<td>${escapeHtml(String(r[c] ?? ''))}</td>`).join('')}</tr>`);
+    const tableMarkup = cols.length > 0
+      ? `<table><thead><tr>${head}</tr></thead><tbody>${lines.join('\n')}</tbody></table>`
+      : '';
+    return `${name ? `<h2>${escapeHtml(name)}</h2>\n  ` : ''}${titlesAsHtml(table)}${tableMarkup}${renderChartFigures(sheetCharts)}`;
+  });
+  if (chartsBySheet) {
+    for (const [sheetKey, charts] of chartsBySheet) {
+      if (usedChartSheets.has(sheetKey) || charts.length === 0) continue;
+      parts.push(`${sheetKey ? `<h2>${escapeHtml(sheetKey)}</h2>\n  ` : ''}${renderChartFigures(charts)}`);
+    }
+  }
+  const body = parts.join('\n  ');
 
   return `<!doctype html>
 ${htmlOpening(body)}
@@ -381,6 +430,8 @@ ${htmlOpening(body)}
   th { text-align: left; background: ${look.codeBg}; border-bottom: 2px solid ${look.fg}; padding: 10px 12px; font-weight: 600; }
   td { border-bottom: 1px solid #e2e6ec; padding: 8px 12px; vertical-align: top; }
   tr:nth-child(even) td { background: #fafbfc; }
+  figure.chart { margin: 18px 0; text-align: center; }
+  figure.chart svg { max-width: 100%; height: auto; }
 </style>
 </head>
 <body>
@@ -661,19 +712,52 @@ export async function convertData(
   let data: unknown;
   let workbook: XLSX.WorkBook | undefined;
   let sheets: DataTable[] = [];
+  let excelReport: ExcelPackageReport | undefined;
   if (sourceFormat === 'xlsx') {
     const bytes = await fs.readFile(inputPath);
+    await assertExcelPackageIntegrity(bytes);
     const opened = openWorkbook(bytes, targetFormat === 'xlsx');
     workbook = opened.workbook;
+    const isVisualTarget = targetFormat === 'pdf' || targetFormat === 'html';
     if (targetFormat === 'xlsx') {
+      if (!options.stripMetadata && !options.sortKeys && opened.moved.length === 0 && (await canCopyXlsx(bytes))) {
+        await fs.writeFile(outputPath, bytes);
+        onProgress?.(100, `Excel 工作簿已原样保存 (${workbook.SheetNames.length} 个工作表)`);
+        return {
+          outputPath,
+          engineUsed: 'XLSX (original)',
+          metadata: { format: 'XLSX' },
+          warnings,
+          commandSummary: `xlsx copy sheets=${workbook.SheetNames.length}`,
+        };
+      }
+      excelReport = await inspectExcelPackage(bytes, workbook, { renderCharts: false, checkIntegrity: false });
       if (opened.moved.length > 0) warnings.push(`有些单元格离得太远，中间的空行和空列已去掉，公式换成了算好的结果：${opened.moved.join('、')}`);
+      if (excelReport.totalCharts > 0) {
+        warnings.push(`工作簿包含 ${excelReport.totalCharts} 个图表，重新保存为 Excel 时仅保留单元格数据和公式，图表未保留`);
+      }
+      if (excelReport.embeddedPictures > 0) {
+        warnings.push(`工作簿包含 ${excelReport.embeddedPictures} 张嵌入图片，重新保存为 Excel 时仅保留单元格数据和公式，图片未保留`);
+      }
     } else {
-      const uncalculated = await countUncalculated(bytes).catch(() => 0);
+      excelReport = await inspectExcelPackage(bytes, workbook, { renderCharts: isVisualTarget, checkIntegrity: false });
       const { tables: visible, hidden } = readWorkbookTables(workbook, ['html', 'md', 'pdf'].includes(targetFormat));
       sheets = visible;
       data = sheets.length === 1 ? sheets[0].rows : sheets.length === 0 ? [] : Object.fromEntries(sheets.map((t) => [t.name, t.rows]));
       if (hidden.length > 0) warnings.push(`工作簿里有隐藏的工作表，未导出：${hidden.join('、')}`);
-      if (uncalculated > 0) warnings.push(`有 ${uncalculated} 个公式没有保存结果，那些格子是空的。用 Excel 打开再保存一次就有了`);
+      if (excelReport.uncalculatedFormulas > 0) {
+        warnings.push(`有 ${excelReport.uncalculatedFormulas} 个公式没有保存结果，那些格子是空的。用 Excel 打开再保存一次就有了`);
+      }
+      if (isVisualTarget) {
+        if (excelReport.unrenderedCharts > 0) {
+          warnings.push(`有 ${excelReport.unrenderedCharts} 个图表无法直接渲染（如旧版 XLS、ODS 或扩展图表类型），未放入结果`);
+        }
+        if (excelReport.embeddedPictures > 0) {
+          warnings.push(`工作簿包含 ${excelReport.embeddedPictures} 张嵌入图片，当前仅保留数据和图表，未导出图片`);
+        }
+      } else if (excelReport.totalCharts > 0) {
+        warnings.push(`工作簿包含 ${excelReport.totalCharts} 个图表，${targetFormat.toUpperCase()} 格式仅保留数据，未导出图表`);
+      }
     }
   } else {
     // Table targets show the cells as they were written; only formats with real types get typed values
@@ -692,12 +776,24 @@ export async function convertData(
     data = sortObjectDeep(data);
   }
 
-  const { tables, leftOut } = sourceFormat === 'xml' ? xmlTables(data) : toTables(data);
-  const place = (table: DataTable) => (sheets.length > 1 ? sheets.findIndex((sheet) => sheet.name === table.name) : 0);
-  if (sheets.length > 0) tables.sort((a, b) => place(a) - place(b));
-  for (const table of tables) {
-    const { columns, unnamed, titles } = sheets[place(table)] ?? {};
-    Object.assign(table, { columns: options.sortKeys ? columns && [...columns].sort() : columns, unnamed, titles });
+  let tables: DataTable[];
+  let leftOut: string[];
+  if (sourceFormat === 'xlsx' && sheets.length > 0) {
+    tables = sheets.map((sheet) => ({
+      ...sheet,
+      name: sheets.length > 1 ? sheet.name : '',
+      columns: options.sortKeys && sheet.columns ? [...sheet.columns].sort() : sheet.columns,
+      rows: options.sortKeys ? (sortObjectDeep(sheet.rows) as TableRow[]) : sheet.rows,
+    }));
+    leftOut = [];
+  } else {
+    ({ tables, leftOut } = sourceFormat === 'xml' ? xmlTables(data) : toTables(data));
+    const place = (table: DataTable) => (sheets.length > 1 ? sheets.findIndex((sheet) => sheet.name === table.name) : 0);
+    if (sheets.length > 0) tables.sort((a, b) => place(a) - place(b));
+    for (const table of tables) {
+      const { columns, unnamed, titles } = sheets[place(table)] ?? {};
+      Object.assign(table, { columns: options.sortKeys ? columns && [...columns].sort() : columns, unnamed, titles });
+    }
   }
   const titles = tables.flatMap(titleTexts);
   if (titles.length > 0 && !TABLE_TARGETS.includes(targetFormat)) {
@@ -777,7 +873,18 @@ export async function convertData(
   }
 
   if (targetFormat === 'pdf') {
-    await printTables(tables, title, outputPath, options, tempDir, warnings, onProgress, signal);
+    await printTables(
+      tables,
+      title,
+      outputPath,
+      options,
+      tempDir,
+      warnings,
+      onProgress,
+      signal,
+      excelReport?.chartsBySheet,
+      sheets.map((s) => s.name)
+    );
     onProgress?.(100, 'PDF 数据报表生成完成');
     return {
       outputPath,
@@ -863,7 +970,13 @@ export async function convertData(
       break;
     }
     case 'html':
-      outputText = generateHtmlTables(tables, title, options.pdfTheme);
+      outputText = generateHtmlTables(
+        tables,
+        title,
+        options.pdfTheme,
+        excelReport?.chartsBySheet,
+        sheets.map((s) => s.name)
+      );
       break;
     case 'md':
       outputText = generateMarkdownTables(tables);

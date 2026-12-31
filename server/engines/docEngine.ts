@@ -2,12 +2,11 @@ import { conversionNote } from '../../shared/conversionNotes.js';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { ChildProcess, spawn } from 'node:child_process';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { nanoid } from 'nanoid';
 import { marked } from 'marked';
-import mammoth from 'mammoth';
 import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 import JSZip from 'jszip';
@@ -30,9 +29,11 @@ import { PdfiumDocument, withPdfDocument, type RenderedPdfPage } from './pdfiumE
 import {
   convertOfficeViaLibreOffice,
   detectLibreOffice,
+  LibreOfficeTimeoutError,
 } from './officeLocator.js';
 import { buildDocxFromHtml, buildDocxFromText } from './docxBuilder.js';
-import { embedLocalFiles, wordPictureSizes } from './documentPictures.js';
+import { assertSoundDocx, prepareDocxWithoutLibreOffice } from './docxLayout.js';
+import { embedLocalFiles } from './documentPictures.js';
 import { readEbook } from './ebook.js';
 import { htmlToMarkdown, htmlToPlainText } from './htmlText.js';
 import { fitTablesOf, PAPER, printLook } from './printLayout.js';
@@ -40,7 +41,6 @@ import { rtfToPlainText } from './rtfText.js';
 import { formatSubtitles, parseSubtitles, stripSubtitleMarkup } from './subtitles.js';
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
-import { assertSoundZip } from './zipCheck.js';
 import { removeFileWhenFree } from './safeFiles.js';
 
 export interface DocConvertResult {
@@ -69,12 +69,21 @@ const CHROME_CANDIDATES = [
 ];
 
 const CJK_FONT_CANDIDATES = [
+  'C:\\Windows\\Fonts\\msyh.ttc',
   'C:\\Windows\\Fonts\\Deng.ttf',
   'C:\\Windows\\Fonts\\simhei.ttf',
+  'C:\\Windows\\Fonts\\simsun.ttc',
   'C:\\Windows\\Fonts\\arial.ttf',
-  '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-  '/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc',
+  '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc',
+  '/usr/share/fonts/truetype/wqy/wqy-microhei.ttc',
+  '/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf',
+  '/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf',
+  '/System/Library/Fonts/PingFang.ttc',
+  '/System/Library/Fonts/STHeiti Medium.ttc',
+  '/System/Library/Fonts/Supplemental/Arial Unicode.ttf',
   '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+  '/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf',
+  '/usr/share/fonts/truetype/freefont/FreeSans.ttf',
 ];
 
 export function findHeadlessBrowser(): string | null {
@@ -83,6 +92,12 @@ export function findHeadlessBrowser(): string | null {
   }
   return null;
 }
+
+/** Test hook for simulating missing or custom headless Chromium installations. */
+export const headlessBrowser = { find: findHeadlessBrowser };
+
+/** Upper bound for browser-based HTML-to-PDF layout before terminating a hung renderer. */
+export const documentPrintTimeout = { ms: 90_000 };
 
 function escapeHtml(text: string): string {
   return text
@@ -194,6 +209,10 @@ ${htmlOpening(bodyHtml)}
   ul, ol { padding-left: 22px; margin: 0 0 12px; }
   li { margin-bottom: 4px; }
   hr { border: none; border-top: 1px solid #dfe3ea; margin: 24px 0; }
+  math { font-family: "Cambria Math", "STIX Two Math", "Latin Modern Math", "DejaVu Math TeX Gyre", "Noto Sans Math", serif; font-size: 1.05em; }
+  .docx-math-block { display: block; text-align: center; margin: 12px 0; }
+  .docx-textbox { border: 1px solid #cbd5e1; background: #f8fafc; border-radius: 6px; padding: 10px 14px; margin: 12px 0; }
+  .docx-chart { margin: 16px 0; text-align: center; }
 </style>
 </head>
 <body>
@@ -239,7 +258,62 @@ const OFFLINE_BROWSER_ARGS = [
   '--no-first-run',
 ];
 
-function printWithBrowser(browserPath: string, extraArgs: string[], pageUrl: string, outputPath: string, signal?: AbortSignal): Promise<void> {
+async function assertValidPdf(filePath: string, fullParse = true): Promise<void> {
+  const bytes = await fs.readFile(filePath);
+  if (bytes.length < 5 || bytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
+    throw new Error('浏览器未生成有效的 PDF 文件');
+  }
+  if (!fullParse) return;
+  if (!bytes.subarray(-1024).includes('%%EOF')) {
+    throw new Error('浏览器未生成有效的 PDF 文件');
+  }
+  try {
+    await withPdfDocument(bytes, (doc) => {
+      if (doc.pageCount < 1) throw new Error('empty');
+      for (let i = 0; i < doc.pageCount; i++) {
+        const size = doc.getPageSize(i);
+        if (!(size.width > 0 && size.height > 0)) throw new Error('invalid page');
+      }
+    });
+  } catch (cause) {
+    throw new Error('浏览器未生成有效的 PDF 文件', { cause });
+  }
+}
+
+function stopBrowser(proc: ReturnType<typeof spawn>): void {
+  try {
+    if (process.platform === 'win32' && proc.pid) {
+      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => proc.kill());
+      return;
+    }
+    const isRealChild = proc instanceof ChildProcess;
+    if (isRealChild && proc.pid) {
+      const pid = proc.pid;
+      try {
+        process.kill(-pid, 'SIGTERM');
+      } catch {}
+      setTimeout(() => {
+        if (proc.exitCode != null || proc.signalCode != null) return;
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {}
+        try {
+          proc.kill('SIGKILL');
+        } catch {}
+      }, 300).unref();
+    }
+    if (proc.exitCode == null && proc.signalCode == null) proc.kill('SIGTERM');
+  } catch {}
+}
+
+function printWithBrowser(
+  browserPath: string,
+  extraArgs: string[],
+  pageUrl: string,
+  outputPath: string,
+  signal?: AbortSignal,
+  timeoutMs = documentPrintTimeout.ms
+): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const args = [
       '--headless=new',
@@ -252,27 +326,42 @@ function printWithBrowser(browserPath: string, extraArgs: string[], pageUrl: str
       '--no-pdf-header-footer',
       pageUrl,
     ];
-    const proc = spawn(browserPath, args, { windowsHide: true });
+    const proc = spawn(browserPath, args, { windowsHide: true, detached: process.platform !== 'win32' });
     let errOut = '';
+    let settled = false;
     let aborted = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const timer = setTimeout(() => {
+      stopBrowser(proc);
+      void fs.unlink(outputPath).catch(() => {});
+      finish(() => reject(Object.assign(new Error('文档排版超时，文件可能过大或样式过于复杂'), { code: 'PRINT_TIMEOUT' })));
+    }, timeoutMs);
     const onAbort = () => {
       aborted = true;
-      try {
-        proc.kill();
-      } catch {}
+      stopBrowser(proc);
+      void fs.unlink(outputPath).catch(() => {});
+      finish(() => reject(new ConversionCancelledError()));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     proc.stderr.on('data', (d) => (errOut += d.toString()));
     proc.on('error', (err) => {
-      signal?.removeEventListener('abort', onAbort);
-      if (aborted) reject(new ConversionCancelledError());
-      else reject(err);
+      finish(() => {
+        if (aborted) reject(new ConversionCancelledError());
+        else reject(err);
+      });
     });
     proc.on('close', (code) => {
-      signal?.removeEventListener('abort', onAbort);
-      if (aborted || signal?.aborted) reject(new ConversionCancelledError());
-      else if (code === 0 && existsSync(outputPath)) resolve();
-      else reject(new Error(errOut || `Chrome PDF exit ${code}`));
+      finish(() => {
+        if (aborted || signal?.aborted) reject(new ConversionCancelledError());
+        else if (code === 0 && existsSync(outputPath)) resolve();
+        else reject(new Error(errOut || `Chrome PDF exit ${code}`));
+      });
     });
   });
 }
@@ -288,6 +377,10 @@ export function configureDocumentPrinter(printer: DocumentPrinter | undefined): 
 
 export const documentPrinter = (): DocumentPrinter | undefined => ownPrinter;
 
+function pushUnique(list: string[] | undefined, message: string): void {
+  if (list && !list.includes(message)) list.push(message);
+}
+
 export async function renderHtmlToPdf(
   htmlContent: string,
   outputPath: string,
@@ -298,33 +391,44 @@ export async function renderHtmlToPdf(
 ): Promise<string> {
   if (signal?.aborted) throw new ConversionCancelledError();
   const own = ownPrinter;
-  const browserPath = findHeadlessBrowser();
-  if (own || browserPath) {
+  const browserPath = headlessBrowser.find();
+  const hadBrowser = Boolean(own || browserPath);
+  if (hadBrowser) {
     const tmpHtml = path.join(tempDir, `print-${Date.now()}-${nanoid(6)}.html`);
     // The BOM outranks a <meta charset> left over from a document in another encoding
     await fs.writeFile(tmpHtml, withBom(restrictHtmlForPrinting(htmlContent, options.pageSize)), 'utf-8');
     const pageUrl = pathToFileURL(tmpHtml).toString();
     // Chrome's sandbox does not work for root, nor on Linux systems that forbid user namespaces
     const sandboxModes = process.platform !== 'linux' ? [[]] : process.getuid?.() === 0 ? [['--no-sandbox']] : [[], ['--no-sandbox']];
-    const ways: Array<{ engine: string; print: () => Promise<void> }> = [];
+    const ways: Array<{ engine: string; fullParse: boolean; print: () => Promise<void> }> = [];
     // A page can crash, for want of memory for example. It gets another chance before the browser of the computer does
-    if (own) for (let i = 0; i < 2; i++) ways.push({ engine: 'Chromium PDF', print: () => own(pageUrl, outputPath, signal, tagged) });
+    if (own) for (let i = 0; i < 2; i++) ways.push({ engine: 'Chromium PDF', fullParse: false, print: () => own(pageUrl, outputPath, signal, tagged) });
     if (browserPath) {
       for (const sandbox of sandboxModes) {
         const mode = tagged ? sandbox : [...sandbox, '--disable-pdf-tagging'];
-        ways.push({ engine: 'Chromium Headless PDF', print: () => printWithBrowser(browserPath, mode, pageUrl, outputPath, signal) });
+        ways.push({
+          engine: 'Chromium Headless PDF',
+          fullParse: true,
+          print: () => printWithBrowser(browserPath, mode, pageUrl, outputPath, signal),
+        });
       }
     }
     let pagesGone = 0;
     try {
-      for (const { engine, print } of ways) {
+      for (const { engine, fullParse, print } of ways) {
         try {
           await print();
+          await assertValidPdf(outputPath, fullParse);
           return engine;
         } catch (err) {
+          await fs.unlink(outputPath).catch(() => {});
           if (signal?.aborted || err instanceof ConversionCancelledError) throw new ConversionCancelledError();
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === 'PRINT_TIMEOUT') {
+            throw new Error('文档排版超时，文件可能过大或样式过于复杂。可以把它分成几份再转', { cause: err });
+          }
           // Two pages in a row are gone: the document needs more memory than there is, in any other browser as well
-          if ((err as NodeJS.ErrnoException).code === 'PAGE_GONE' && ++pagesGone === 2) {
+          if (code === 'PAGE_GONE' && ++pagesGone === 2) {
             throw new Error('这份文件太大或太复杂，内存不够，没法排成 PDF。可以把它分成几份再转');
           }
           // Fall through to the next way, then to pdf-lib
@@ -336,17 +440,83 @@ export async function renderHtmlToPdf(
   }
 
   // Pure Node fallback with pdf-lib + system CJK font (with accurate line wrapping)
-  warnings?.push('没有找到能排版的浏览器（Chrome 或 Edge），PDF 里只有文字，没有版式和图片');
+  pushUnique(
+    warnings,
+    hadBrowser
+      ? '浏览器排版失败，已降级为纯文本 PDF（无版式和图片）'
+      : '没有找到能排版的浏览器（Chrome 或 Edge），PDF 里只有文字，没有版式和图片'
+  );
   const plainText = htmlToPlainText(htmlContent, 72);
+  const hasCjk = /[\u3000-\u9fff\uf900-\ufaff\uac00-\ud7a3]/.test(plainText);
   const pdfDoc = await PDFDocument.create();
-  pdfDoc.registerFontkit(fontkit);
+  interface FontFaceLike {
+    postscriptName?: string;
+    directory?: { tables?: Record<string, unknown> };
+    hasGlyphForCodePoint?: (cp: number) => boolean;
+  }
+  const hasTrueTypeGlyf = (face: FontFaceLike | undefined): boolean =>
+    Boolean(face?.directory?.tables && 'glyf' in face.directory.tables && !('CFF ' in face.directory.tables));
+  const supportsCjk = (face: FontFaceLike | undefined): boolean =>
+    Boolean(face && typeof face.hasGlyphForCodePoint === 'function' && face.hasGlyphForCodePoint(0x4e2d));
+  let requireCjkGlyph = false;
+  const unwrappedFontkit = {
+    create(buffer: Uint8Array, postscriptName?: string) {
+      const created = fontkit.create(buffer as Buffer, postscriptName) as unknown as FontFaceLike & {
+        fonts?: FontFaceLike[];
+      };
+      let face: FontFaceLike | undefined = created;
+      if (created && Array.isArray(created.fonts) && created.fonts.length > 0) {
+        const ttfFaces = created.fonts.filter(hasTrueTypeGlyf);
+        const cjkTtfFaces = requireCjkGlyph ? ttfFaces.filter(supportsCjk) : ttfFaces;
+        const pool = cjkTtfFaces.length > 0 ? cjkTtfFaces : ttfFaces.length > 0 ? ttfFaces : created.fonts;
+        face =
+          pool.find((f) =>
+            /(?:CJKsc|Hans|WenQuanYi|YaHei|PingFang|SimSun|SimHei|DengXian|(?:^|[^A-Za-z])(?:SC|CN)(?:$|[^A-Za-z]))/.test(
+              f.postscriptName ?? ''
+            )
+          ) ?? pool[0];
+      }
+      // pdf-lib + fontkit cannot visibly draw CID CFF outlines and can throw uncaught RangeError inside CFFSubset.encode
+      if (!hasTrueTypeGlyf(face)) {
+        throw new Error('Font lacks TrueType glyf outlines');
+      }
+      if (requireCjkGlyph && !supportsCjk(face)) {
+        throw new Error('Font lacks CJK glyphs');
+      }
+      return face;
+    },
+  };
+  pdfDoc.registerFontkit(unwrappedFontkit as unknown as typeof fontkit);
+
+  const tryEmbedSystemFont = async (needCjk: boolean) => {
+    requireCjkGlyph = needCjk;
+    for (const fontPath of CJK_FONT_CANDIDATES) {
+      if (!existsSync(fontPath)) continue;
+      try {
+        const bytes = await fs.readFile(fontPath);
+        const embedded = await pdfDoc.embedFont(bytes, { subset: true });
+        embedded.widthOfTextAtSize(needCjk ? `${String.fromCodePoint(0x4e2d)}A` : 'A', 11);
+        return embedded;
+      } catch {
+        // Skip damaged, CFF-only, non-CJK (when needCjk), or incompatible system fonts
+      }
+    }
+    return undefined;
+  };
 
   let font;
-  for (const fontPath of CJK_FONT_CANDIDATES) {
-    if (existsSync(fontPath)) {
-      const bytes = await fs.readFile(fontPath);
-      font = await pdfDoc.embedFont(bytes);
-      break;
+  if (plainText.trim().length > 0) {
+    if (hasCjk) {
+      font = await tryEmbedSystemFont(true);
+      if (!font) {
+        pushUnique(
+          warnings,
+          '本机未找到可用的 TrueType 中文字体，降级生成的纯文本 PDF 中中文字符可能无法显示；安装浏览器或 LibreOffice 可完整排版'
+        );
+        font = await tryEmbedSystemFont(false);
+      }
+    } else {
+      font = await tryEmbedSystemFont(false);
     }
   }
   if (!font) {
@@ -361,26 +531,37 @@ export async function renderHtmlToPdf(
   const fontSize = 11;
   const lineHeight = 16;
 
-  const charWidths = new Map<string, number>();
-  const widthOf = (ch: string): number => {
-    const width = charWidths.get(ch) ?? font.widthOfTextAtSize(ch, fontSize);
-    charWidths.set(ch, width);
-    return width;
+  const charWidths = new Map<string, { char: string; width: number }>();
+  const fallbackWidth = font.widthOfTextAtSize('?', fontSize);
+  const measureChar = (ch: string): { char: string; width: number } => {
+    const cached = charWidths.get(ch);
+    if (cached) return cached;
+    try {
+      const width = font.widthOfTextAtSize(ch, fontSize);
+      const entry = { char: ch, width };
+      charWidths.set(ch, entry);
+      return entry;
+    } catch {
+      const entry = { char: '?', width: fallbackWidth };
+      charWidths.set(ch, entry);
+      return entry;
+    }
   };
   const wrapLine = (text: string): string[] => {
-    const clean = text.replace(/\t/g, '  ');
+    const clean = text.replace(/\t/g, '  ').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '');
     if (!clean.trim()) return [''];
     const wrapped: string[] = [];
     let current = '';
     let width = 0;
     for (const ch of clean) {
-      if (width + widthOf(ch) > maxWidth && current.length > 0) {
+      const { char, width: chWidth } = measureChar(ch);
+      if (width + chWidth > maxWidth && current.length > 0) {
         wrapped.push(current);
         current = '';
         width = 0;
       }
-      current += ch;
-      width += widthOf(ch);
+      current += char;
+      width += chWidth;
     }
     if (current) wrapped.push(current);
     return wrapped;
@@ -900,8 +1081,9 @@ export async function convertDocument(
     mdText = htmlToMarkdown(htmlBody);
     plainText = htmlToPlainText(htmlBody);
   } else if (sourceFormat === 'docx') {
+    const docxBytes = await fs.readFile(inputPath);
+    await assertSoundDocx(docxBytes);
     if (targetFormat === 'pdf') {
-      // Only LibreOffice lays a Word file out as Word does, with its headers, colours and page breaks
       if ((await detectLibreOffice()).available) {
         try {
           const engineUsed = await convertOfficeViaLibreOffice(inputPath, 'pdf', outputPath, tempDir, signal);
@@ -909,16 +1091,24 @@ export async function convertDocument(
           return { outputPath, engineUsed, metadata: { format: 'PDF' }, commandSummary: 'soffice --convert-to pdf (docx)' };
         } catch (err) {
           if (signal?.aborted || err instanceof ConversionCancelledError) throw err;
+          warnings.push(
+            err instanceof LibreOfficeTimeoutError || (err as NodeJS.ErrnoException).code === 'ETIMEDOUT'
+              ? 'LibreOffice 转换超时，已改用内置排版引擎生成 PDF；复杂版式可能与 Word 原样略有差异'
+              : 'LibreOffice 转换失败，已改用内置排版引擎生成 PDF；复杂版式可能与 Word 原样略有差异'
+          );
         }
       } else {
-        warnings.push('只保留了文字、标题、列表、表格和图片。安装 LibreOffice 以后，页眉页脚、颜色和分页也会和 Word 里一样');
+        warnings.push('未安装 LibreOffice，已使用内置排版引擎生成 PDF（保留页眉页脚、页面方向、表格、图片与常见公式）；安装 LibreOffice 可获得更接近 Word 原样的复杂版式');
       }
     }
-    assertSoundZip(await fs.readFile(inputPath));
-    const res = await mammoth.convertToHtml({ path: inputPath });
-    htmlBody = await wordPictureSizes(res.value, inputPath);
-    mdText = htmlToMarkdown(htmlBody);
-    plainText = htmlToPlainText(htmlBody);
+    const prepared = await prepareDocxWithoutLibreOffice(inputPath, docxBytes);
+    warnings.push(...prepared.warnings);
+    htmlBody = prepared.bodyHtml;
+    if (targetFormat === 'pdf') {
+      styledHtml = prepared.buildPdfHtml(documentName, options.pdfTheme, options.pageSize);
+    }
+    mdText = htmlToMarkdown(prepared.textFriendlyHtml);
+    plainText = htmlToPlainText(prepared.textFriendlyHtml);
   } else if (sourceFormat === 'epub') {
     const book = await readEbook(inputPath);
     warnings.push(...book.warnings);
@@ -940,6 +1130,7 @@ export async function convertDocument(
           commandSummary: `soffice --convert-to ${targetFormat} (rtf)`,
         };
       }
+      warnings.push('未安装 LibreOffice，RTF 仅保留纯文本，未保留样式、图片和表格；安装 LibreOffice 后可完整还原版式');
     }
     plainText = rtfToPlainText(await fs.readFile(inputPath, 'latin1'));
     const paragraphs = plainText.split(/\n+/);
@@ -1011,7 +1202,7 @@ export async function convertDocument(
     const { html, warnings: missing } = await embedLocalFiles(page, path.dirname(inputPath));
     warnings.push(...missing);
     const engineUsed = await renderHtmlToPdf(html, outputPath, options, tempDir, signal, { warnings });
-    onProgress?.(100, '高精度 PDF 排版导出完成');
+    onProgress?.(100, engineUsed.startsWith('pdf-lib') ? '已降级生成纯文本 PDF' : '高精度 PDF 排版导出完成');
     return {
       outputPath,
       engineUsed,
@@ -1040,6 +1231,11 @@ export async function convertDocument(
 
   if (targetFormat === 'html') {
     if (/<script[\s/>]/i.test(htmlBody)) warnings.push('文档里嵌入的网页脚本（<script>）已停用，打开导出的网页时不会运行');
+    if (sourceFormat === 'md') {
+      const embedded = await embedLocalFiles(htmlBody, path.dirname(inputPath));
+      htmlBody = embedded.html;
+      warnings.push(...embedded.warnings);
+    }
     const fullHtml = wrapStyledHtml(htmlBody, documentName, options.pdfTheme);
     await fs.writeFile(outputPath, fullHtml, 'utf-8');
     onProgress?.(100, '独立样式 HTML 生成完成');

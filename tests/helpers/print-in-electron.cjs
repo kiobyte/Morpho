@@ -105,6 +105,47 @@ async function run() {
   report.stranger = { requests, text: await textOf(stranger) };
   server.close();
 
+  // Multi-section DOCX without LibreOffice (headers/footers, landscape table, MathML) and print timeout enforcement
+  const { libreOfficeDetection } = await import('../../dist-server/server/engines/officeLocator.js');
+  libreOfficeDetection.get = async () => ({ available: false });
+  const { Document, Header, Footer, Paragraph, TextRun, PageOrientation, Packer, Math: DocxMath, MathFraction, MathRun } = require('docx');
+  const docxBuf = await Packer.toBuffer(
+    new Document({
+      sections: [
+        {
+          headers: { default: new Header({ children: [new Paragraph('ELEC-HDR-01')] }) },
+          footers: { default: new Footer({ children: [new Paragraph('ELEC-FTR-99')] }) },
+          children: [
+            new Paragraph({
+              children: [
+                new TextRun('Formula: '),
+                new DocxMath({ children: [new MathFraction({ numerator: [new MathRun('a+b')], denominator: [new MathRun('2c')] })] }),
+              ],
+            }),
+          ],
+        },
+        {
+          properties: { page: { size: { orientation: PageOrientation.LANDSCAPE } } },
+          headers: { default: new Header({ children: [new Paragraph('ELEC-LAND-HDR')] }) },
+          children: [new Paragraph('Landscape page body')],
+        },
+      ],
+    })
+  );
+  const docxPrinted = await converter.convert('elec-layout.docx', docxBuf, 'pdf');
+  report.docxLayout = await withPdfDocument(docxPrinted.bytes, (doc) =>
+    Array.from({ length: doc.pageCount }, (_, i) => ({ ...doc.getPageSize(i), text: doc.getPageText(i) }))
+  );
+
+  const timeoutPage = path.join(work, 'timeout.html');
+  await fs.writeFile(timeoutPage, heavy);
+  report.timedOut = await printDocument(pathToFileURL(timeoutPage).href, path.join(work, 'timeout.pdf'), undefined, true, 150).then(
+    () => 'done',
+    (err) => err.code || err.message
+  );
+  for (let i = 0; i < 50 && (pageProcesses() > 0 || webContents.getAllWebContents().length > 0); i++) await sleep(100);
+  report.timeoutProcessesLeft = pageProcesses();
+
   report.pagesLeft = webContents.getAllWebContents().length;
   report.windowsClosed = windowsClosed;
   await converter.dispose();

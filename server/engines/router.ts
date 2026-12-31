@@ -610,6 +610,12 @@ export class ConversionManager {
       await checkSource(upload);
       const outStat = await fs.stat(outputPath);
       if (controller.signal.aborted) throw new ConversionCancelledError();
+      const expectsNonEmpty =
+        ['image', 'video', 'audio', 'archive'].includes(actualDef.category) ||
+        ['pdf', 'docx', 'xlsx'].includes(actualDef.id);
+      if (expectsNonEmpty && outStat.size === 0) {
+        throw new Error('转换结果文件为空，未生成有效文件');
+      }
       const durationMs = Math.max(1, Date.now() - started);
       const sizeDeltaPercent =
         upload.size > 0

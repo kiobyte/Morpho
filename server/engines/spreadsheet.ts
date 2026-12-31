@@ -196,19 +196,19 @@ export function openWorkbook(data: Buffer, whole = false): { workbook: XLSX.Work
   return { workbook, moved };
 }
 
-/** Programs other than Excel can leave out what a formula comes to. SheetJS drops such cells without a word. */
-export async function countUncalculated(data: Buffer): Promise<number> {
-  if (data.readUInt16LE(0) !== 0x4b50) return 0; // .xls always has the results
-  let count = 0;
+/** Plain OOXML workbooks without macros, signatures, or embedded objects can be saved byte-for-byte intact. */
+export async function canCopyXlsx(data: Buffer): Promise<boolean> {
+  if (data.length < 2 || data.readUInt16LE(0) !== 0x4b50) return false;
   const zip = await JSZip.loadAsync(data);
-  for (const sheet of zip.file(/^xl\/worksheets\/[^/]+\.xml$/)) {
-    const xml = await sheet.async('string');
-    if (!/<f[\s>/]/.test(xml)) continue;
-    for (const [, attributes, content] of xml.matchAll(/<c\b([^>]*[^/>])>([\s\S]*?)<\/c>/g)) {
-      if (/<f[\s>/]/.test(content) && !/<v[^>]*>[^<]/.test(content) && !/\st="str"/.test(attributes)) count++;
-    }
-  }
-  return count;
+  const types = await zip.file('[Content_Types].xml')?.async('string');
+  if (!types || !zip.file('xl/workbook.xml')) return false;
+  return (
+    types.includes('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml') &&
+    zip.file('_rels/.rels') !== null &&
+    zip.file('xl/_rels/workbook.xml.rels') !== null &&
+    zip.file(/^xl\/worksheets\/[^/]+\.xml$/).length > 0 &&
+    zip.file(/(?:vbaProject|macrosheets|activeX|embeddings|_xmlsignatures)/i).length === 0
+  );
 }
 
 /**
@@ -248,7 +248,9 @@ export function readWorkbookTables(wb: XLSX.WorkBook, asShown = false): { tables
     const at = headingLine(lines);
     const { columns, unnamed } = nameColumns(lines[at]);
     const rows = XLSX.utils.sheet_to_json<TableRow>(sheet, { defval: '', header: columns, range: { s: { r: s.r + at + 1, c: s.c }, e } });
-    if (rows.length > 0) tables.push(withoutEmptyColumns({ name, rows, columns, unnamed, titles: lines.slice(0, at) }));
+    if (rows.length > 0 || (columns.length > 0 && lines[at].some((text) => !isBlank(text)))) {
+      tables.push(withoutEmptyColumns({ name, rows, columns, unnamed, titles: lines.slice(0, at) }));
+    }
   });
   return { tables, hidden };
 }

@@ -83,10 +83,18 @@ const INLINE = /^(a|abbr|b|bdi|bdo|cite|code|del|em|font|i|ins|kbd|mark|q|s|samp
  * Makes the tables of a document narrow enough for the page, which would otherwise end in the middle of them. The widest get
  * a page of their own that is turned around.
  */
-export function fitTablesOf(html: string, room: { portrait: number; landscape: number }, fontSize: number, padding: number, mono: boolean): string {
+export function fitTablesOf(
+  html: string,
+  room: { portrait: number; landscape: number },
+  fontSize: number,
+  padding: number,
+  mono: boolean,
+  widePage: string | false = 'wide'
+): string {
   if (!/<table\b/i.test(html)) return html;
   interface Open {
     at: number;
+    hasStyle: boolean;
     widths: number[];
     column: number;
   }
@@ -119,15 +127,15 @@ export function fitTablesOf(html: string, room: { portrait: number; landscape: n
     const nameEnd = match.index + 1 + name.length;
     if (tag === 'table' && !closing) {
       cell = null; // a table in a table: only what is around it no longer counts
-      open.push({ at: nameEnd, widths: [], column: 0 });
+      open.push({ at: nameEnd, hasStyle: /\sstyle\s*=/i.test(text), widths: [], column: 0 });
     } else if (tag === 'table') {
       endCell();
       const table = open.pop();
       const needed = table?.widths.reduce((sum, w) => sum + w * fontSize + padding, 0) ?? 0;
-      if (table && needed > room.portrait) {
-        const wide = room.portrait / needed < 0.6 && open.length === 0;
+      if (table && !table.hasStyle && needed > room.portrait) {
+        const wide = Boolean(widePage) && room.portrait / needed < 0.6 && open.length === 0;
         const fit = Math.max(0.3, (wide ? room.landscape : room.portrait) / needed).toFixed(3);
-        attributes.push({ at: table.at, text: ` style="--fit: ${fit}${wide ? `; page: wide; width: ${room.landscape}px` : ''}"` });
+        attributes.push({ at: table.at, text: ` style="--fit: ${fit}${wide ? `; page: ${widePage}; width: ${room.landscape}px` : ''}"` });
       }
     } else if (tag === 'tr') {
       endCell();
