@@ -12,6 +12,7 @@ export type SevenZipSourceKind = 'managed' | 'bundled' | 'system' | 'missing';
 export interface SevenZipDetection {
   available: boolean;
   version?: string;
+  rar?: boolean;
   source: SevenZipSourceKind;
   command: string;
 }
@@ -99,7 +100,7 @@ function getCandidates(): SevenZipCandidate[] {
   return [...explicit, ...discovered.filter((c) => !isReduced(c)), ...discovered.filter(isReduced)];
 }
 
-async function probeSevenZipCommand(cmd: string): Promise<{ ok: boolean; version?: string }> {
+async function probeSevenZipCommand(cmd: string): Promise<{ ok: boolean; version?: string; rar?: boolean }> {
   return new Promise((resolve) => {
     try {
       const proc = spawn(cmd, ['i'], { windowsHide: true });
@@ -124,7 +125,9 @@ async function probeSevenZipCommand(cmd: string): Promise<{ ok: boolean; version
               .split(/\r?\n/)
               .map((l) => l.trim())
               .find((l) => /7-zip/i.test(l)) || out.trim().split(/\r?\n/)[0];
-          resolve({ ok: true, version: firstLine?.slice(0, 96) });
+          const formats = out.split(/^Formats:\s*$/im)[1]?.split(/^Codecs:/im)[0];
+          const rar = formats === undefined ? undefined : /\sRar(?:5)?\s/i.test(formats);
+          resolve({ ok: true, version: firstLine?.slice(0, 96), rar });
         } else {
           resolve({ ok: false });
         }
@@ -145,6 +148,7 @@ async function findSevenZip(): Promise<SevenZipDetection> {
       return {
         available: true,
         version: res.version,
+        rar: res.rar,
         source: entry.source,
         command: entry.command,
       };
@@ -158,10 +162,13 @@ async function findSevenZip(): Promise<SevenZipDetection> {
   };
 }
 
-export async function resolveSevenZipCommand(): Promise<string> {
+export async function resolveSevenZipCommand(format?: string): Promise<string> {
   const det = await detectSevenZip();
   if (!det.available) {
     throw new MissingToolError('7zip');
+  }
+  if (format === 'rar' && det.rar === false) {
+    throw new Error('当前 7-Zip 未包含 RAR 解压模块，请使用支持 RAR 的完整版本');
   }
   return det.command;
 }

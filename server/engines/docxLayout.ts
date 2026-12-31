@@ -66,6 +66,7 @@ const orderedParser = new XMLParser({
   attributeNamePrefix: '@_',
   trimValues: false,
   parseTagValue: false,
+  processEntities: false,
 });
 
 const plainParser = new XMLParser({
@@ -101,23 +102,31 @@ function childrenOf(node: OrderedNode, key: string): OrderedNode[] {
 }
 
 function decodeBasicXmlEntities(s: string): string {
-  return s
-    .replace(/&#x([0-9a-fA-F]+);/g, (all, hex: string) => {
+  return s.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(lt|gt|quot|apos|amp));/g, (all, hex?: string, dec?: string, named?: string) => {
+    if (hex !== undefined) {
       const cp = Number.parseInt(hex, 16);
       return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
-    })
-    .replace(/&#(\d+);/g, (all, dec: string) => {
+    }
+    if (dec !== undefined) {
       const cp = Number.parseInt(dec, 10);
       return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : all;
-    })
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&amp;/g, '&');
+    }
+    switch (named) {
+      case 'lt': return '<';
+      case 'gt': return '>';
+      case 'quot': return '"';
+      case 'apos': return "'";
+      case 'amp': return '&';
+      default: return all;
+    }
+  });
 }
 
-function findBalancedElements(xml: string, tagName: string): Array<{ start: number; end: number; text: string }> {
+function findBalancedElements(
+  xml: string,
+  tagName: string,
+  includeSelfClosing = false
+): Array<{ start: number; end: number; text: string }> {
   const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const tagRegex = new RegExp(`<(\\/?)${escapedTag}(?=[\\s/>])(?:"[^"]*"|'[^']*'|[^'">])*>`, 'g');
   const spans: Array<{ start: number; end: number; text: string }> = [];
@@ -127,7 +136,14 @@ function findBalancedElements(xml: string, tagName: string): Array<{ start: numb
     const token = m[0];
     const isClose = m[1] === '/';
     const isSelfClosing = !isClose && token.endsWith('/>');
-    if (isSelfClosing) continue;
+    if (isSelfClosing) {
+      if (includeSelfClosing && depth === 0) {
+        const start = m.index!;
+        const end = start + token.length;
+        spans.push({ start, end, text: token });
+      }
+      continue;
+    }
     if (!isClose) {
       if (depth === 0) openStart = m.index!;
       depth++;
@@ -589,7 +605,7 @@ function extractHeaderFooterParagraphTokens(pXml: string): { alignment: 'left' |
   });
 
   const tokenRegex =
-    /<w:fldSimple\b[^>]*\bw:instr="([^"]*)"[^>]*\/>|<w:fldSimple\b[^>]*\bw:instr="([^"]*)"(?<!\/)>[\s\S]*?<\/w:fldSimple>|<w:fldChar\b[^>]*\bw:fldCharType="([^"]+)"[^>]*\/?>|<w:instrText(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/w:instrText>|<w:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/w:t>|<w:br\b[^>]*\/?>|<w:tab\b[^>]*\/?>/g;
+    /<w:fldSimple\b[^>]*\bw:instr="([^"]*)"[^>]*\/>|<w:fldSimple\b[^>]*\bw:instr="([^"]*)"(?:[^/>]|\/(?!>))*>[\s\S]*?<\/w:fldSimple>|<w:fldChar\b[^>]*\bw:fldCharType="([^"]+)"[^>]*\/?>|<w:instrText(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/w:instrText>|<w:t(?:\s[^>]*)?(?<!\/)>([\s\S]*?)<\/w:t>|<w:br\b[^>]*\/?>|<w:tab\b[^>]*\/?>/g;
   for (const m of normalized.matchAll(tokenRegex)) {
     const [full, selfSimpleInstr, pairedSimpleInstr, fldType, instrText, runText] = m;
     const simpleInstr = selfSimpleInstr ?? pairedSimpleInstr;
@@ -697,12 +713,17 @@ function tokensToCssContent(tokens: HeaderFooterToken[]): string {
     .map((t) => {
       if (t.kind === 'page') return 'counter(page)';
       if (t.kind === 'pages') return 'counter(pages)';
-      const escaped = t.value
-        .replace(/\\/g, '\\\\')
-        .replace(/"/g, '\\"')
-        .replace(/</g, '\\3c ')
-        .replace(/>/g, '\\3e ')
-        .replace(/\r?\n/g, '\\A ');
+      // Escape backslashes, quotes, angle brackets, CR/LF/FF, and every ASCII control character so CSS strings can never break out
+      const escaped = Array.from(t.value.replace(/\r\n/g, '\n'), (ch) => {
+        if (ch === '\\') return '\\\\';
+        if (ch === '"') return '\\"';
+        if (ch === '<') return '\\3c ';
+        if (ch === '>') return '\\3e ';
+        if (ch === '\n' || ch === '\r') return '\\A ';
+        if (ch === '\f') return '\\C ';
+        const cp = ch.charCodeAt(0);
+        return cp < 0x20 || cp === 0x7f ? `\\${cp.toString(16)} ` : ch;
+      }).join('');
       return `"${escaped}"`;
     })
     .join(' ');
@@ -710,7 +731,7 @@ function tokensToCssContent(tokens: HeaderFooterToken[]): string {
 
 function tokensToHtmlPreview(tokens: HeaderFooterToken[]): string {
   return trimTokens(tokens)
-    .map((t) => (t.kind === 'page' ? '1' : t.kind === 'pages' ? '1' : escapeHtml(t.value).replace(/\n/g, '<br/>')))
+    .map((t) => (t.kind === 'page' ? '1' : t.kind === 'pages' ? '1' : escapeHtml(t.value).replace(/\r\n|\r|\n/g, '<br/>')))
     .join('');
 }
 
@@ -719,12 +740,26 @@ const twipsToMm = (twips: number | undefined, fallbackMm: number): number => {
   return Math.round(((twips / 1440) * 25.4) * 10) / 10;
 };
 
+function stripElementBlocks(xml: string, tagName: string): string {
+  const spans = findBalancedElements(xml, tagName, true);
+  if (spans.length === 0) return xml;
+  let out = '';
+  let last = 0;
+  for (const span of spans) {
+    out += xml.slice(last, span.start);
+    last = span.end;
+  }
+  return out + xml.slice(last);
+}
+
 async function parseSectionPr(
-  sectPrXml: string,
+  rawSectPrXml: string,
   zip: JSZip,
   rels: Map<string, { type: string; target: string }>,
   previous?: DocxSectionMeta
 ): Promise<{ meta: DocxSectionMeta; hfVisuals: number }> {
+  // Ignore historical properties stored inside tracked-changes <w:sectPrChange>
+  const sectPrXml = stripElementBlocks(rawSectPrXml, 'w:sectPrChange');
   const pgSzMatch = sectPrXml.match(/<w:pgSz\b([^>]*)\/?>/);
   const pgSzAttrs = pgSzMatch?.[1] ?? '';
   const rawW = Number(pgSzAttrs.match(/\bw:w="(\d+)"/)?.[1] ?? 0) || undefined;
@@ -901,21 +936,35 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
       rewritten += docXml.slice(last, span.start);
       last = span.end;
       const choiceSpans = findBalancedElements(span.text, 'mc:Choice');
-      const supportedChoice = choiceSpans
-        .map((c) => c.text.replace(/^<mc:Choice\b(?:"[^"]*"|'[^']*'|[^'">])*>/, '').replace(/<\/mc:Choice>$/, ''))
-        .find((inner) => /<w:drawing\b|<c:chart\b|<w:txbxContent\b|<m:oMath/.test(inner));
+      const choiceInners = choiceSpans.map((c) =>
+        c.text.replace(/^<mc:Choice\b(?:"[^"]*"|'[^']*'|[^'">])*>/, '').replace(/<\/mc:Choice>$/, '')
+      );
+      const afterChoices = choiceSpans.length > 0 ? span.text.slice(choiceSpans[choiceSpans.length - 1].end) : span.text;
+      const fallbackSpan = findBalancedElements(afterChoices, 'mc:Fallback')[0];
+      const fallbackInner = fallbackSpan
+        ? fallbackSpan.text.replace(/^<mc:Fallback\b(?:"[^"]*"|'[^']*'|[^'">])*>/, '').replace(/<\/mc:Fallback>$/, '')
+        : undefined;
+      const hasRenderableFallback = Boolean(
+        fallbackInner && /<a:blip\b|<v:imagedata\b|<c:chart\b|<w:txbxContent\b|<m:oMath/.test(fallbackInner)
+      );
+      const isSupportedChoice = (inner: string): boolean => {
+        if (!/<w:drawing\b|<c:chart\b|<w:txbxContent\b|<m:oMath/.test(inner)) return false;
+        // If Choice only holds an unrenderable cx:chart or SmartArt diagram while Fallback provides a bitmap/renderable preview, prefer Fallback
+        const unrenderableOnly =
+          /<cx:chart\b|<dgm:relIds\b/.test(inner) && !/<c:chart\b|<w:txbxContent\b|<m:oMath/.test(inner);
+        return !(unrenderableOnly && hasRenderableFallback);
+      };
+      const supportedChoice = choiceInners.find(isSupportedChoice);
       if (supportedChoice !== undefined) {
         rewritten += supportedChoice;
         changed = true;
         continue;
       }
-      const afterChoices = choiceSpans.length > 0 ? span.text.slice(choiceSpans[choiceSpans.length - 1].end) : span.text;
-      const fallbackSpan = findBalancedElements(afterChoices, 'mc:Fallback')[0];
-      if (fallbackSpan) {
-        rewritten += fallbackSpan.text.replace(/^<mc:Fallback\b(?:"[^"]*"|'[^']*'|[^'">])*>/, '').replace(/<\/mc:Fallback>$/, '');
+      if (fallbackInner !== undefined) {
+        rewritten += fallbackInner;
         changed = true;
-      } else if (choiceSpans.length > 0) {
-        rewritten += choiceSpans[0].text.replace(/^<mc:Choice\b(?:"[^"]*"|'[^']*'|[^'">])*>/, '').replace(/<\/mc:Choice>$/, '');
+      } else if (choiceInners.length > 0) {
+        rewritten += choiceInners[0];
         changed = true;
       } else {
         rewritten += span.text;
@@ -976,15 +1025,19 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
         continue;
       }
 
-      const txbx = findBalancedElements(drawing, 'w:txbxContent')[0]?.text;
-      if (txbx) {
-        const extracted = extractTextBoxContent(txbx);
-        if (extracted.html) {
-          const key = makeSentinel({ html: extracted.html, text: extracted.text, block: true });
-          // Keep any embedded image in the drawing alongside the extracted text box
-          rewritten += /<a:blip\b/.test(drawing) ? `${drawing}<w:t>${key}</w:t>` : `<w:t>${key}</w:t>`;
-          continue;
-        }
+      // Extract ALL text boxes in a drawing (including grouped shapes <wpg:wgp> with multiple <w:txbxContent>)
+      const extractedBoxes = findBalancedElements(drawing, 'w:txbxContent')
+        .map((b) => extractTextBoxContent(b.text))
+        .filter((e) => e.html);
+      if (extractedBoxes.length > 0) {
+        const key = makeSentinel({
+          html: extractedBoxes.map((b) => b.html).join('\n'),
+          text: extractedBoxes.map((b) => b.text).join('\n\n'),
+          block: true,
+        });
+        // Keep any embedded image in the drawing alongside the extracted text box(es)
+        rewritten += /<a:blip\b/.test(drawing) ? `${drawing}<w:t>${key}</w:t>` : `<w:t>${key}</w:t>`;
+        continue;
       }
 
       rewritten += drawing;
@@ -1000,11 +1053,16 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
     for (const span of pictSpans) {
       rewritten += docXml.slice(last, span.start);
       last = span.end;
-      const txbx = findBalancedElements(span.text, 'w:txbxContent')[0]?.text;
-      const extracted = txbx ? extractTextBoxContent(txbx) : { html: '', text: '' };
-      if (extracted.html) {
-        const key = makeSentinel({ html: extracted.html, text: extracted.text, block: true });
-        rewritten += `<w:t>${key}</w:t>`;
+      const extractedBoxes = findBalancedElements(span.text, 'w:txbxContent')
+        .map((b) => extractTextBoxContent(b.text))
+        .filter((e) => e.html);
+      if (extractedBoxes.length > 0) {
+        const key = makeSentinel({
+          html: extractedBoxes.map((b) => b.html).join('\n'),
+          text: extractedBoxes.map((b) => b.text).join('\n\n'),
+          block: true,
+        });
+        rewritten += /<v:imagedata\b/.test(span.text) ? `${span.text}<w:t>${key}</w:t>` : `<w:t>${key}</w:t>`;
       } else {
         rewritten += span.text;
       }
@@ -1012,14 +1070,16 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
     docXml = rewritten + docXml.slice(last);
   }
 
-  // 5. Mark explicit page breaks (<w:br w:type="page"/> and <w:pageBreakBefore/>)
-  docXml = docXml.replace(/<w:br\b[^>]*\bw:type="page"[^>]*\/?>/g, () => {
-    const key = makeSentinel({ html: '<div class="docx-page-break"></div>', text: '', block: true });
-    return `<w:t>${key}</w:t>`;
-  });
+  // 5. Mark explicit page breaks (both self-closing <w:br w:type="page"/> and paired <w:br w:type="page"></w:br>)
+  docXml = docXml.replace(
+    /<w:br\b[^>]*\bw:type=["']page["'][^>]*\/>|<w:br\b[^>]*\bw:type=["']page["'][^>]*>\s*<\/w:br>/g,
+    () => {
+      const key = makeSentinel({ html: '<div class="docx-page-break"></div>', text: '', block: true });
+      return `<w:t>${key}</w:t>`;
+    }
+  );
 
-  // 6. Parse section properties (<w:sectPr> or self-closing <w:sectPr/>) and mark intermediate section boundaries & pageBreakBefore
-  const SECT_PR_PATTERN = /<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/;
+  // 6. Parse section properties (<w:sectPr>, self-closing <w:sectPr/>, and tracked-changes <w:sectPrChange>) using balanced scanning
   const sectionMarkers: string[] = [];
   const rawSectPrs: string[] = [];
   const paraSpans = findBalancedElements(docXml, 'w:p');
@@ -1034,9 +1094,9 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
         const key = makeSentinel({ html: '<div class="docx-page-break"></div>', text: '', block: true });
         result = `<w:p><w:r><w:t>${key}</w:t></w:r></w:p>${result}`;
       }
-      const sectMatch = span.text.match(SECT_PR_PATTERN);
-      if (sectMatch) {
-        rawSectPrs.push(sectMatch[0]);
+      const sectSpan = findBalancedElements(span.text, 'w:sectPr', true)[0];
+      if (sectSpan) {
+        rawSectPrs.push(sectSpan.text);
         const marker = `MTBX${nonce}SECT${sectionMarkers.length}Z`;
         sectionMarkers.push(marker);
         result = `${result}<w:p><w:r><w:t>${marker}</w:t></w:r></w:p>`;
@@ -1045,12 +1105,12 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
     }
     docXml = rewritten + docXml.slice(last);
   }
-  // Extract the final body-level <w:sectPr> (never spanning across an earlier section's <w:sectPr>)
-  const allSectPrs = [...docXml.matchAll(new RegExp(SECT_PR_PATTERN.source, 'g'))];
+  // Extract the final body-level <w:sectPr> via balanced scanning so nested <w:sectPrChange><w:sectPr> never truncates
+  const allSectPrs = findBalancedElements(docXml, 'w:sectPr', true);
   const lastSect = allSectPrs.at(-1);
   const bodyEndSect =
-    lastSect !== undefined && /^\s*<\/w:body>/.test(docXml.slice(lastSect.index! + lastSect[0].length))
-      ? lastSect[0]
+    lastSect !== undefined && /^\s*<\/w:body>/.test(docXml.slice(lastSect.end))
+      ? lastSect.text
       : undefined;
   rawSectPrs.push(bodyEndSect ?? '<w:sectPr/>');
 
@@ -1077,7 +1137,14 @@ export async function prepareDocxWithoutLibreOffice(inputPath: string, bytes: Bu
 
   // 8. Run mammoth on the in-memory augmented DOCX package (fall back to original bytes if XML ever fails validation)
   const validAugmented = XMLValidator.validate(docXml) === true;
-  if (validAugmented) zip.file('word/document.xml', docXml);
+  if (validAugmented) {
+    zip.file('word/document.xml', docXml);
+  } else {
+    // Never keep mismatched section markers or sentinels when falling back to unaugmented XML
+    sectionMarkers.length = 0;
+    sentinels.clear();
+    if (sectionsMeta.length > 1) sectionsMeta.splice(1);
+  }
   const augmentedBuffer = validAugmented ? await zip.generateAsync({ type: 'nodebuffer' }) : bytes;
   const mammothRes = await mammoth.convertToHtml({ buffer: augmentedBuffer });
   const rawHtml = await wordPictureSizes(mammothRes.value, inputPath);

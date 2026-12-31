@@ -5995,7 +5995,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-tar@8.2.0
+tar@8.2.3
 License: BlueOak-1.0.0
 
 # Blue Oak Model License

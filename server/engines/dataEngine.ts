@@ -15,7 +15,7 @@ import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { EXACT_YAML, isRawJSON, parseJson, toJson } from './exactNumbers.js';
 import { assertExcelPackageIntegrity, inspectExcelPackage, type ExcelPackageReport, type RenderedChart } from './ooxmlCharts.js';
-import { EXCEL_LIMITS, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
+import { canCopyXlsx, EXCEL_LIMITS, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 import { generateTypeScript } from './typeInference.js';
@@ -720,6 +720,17 @@ export async function convertData(
     workbook = opened.workbook;
     const isVisualTarget = targetFormat === 'pdf' || targetFormat === 'html';
     if (targetFormat === 'xlsx') {
+      if (!options.stripMetadata && !options.sortKeys && opened.moved.length === 0 && (await canCopyXlsx(bytes))) {
+        await fs.writeFile(outputPath, bytes);
+        onProgress?.(100, `Excel 工作簿已原样保存 (${workbook.SheetNames.length} 个工作表)`);
+        return {
+          outputPath,
+          engineUsed: 'XLSX (original)',
+          metadata: { format: 'XLSX' },
+          warnings,
+          commandSummary: `xlsx copy sheets=${workbook.SheetNames.length}`,
+        };
+      }
       excelReport = await inspectExcelPackage(bytes, workbook, { renderCharts: false, checkIntegrity: false });
       if (opened.moved.length > 0) warnings.push(`有些单元格离得太远，中间的空行和空列已去掉，公式换成了算好的结果：${opened.moved.join('、')}`);
       if (excelReport.totalCharts > 0) {

@@ -203,10 +203,68 @@ function blendOverBase({ r, g, b, a }: Rgb, base: { r: number; g: number; b: num
   };
 }
 
+/** Resolves CSS var(--name, fallback) calls with balanced parentheses (e.g. rgba() fallbacks) and chained variables. */
+function resolveCssVars(input: string, vars: Map<string, string>, maxDepth = 5): string {
+  let current = input;
+  for (let pass = 0; pass < maxDepth; pass++) {
+    if (!/var\s*\(/i.test(current)) break;
+    let out = '';
+    let i = 0;
+    let changed = false;
+    while (i < current.length) {
+      const rest = current.slice(i);
+      const m = /^var\s*\(/i.exec(rest);
+      if (!m) {
+        out += current[i++];
+        continue;
+      }
+      const open = i + m[0].length;
+      let depth = 1;
+      let end = open;
+      let quote = '';
+      for (; end < current.length && depth > 0; end++) {
+        const ch = current[end];
+        if (quote) {
+          if (ch === '\\') end++;
+          else if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '(') {
+          depth++;
+        } else if (ch === ')') {
+          depth--;
+        }
+      }
+      if (depth !== 0) {
+        out += current[i++];
+        continue;
+      }
+      const inner = current.slice(open, end - 1);
+      const parts = splitTopLevel(inner, ',');
+      const name = parts[0]?.trim();
+      const fallback = parts.length > 1 ? parts.slice(1).join(',').trim() : undefined;
+      const replacement = (name ? vars.get(name) : undefined) ?? fallback;
+      if (replacement !== undefined) {
+        out += replacement;
+        changed = true;
+      } else {
+        out += current.slice(i, end);
+      }
+      i = end;
+    }
+    current = out;
+    if (!changed) break;
+  }
+  return current;
+}
+
+/** Strips url(...) values so filenames like url("red-bg.png") are never mistaken for W3C named colors. */
+function stripCssUrls(value: string): string {
+  return value.replace(/url\(\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^)]*)\s*\)/gi, ' ');
+}
+
 function extractGradientFallbackColor(value: string, vars: Map<string, string>): string | undefined {
-  const resolved = value.replace(/var\(\s*(--[\w-]+)(?:\s*,\s*([^)]+))?\s*\)/gi, (all, name: string, fallback?: string) =>
-    vars.get(name) ?? fallback?.trim() ?? all
-  );
+  const resolved = resolveCssVars(value, vars);
   const startMatch = /(?:repeating-)?(?:linear|radial|conic)-gradient\(/i.exec(resolved);
   if (!startMatch) return undefined;
   const open = startMatch.index + startMatch[0].length;
@@ -219,7 +277,7 @@ function extractGradientFallbackColor(value: string, vars: Map<string, string>):
   if (depth !== 0) return undefined;
 
   // Check if a solid base color appears outside the gradient(...) call (e.g. `background: #1e293b linear-gradient(rgba(255,255,255,.2), transparent)`)
-  const outside = `${resolved.slice(0, startMatch.index)} ${resolved.slice(end)}`;
+  const outside = stripCssUrls(`${resolved.slice(0, startMatch.index)} ${resolved.slice(end)}`);
   let baseRgb: { r: number; g: number; b: number } = { r: 255, g: 255, b: 255 };
   let hasBaseColor = false;
   for (const token of outside.match(/(?:rgba?|hsla?)\([^)]*\)|#[0-9a-f]{3,8}\b|\b[a-z]+\b/gi) ?? []) {
@@ -403,6 +461,17 @@ function extractHighlightBg(rPrXml: string): string | undefined {
   return match ? WORD_HIGHLIGHT_HEX[match[1]] : undefined;
 }
 
+/** Inserts <w:color> inside <w:rPr> in valid ECMA-376 CT_RPr sequence order (before spacing/sz/highlight/u/shd/...). */
+function insertColorIntoRPr(rPrXml: string, hex: string): string {
+  const colorTag = `<w:color w:val="${hex}"/>`;
+  const afterColor = /<w:(?:spacing|w|kern|position|sz|szCs|highlight|u|effect|bdr|shd|fitText|vertAlign|rtl|cs|em|lang|eastAsianLayout|specVanish|oMath)\b/;
+  const m = afterColor.exec(rPrXml);
+  if (m && m.index > 0) {
+    return `${rPrXml.slice(0, m.index)}${colorTag}${rPrXml.slice(m.index)}`;
+  }
+  return rPrXml.replace('</w:rPr>', `${colorTag}</w:rPr>`);
+}
+
 /**
  * Ensures no text run in the generated Word document is invisible against its effective background
  * (e.g. white headings from dark-mode HTML body, image overlays, or remote stylesheets on Word's white page).
@@ -417,8 +486,8 @@ async function ensureReadableDocxContrast(buffer: Buffer): Promise<{ buffer: Buf
   const paraStack: Array<{ bg: string | undefined; isHeading: boolean }> = [];
   let adjusted = 0;
 
-  // Walk block and run tags in order while keeping all unrelated markup byte-identical
-  const tokens = xml.matchAll(/<w:tc(?:\s[^>]*)?>|<\/w:tc>|<w:tcPr>[\s\S]*?<\/w:tcPr>|<w:p(?:\s[^>]*)?>|<\/w:p>|<w:pPr>[\s\S]*?<\/w:pPr>|<w:r(?:\s[^>]*)?>|<\/w:r>|<w:rPr>[\s\S]*?<\/w:rPr>/g);
+  // Walk block and run tags in order (ignoring self-closing <w:p/> / <w:r/> / <w:tc/>) while keeping all unrelated markup byte-identical
+  const tokens = xml.matchAll(/<w:tc(?:\s[^>]*)?(?<!\/)>|<\/w:tc>|<w:tcPr>[\s\S]*?<\/w:tcPr>|<w:p(?:\s[^>]*)?(?<!\/)>|<\/w:p>|<w:pPr>[\s\S]*?<\/w:pPr>|<w:r(?:\s[^>]*)?(?<!\/)>|<\/w:r>|<w:rPr>[\s\S]*?<\/w:rPr>/g);
   let out = '';
   let last = 0;
   let inRun = false;
@@ -493,7 +562,7 @@ async function ensureReadableDocxContrast(buffer: Buffer): Promise<{ buffer: Buf
         const lightHex = currentPara?.isHeading ? 'FFFFFF' : 'F8FAFC';
         out += autoColorMatch
           ? token.replace(autoColorMatch[0], `<w:color w:val="${lightHex}"/>`)
-          : token.replace('</w:rPr>', `<w:color w:val="${lightHex}"/></w:rPr>`);
+          : insertColorIntoRPr(token, lightHex);
         continue;
       }
       out += token;

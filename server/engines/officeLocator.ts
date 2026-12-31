@@ -6,9 +6,9 @@ import { ChildProcess, spawn } from 'node:child_process';
 import { XMLValidator } from 'fast-xml-parser';
 import JSZip from 'jszip';
 import { nanoid } from 'nanoid';
-import { PDFDocument } from 'pdf-lib';
 import { Detection } from './detection.js';
 import { ConversionCancelledError } from './mediaEngine.js';
+import { withPdfDocument } from './pdfiumEngine.js';
 import { assertSoundZip } from './zipCheck.js';
 
 export interface LibreOfficeDetection {
@@ -67,26 +67,31 @@ function getOfficeCandidates(): string[] {
 function probeSoffice(cmd: string): Promise<{ ok: boolean; timedOut?: boolean; version?: string }> {
   return new Promise((resolve) => {
     try {
-      const proc = spawn(cmd, ['--version'], { windowsHide: true });
+      const proc = spawn(cmd, ['--version'], { windowsHide: true, detached: process.platform !== 'win32' });
       let out = '';
-      proc.stdout.on('data', (d) => (out += d.toString('utf-8')));
-      proc.stderr.on('data', (d) => (out += d.toString('utf-8')));
-      const timer = setTimeout(() => {
-        try {
-          proc.kill();
-        } catch {}
-        resolve({ ok: false, timedOut: true });
-      }, 8000);
-      proc.on('error', () => {
+      let settled = false;
+      const done = (result: { ok: boolean; timedOut?: boolean; version?: string }) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
-        resolve({ ok: false });
+        resolve(result);
+      };
+      proc.stdout.on('data', (d) => {
+        if (out.length < 4096) out += d.toString('utf-8');
       });
+      proc.stderr.on('data', (d) => {
+        if (out.length < 4096) out += d.toString('utf-8');
+      });
+      const timer = setTimeout(() => {
+        killProcessTree(proc);
+        done({ ok: false, timedOut: true });
+      }, 8000);
+      proc.on('error', () => done({ ok: false }));
       proc.on('close', (code) => {
-        clearTimeout(timer);
         if (code === 0) {
-          resolve({ ok: true, version: out.trim().split(/\r?\n/)[0]?.slice(0, 80) });
+          done({ ok: true, version: out.trim().split(/\r?\n/)[0]?.slice(0, 80) });
         } else {
-          resolve({ ok: false });
+          done({ ok: false });
         }
       });
     } catch {
@@ -116,23 +121,25 @@ async function findLibreOffice(): Promise<LibreOfficeDetection> {
 function killProcessTree(proc: ChildProcess): void {
   try {
     if (process.platform === 'win32' && proc.pid) {
-      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => proc.kill());
+      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => proc.kill());
     } else {
       const isRealChild = proc instanceof ChildProcess;
       if (isRealChild && proc.pid) {
+        const pid = proc.pid;
         try {
-          process.kill(-proc.pid, 'SIGTERM');
+          process.kill(-pid, 'SIGTERM');
         } catch {}
         setTimeout(() => {
+          if (proc.exitCode != null || proc.signalCode != null) return;
           try {
-            process.kill(-proc.pid!, 'SIGKILL');
+            process.kill(-pid, 'SIGKILL');
           } catch {}
           try {
             proc.kill('SIGKILL');
           } catch {}
         }, 300).unref();
       }
-      proc.kill();
+      if (proc.exitCode == null && proc.signalCode == null) proc.kill();
     }
   } catch {}
 }
@@ -143,12 +150,17 @@ async function assertLibreOfficeOutput(filePath: string, targetExt: 'pdf' | 'doc
     throw new Error('LibreOffice 生成的结果文件为空，转换未完成');
   }
   if (targetExt === 'pdf') {
-    if (bytes.subarray(0, 5).toString('latin1') !== '%PDF-') {
+    if (bytes.subarray(0, 5).toString('latin1') !== '%PDF-' || !bytes.subarray(-1024).includes('%%EOF')) {
       throw new Error('LibreOffice 生成的结果文件不完整或已损坏');
     }
     try {
-      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-      if (doc.getPageCount() < 1) throw new Error('empty');
+      await withPdfDocument(bytes, (doc) => {
+        if (doc.pageCount < 1) throw new Error('empty');
+        for (let i = 0; i < doc.pageCount; i++) {
+          const size = doc.getPageSize(i);
+          if (!(size.width > 0 && size.height > 0)) throw new Error('invalid page');
+        }
+      });
     } catch (cause) {
       throw new Error('LibreOffice 生成的结果文件不完整或已损坏', { cause });
     }
@@ -262,6 +274,6 @@ export async function convertOfficeViaLibreOffice(
     await fs.copyFile(generatedPath, outputPath);
     return det.version || 'LibreOffice Headless';
   } finally {
-    await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(jobDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {});
   }
 }

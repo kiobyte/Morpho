@@ -61,20 +61,33 @@ export async function loadPictures(html: string, baseDir: string): Promise<Recor
   return pictures;
 }
 
-/** Inlines local <link rel="stylesheet"> files relative to baseDir without fetching any remote URL. */
+/** Inlines local <link rel="stylesheet"> files relative to baseDir without fetching any remote URL or expanding links inside HTML comments. */
 export async function inlineLocalStylesheets(html: string, baseDir: string): Promise<string> {
-  let result = html;
-  for (const [link] of html.matchAll(/<link\b(?=[^>]*\brel\s*=\s*["']?stylesheet\b)[^>]*>/gi)) {
-    const href = link.match(/\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+  const tokenRegex = /<!--[\s\S]*?-->|<link\b(?=[^>]*\brel\s*=\s*["']?stylesheet\b)[^>]*>/gi;
+  let result = '';
+  let last = 0;
+  for (const match of html.matchAll(tokenRegex)) {
+    const token = match[0];
+    const index = match.index!;
+    result += html.slice(last, index);
+    last = index + token.length;
+    if (token.startsWith('<!--')) {
+      result += token;
+      continue;
+    }
+    const href = token.match(/\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
     const file = href && (await localFile(decode(href[1] ?? href[2] ?? ''), baseDir).catch(() => undefined));
-    if (!file || path.extname(file).toLowerCase() !== '.css') continue;
-    const media = link.match(/\smedia\s*=\s*(?:"([^"<>]*)"|'([^'"<>]*)')/i);
+    if (!file || path.extname(file).toLowerCase() !== '.css') {
+      result += token;
+      continue;
+    }
+    const media = token.match(/\smedia\s*=\s*(?:"([^"<>]*)"|'([^'"<>]*)')/i);
     let safeCss = await readTextFile(file).catch(() => '');
     // Loop until no </style sequence remains so nested sequences like </sty</stylele> cannot break out
     while (/<\/style/i.test(safeCss)) safeCss = safeCss.replace(/<\/style/gi, '');
-    result = result.replace(link, () => `<style${media ? ` media="${media[1] ?? media[2]}"` : ''}>${safeCss}</style>`);
+    result += `<style${media ? ` media="${media[1] ?? media[2]}"` : ''}>${safeCss}</style>`;
   }
-  return result;
+  return result + html.slice(last);
 }
 
 /** The page that gets printed may read nothing but itself, so the pictures and styles next to the document are put into it. */
@@ -101,13 +114,44 @@ export async function embedLocalFiles(html: string, baseDir: string): Promise<{ 
   return { html: result, warnings };
 }
 
+function stripBalancedFallback(xml: string): string {
+  const regex = /<(\/?)mc:Fallback(?=[\s/>])(?:"[^"]*"|'[^']*'|[^'">])*>/g;
+  let out = '';
+  let last = 0;
+  let depth = 0;
+  let start = -1;
+  for (const m of xml.matchAll(regex)) {
+    const token = m[0];
+    const isClose = m[1] === '/';
+    if (!isClose && token.endsWith('/>')) {
+      if (depth === 0) {
+        out += xml.slice(last, m.index!);
+        last = m.index! + token.length;
+      }
+      continue;
+    }
+    if (!isClose) {
+      if (depth === 0) start = m.index!;
+      depth++;
+    } else if (depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        out += xml.slice(last, start);
+        last = m.index! + token.length;
+        start = -1;
+      }
+    }
+  }
+  return out + xml.slice(last);
+}
+
 /** Pictures come out of Word in their full size; this gives them the size that they have in the document. */
 export async function wordPictureSizes(html: string, docxPath: string): Promise<string> {
   const count = html.match(/<img\b/gi)?.length ?? 0;
   if (count === 0) return html;
   try {
     const rawXml = await (await JSZip.loadAsync(await fs.readFile(docxPath))).file('word/document.xml')?.async('string');
-    const xml = rawXml?.replace(/<mc:Fallback\b[\s\S]*?<\/mc:Fallback>/g, '');
+    const xml = rawXml ? stripBalancedFallback(rawXml) : undefined;
     const drawings = (xml?.match(/<w:drawing\b[\s\S]*?<\/w:drawing>/g) ?? []).filter((d) => /<a:blip\b/.test(d));
     if (drawings.length !== count) return html; // which size belongs to which picture is not known
     const widths = drawings.map((d) => Math.round(Number(d.match(/<wp:extent\b[^>]*\bcx="(\d+)"/)?.[1] ?? 0) / 9525));

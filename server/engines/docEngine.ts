@@ -264,33 +264,45 @@ async function assertValidPdf(filePath: string, fullParse = true): Promise<void>
     throw new Error('浏览器未生成有效的 PDF 文件');
   }
   if (!fullParse) return;
-  const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
-  if (doc.getPageCount() < 1) {
+  if (!bytes.subarray(-1024).includes('%%EOF')) {
     throw new Error('浏览器未生成有效的 PDF 文件');
+  }
+  try {
+    await withPdfDocument(bytes, (doc) => {
+      if (doc.pageCount < 1) throw new Error('empty');
+      for (let i = 0; i < doc.pageCount; i++) {
+        const size = doc.getPageSize(i);
+        if (!(size.width > 0 && size.height > 0)) throw new Error('invalid page');
+      }
+    });
+  } catch (cause) {
+    throw new Error('浏览器未生成有效的 PDF 文件', { cause });
   }
 }
 
 function stopBrowser(proc: ReturnType<typeof spawn>): void {
   try {
     if (process.platform === 'win32' && proc.pid) {
-      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => proc.kill());
+      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => proc.kill());
       return;
     }
     const isRealChild = proc instanceof ChildProcess;
     if (isRealChild && proc.pid) {
+      const pid = proc.pid;
       try {
-        process.kill(-proc.pid, 'SIGTERM');
+        process.kill(-pid, 'SIGTERM');
       } catch {}
       setTimeout(() => {
+        if (proc.exitCode != null || proc.signalCode != null) return;
         try {
-          process.kill(-proc.pid!, 'SIGKILL');
+          process.kill(-pid, 'SIGKILL');
         } catch {}
         try {
           proc.kill('SIGKILL');
         } catch {}
       }, 300).unref();
     }
-    proc.kill('SIGTERM');
+    if (proc.exitCode == null && proc.signalCode == null) proc.kill('SIGTERM');
   } catch {}
 }
 
@@ -435,13 +447,18 @@ export async function renderHtmlToPdf(
       : '没有找到能排版的浏览器（Chrome 或 Edge），PDF 里只有文字，没有版式和图片'
   );
   const plainText = htmlToPlainText(htmlContent, 72);
+  const hasCjk = /[\u3000-\u9fff\uf900-\ufaff\uac00-\ud7a3]/.test(plainText);
   const pdfDoc = await PDFDocument.create();
   interface FontFaceLike {
     postscriptName?: string;
     directory?: { tables?: Record<string, unknown> };
+    hasGlyphForCodePoint?: (cp: number) => boolean;
   }
   const hasTrueTypeGlyf = (face: FontFaceLike | undefined): boolean =>
     Boolean(face?.directory?.tables && 'glyf' in face.directory.tables && !('CFF ' in face.directory.tables));
+  const supportsCjk = (face: FontFaceLike | undefined): boolean =>
+    Boolean(face && typeof face.hasGlyphForCodePoint === 'function' && face.hasGlyphForCodePoint(0x4e2d));
+  let requireCjkGlyph = false;
   const unwrappedFontkit = {
     create(buffer: Uint8Array, postscriptName?: string) {
       const created = fontkit.create(buffer as Buffer, postscriptName) as unknown as FontFaceLike & {
@@ -450,7 +467,8 @@ export async function renderHtmlToPdf(
       let face: FontFaceLike | undefined = created;
       if (created && Array.isArray(created.fonts) && created.fonts.length > 0) {
         const ttfFaces = created.fonts.filter(hasTrueTypeGlyf);
-        const pool = ttfFaces.length > 0 ? ttfFaces : created.fonts;
+        const cjkTtfFaces = requireCjkGlyph ? ttfFaces.filter(supportsCjk) : ttfFaces;
+        const pool = cjkTtfFaces.length > 0 ? cjkTtfFaces : ttfFaces.length > 0 ? ttfFaces : created.fonts;
         face =
           pool.find((f) =>
             /(?:CJKsc|Hans|WenQuanYi|YaHei|PingFang|SimSun|SimHei|DengXian|(?:^|[^A-Za-z])(?:SC|CN)(?:$|[^A-Za-z]))/.test(
@@ -462,24 +480,43 @@ export async function renderHtmlToPdf(
       if (!hasTrueTypeGlyf(face)) {
         throw new Error('Font lacks TrueType glyf outlines');
       }
+      if (requireCjkGlyph && !supportsCjk(face)) {
+        throw new Error('Font lacks CJK glyphs');
+      }
       return face;
     },
   };
   pdfDoc.registerFontkit(unwrappedFontkit as unknown as typeof fontkit);
 
-  let font;
-  if (plainText.trim().length > 0) {
+  const tryEmbedSystemFont = async (needCjk: boolean) => {
+    requireCjkGlyph = needCjk;
     for (const fontPath of CJK_FONT_CANDIDATES) {
       if (!existsSync(fontPath)) continue;
       try {
         const bytes = await fs.readFile(fontPath);
         const embedded = await pdfDoc.embedFont(bytes, { subset: true });
-        embedded.widthOfTextAtSize(`${String.fromCodePoint(0x4e2d)}A`, 11);
-        font = embedded;
-        break;
+        embedded.widthOfTextAtSize(needCjk ? `${String.fromCodePoint(0x4e2d)}A` : 'A', 11);
+        return embedded;
       } catch {
-        // Skip damaged, CFF-only, or incompatible system fonts
+        // Skip damaged, CFF-only, non-CJK (when needCjk), or incompatible system fonts
       }
+    }
+    return undefined;
+  };
+
+  let font;
+  if (plainText.trim().length > 0) {
+    if (hasCjk) {
+      font = await tryEmbedSystemFont(true);
+      if (!font) {
+        pushUnique(
+          warnings,
+          '本机未找到可用的 TrueType 中文字体，降级生成的纯文本 PDF 中中文字符可能无法显示；安装浏览器或 LibreOffice 可完整排版'
+        );
+        font = await tryEmbedSystemFont(false);
+      }
+    } else {
+      font = await tryEmbedSystemFont(false);
     }
   }
   if (!font) {
@@ -1194,6 +1231,11 @@ export async function convertDocument(
 
   if (targetFormat === 'html') {
     if (/<script[\s/>]/i.test(htmlBody)) warnings.push('文档里嵌入的网页脚本（<script>）已停用，打开导出的网页时不会运行');
+    if (sourceFormat === 'md') {
+      const embedded = await embedLocalFiles(htmlBody, path.dirname(inputPath));
+      htmlBody = embedded.html;
+      warnings.push(...embedded.warnings);
+    }
     const fullHtml = wrapStyledHtml(htmlBody, documentName, options.pdfTheme);
     await fs.writeFile(outputPath, fullHtml, 'utf-8');
     onProgress?.(100, '独立样式 HTML 生成完成');

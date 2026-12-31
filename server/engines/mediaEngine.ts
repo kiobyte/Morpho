@@ -274,10 +274,40 @@ export async function runFfmpeg(
   });
 }
 
+// Only for suspect durations. Count decoded mono samples without keeping any audio in memory.
+async function decodedSeconds(file: string, signal?: AbortSignal): Promise<number> {
+  if (signal?.aborted) throw new ConversionCancelledError();
+  return new Promise((resolve, reject) => {
+    const proc = startProgram(
+      resolveFfmpegCommand(),
+      ['-nostdin', '-v', 'error', '-i', file, '-map', '0:a:0', '-af', 'asetpts=N/SR/TB', '-ar', '8000', '-ac', '1', '-f', 's16le', 'pipe:1'],
+      { timeout: 120_000, killSignal: 'SIGKILL' }
+    );
+    const cancel = () => proc.kill('SIGKILL');
+    signal?.addEventListener('abort', cancel, { once: true });
+    let bytes = 0;
+    proc.stderr.resume();
+    proc.stdout.on('data', (chunk: Buffer) => {
+      bytes += chunk.length;
+    });
+    proc.on('error', (err) => {
+      signal?.removeEventListener('abort', cancel);
+      reject(err);
+    });
+    proc.on('close', (code) => {
+      signal?.removeEventListener('abort', cancel);
+      if (signal?.aborted) reject(new ConversionCancelledError());
+      else if (code !== 0) reject(new Error('无法完成音频时长校验，请检查音轨'));
+      else resolve(bytes / 16_000);
+    });
+  });
+}
+
 /** FFmpeg converts as much of half a file as there is, and calls that a success. */
 export function cutShort(expected: number | undefined, actual: number | undefined): string[] {
   if (!expected || !actual || expected - actual < Math.max(1, expected * 0.05)) return [];
-  return [`结果只有 ${Math.round(actual)} 秒，原文件标明有 ${Math.round(expected)} 秒：它可能没有下载完整，或者中间有损坏`];
+  const seconds = (n: number) => (n < 2 ? Number(n.toFixed(3)) : Math.round(n));
+  return [`结果只有 ${seconds(actual)} 秒，原文件标明有 ${seconds(expected)} 秒：它可能没有下载完整，或者中间有损坏`];
 }
 
 function resolutionHeight(res?: ConversionOptions['resolution']): number | null {
@@ -559,6 +589,9 @@ export async function convertMedia(
     if (options.tempo && options.tempo !== 1 && options.tempo >= 0.5 && options.tempo <= 2.0) {
       filters.push(`atempo=${options.tempo}`);
     }
+    // Old RealMedia audio packets can all carry the same time. Ogg granules then discard almost all the samples.
+    const rebuildClock = sourceFormat === 'rmvb' && !source.duration;
+    if (rebuildClock) filters.unshift('asetpts=N/SR/TB');
     if (targetFormat === 'opus') filters.push(OPUS_LAYOUTS);
     if (filters.length > 0) {
       args.push('-af', filters.join(','));
@@ -663,10 +696,32 @@ export async function convertMedia(
     } else {
       await run([]);
     }
-    onProgress?.(100, `${targetFormat.toUpperCase()} 音频转码完成`);
     const outMeta = await probeMediaMetadata(outputPath, signal);
     const trackDuration = outputDuration && Math.min(outputDuration, (source.duration ?? Infinity) - (options.trimStart || 0));
-    warnings.push(...cutShort(trackDuration && trackDuration / (options.tempo || 1), outMeta?.duration));
+    const headerExpected = trackDuration && trackDuration / (options.tempo || 1);
+    let expected = headerExpected;
+    let actual = outMeta?.duration;
+    if (rebuildClock) warnings.push('源音轨没有有效时长，已按解码样本重建时间戳，请核对音频');
+    if (rebuildClock || actual == null || (expected && expected >= 0.5 && actual < expected * 0.1)) {
+      actual = await decodedSeconds(outputPath, signal);
+      const decodedExpected =
+        !options.trimStart && !options.trimEnd
+          ? (await decodedSeconds(inputPath, signal)) / (options.tempo || 1)
+          : expected;
+      if (!actual || (decodedExpected && decodedExpected >= 0.5 && actual < decodedExpected * 0.1)) {
+        await fs.rm(outputPath, { force: true }).catch(() => {});
+        throw new Error(`音频疑似严重截短，实际只解码出 ${Number(actual.toFixed(3))} 秒，未保存`);
+      }
+      if (outMeta?.duration != null && Math.abs(outMeta.duration - actual) > 0.25) {
+        warnings.push(`容器标明的时长不准确，实际解码约 ${Number(actual.toFixed(3))} 秒`);
+      }
+      // Preserve larger headerExpected so severely truncated/corrupted input files still emit the cutShort warning
+      if (!expected || (decodedExpected && decodedExpected > expected)) {
+        expected = decodedExpected;
+      }
+    }
+    warnings.push(...cutShort(expected, actual));
+    onProgress?.(100, `${targetFormat.toUpperCase()} 音频转码完成`);
     return {
       outputPath,
       engineUsed: `FFmpeg (${targetFormat.toUpperCase()})`,
