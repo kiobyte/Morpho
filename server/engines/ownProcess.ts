@@ -1,3 +1,4 @@
+import { withPrintDeadline } from './documentProcess.js';
 import { fork, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -118,7 +119,7 @@ function start<Result>(
           break;
         case 'print':
           // Only the process with the windows can print
-          print!(message.pageUrl, message.outputPath, signal, message.tagged).then(
+          withPrintDeadline((stop) => print!(message.pageUrl, message.outputPath, stop, message.tagged), signal).then(
             () => send({ type: 'printed', id: message.id }),
             (err) => send({ type: 'printed', id: message.id, error: toPlainError(err) })
           );

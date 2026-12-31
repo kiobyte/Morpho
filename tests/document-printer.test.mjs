@@ -31,6 +31,14 @@ describe('Printing with the browser of the app', { skip: noScreen && 'Electron n
     report.texts.forEach((text, i) => assert.deepEqual(text.match(/This is document \d/g), [`This is document ${i + 1}`]));
   });
 
+  it('prints Word page breaks and landscape sections without Office', () => {
+    assert.deepEqual(report.word, [
+      { landscape: false, text: 'FIRST-PAGE' },
+      { landscape: false, text: 'SECOND-PAGE' },
+      { landscape: true, text: 'WIDE-PAGE' },
+    ]);
+  });
+
   it('does not show what is meant for browsers without scripts', () => {
     assert.match(report.noscript, /the text/);
     assert.doesNotMatch(report.noscript, /JavaScript/);

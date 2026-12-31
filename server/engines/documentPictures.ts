@@ -14,8 +14,17 @@ async function localFile(source: string, baseDir: string): Promise<string | unde
   const relative = decodeURIComponent(source.split(/[?#]/)[0]);
   // Also refuses \\server\share, which Windows would contact over the network
   if (!relative.trim() || /^\s*([a-z][a-z\d+.-]*:|[\\/])/i.test(relative)) return undefined;
-  const file = path.resolve(baseDir, relative);
-  return (await fs.stat(file)).size <= MAX_LOCAL_FILE_BYTES ? file : undefined;
+  const base = await fs.realpath(baseDir);
+  const inside = (candidate: string) => {
+    const rel = path.relative(base, candidate);
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+  };
+  const resolved = path.resolve(base, relative);
+  if (!inside(resolved)) return undefined;
+  const file = await fs.realpath(resolved);
+  if (!inside(file)) return undefined;
+  const stat = await fs.stat(file);
+  return stat.isFile() && stat.size <= MAX_LOCAL_FILE_BYTES ? file : undefined;
 }
 
 const WORD_SHOWS = ['png', 'jpeg', 'gif']; // and BMP
@@ -70,6 +79,7 @@ export async function embedLocalFiles(html: string, baseDir: string): Promise<{ 
     }
     if (!found.get(source)) missing++;
   }
+  let missingStyles = 0;
   let result = html.replace(PICTURES, (all, start: string, double?: string, single?: string) => {
     const data = found.get(decode(double ?? single ?? ''));
     return data ? `${start}"${data}"` : all;
@@ -77,13 +87,17 @@ export async function embedLocalFiles(html: string, baseDir: string): Promise<{ 
   for (const [link] of html.matchAll(/<link\b(?=[^>]*\brel\s*=\s*["']?stylesheet\b)[^>]*>/gi)) {
     const href = link.match(/\shref\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
     const file = href && (await localFile(decode(href[1] ?? href[2] ?? ''), baseDir).catch(() => undefined));
-    if (!file || path.extname(file).toLowerCase() !== '.css') continue;
+    if (!file || path.extname(file).toLowerCase() !== '.css') {
+      missingStyles++;
+      continue;
+    }
     const media = link.match(/\smedia\s*=\s*(?:"([^"<>]*)"|'([^'"<>]*)')/i);
     const css = await readTextFile(file).catch(() => '');
     result = result.replace(link, () => `<style${media ? ` media="${media[1] ?? media[2]}"` : ''}>${css.replace(/<\/style/gi, '')}</style>`);
   }
   const warnings =
     missing > 0 ? [`有 ${missing} 张图片没有放进去：网络图片不会自动下载，本地图片需与文档保持原来的相对位置`] : [];
+  if (missingStyles) warnings.push(`有 ${missingStyles} 个样式表无法读取，请检查本地相对路径`);
   return { html: result, warnings };
 }
 

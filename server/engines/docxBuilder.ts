@@ -32,6 +32,19 @@ export async function buildDocxFromHtml(
   baseDir: string,
   useDefaultLook = true
 ): Promise<string[]> {
+  const warnings: string[] = [];
+  if (/<script[\s/>]/i.test(html)) warnings.push('网页脚本已停用，动态生成的内容可能缺失');
+  // Word cannot paint a CSS gradient. Preserve its first solid stop as paragraph shading.
+  const flatten = (css: string) => css.replace(/\bbackground(?:-image)?\s*:\s*(?:linear|radial)-gradient\(([^(){};]*)\)/gi, (all, stops: string) => {
+    const colors = stops.match(/#(?:[\da-f]{6}|[\da-f]{3})\b/gi);
+    if (!colors) return all;
+    return `background-color:${colors[0]}`;
+  });
+  if (/(?:linear|radial)-gradient\s*\(|display\s*:\s*(?:grid|flex)\b/i.test(html)) {
+    warnings.push('Word 对渐变背景和网格布局支持有限，部分背景可能改为纯色，请核对文字对比度和排列');
+    html = html.replace(/<style\b[^>]*>[\s\S]*?<\/style>|<[^>]+>/gi, (tag) =>
+      /^<style\b/i.test(tag) ? flatten(tag) : tag.replace(/\sstyle\s*=\s*(?:"[^"]*"|'[^']*')/gi, flatten));
+  }
   const images = await loadPictures(html, baseDir);
   let missingImages = 0;
   let leftOut = 0;
@@ -44,7 +57,6 @@ export async function buildDocxFromHtml(
     },
   });
   await writeDocx([...content], outputPath);
-  const warnings: string[] = [];
   if (missingImages > 0) warnings.push(`有 ${missingImages} 张图片未放入 Word：网络图片不会自动下载，本地图片需与文档保持原来的相对位置`);
   if (leftOut > 0) warnings.push(`有 ${leftOut} 处内容（如视频、内嵌网页）Word 无法显示，已略去`);
   return warnings;

@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import v8 from 'node:v8';
 import vm from 'node:vm';
+import { PDFDocument } from 'pdf-lib';
 import * as XLSX from 'xlsx';
 
 import { runDataJob } from '../dist-server/server/engines/dataJob.js';
@@ -89,7 +90,9 @@ describe('Large tables', () => {
     const printed = [];
     configureDocumentPrinter(async (pageUrl, outputPath) => {
       printed.push(await fs.readFile(new URL(pageUrl), 'utf-8'));
-      await fs.writeFile(outputPath, '%PDF-');
+      const pdf = await PDFDocument.create();
+      pdf.addPage();
+      await fs.writeFile(outputPath, await pdf.save());
     });
     try {
       const job = { engine: 'data', inputPath: await fileOf('print.csv', table(20)), sourceFormat: 'csv', targetFormat: 'pdf', outputPath: path.join(c.work, 'print.pdf'), options: {}, tempDir: c.work };

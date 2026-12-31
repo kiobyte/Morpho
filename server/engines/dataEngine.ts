@@ -14,7 +14,7 @@ import { mergePdfs } from './pdfToolboxEngine.js';
 import { fitTable, PAPER, printLook, type PrintLook } from './printLayout.js';
 import { ConversionCancelledError } from './mediaEngine.js';
 import { EXACT_YAML, isRawJSON, parseJson, toJson } from './exactNumbers.js';
-import { countUncalculated, EXCEL_LIMITS, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
+import { inspectWorkbook, EXCEL_LIMITS, openWorkbook, readWorkbookTables, sheetName, tableOf, uniqueName, type DataTable, type TableRow } from './spreadsheet.js';
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
 import { generateTypeScript } from './typeInference.js';
@@ -665,10 +665,24 @@ export async function convertData(
     const bytes = await fs.readFile(inputPath);
     const opened = openWorkbook(bytes, targetFormat === 'xlsx');
     workbook = opened.workbook;
+    const copy = targetFormat === 'xlsx' && !opened.moved.length && !options.stripMetadata;
+    const checks = await inspectWorkbook(bytes, copy).catch(() => {
+      warnings.push('未能核对工作簿中的图表和公式缓存，请检查结果');
+      return { canCopy: false, isXlsx: false, omitted: [], uncalculated: 0 };
+    });
+    if (signal?.aborted) throw new ConversionCancelledError();
+    if (copy && checks.canCopy) {
+      // The workbook has already passed the ZIP and sheet checks. Do not round-trip it through a cell model.
+      await fs.writeFile(outputPath, bytes);
+      onProgress?.(100, 'Excel 工作簿已原样另存');
+      return { outputPath, engineUsed: 'XLSX (original)', metadata: { format: 'XLSX' }, warnings, commandSummary: 'xlsx copy' };
+    }
     if (targetFormat === 'xlsx') {
+      if (opened.moved.length || checks.isXlsx) warnings.push('已按单元格重建工作簿，图表、条件格式、冻结窗格等可能未保留');
       if (opened.moved.length > 0) warnings.push(`有些单元格离得太远，中间的空行和空列已去掉，公式换成了算好的结果：${opened.moved.join('、')}`);
     } else {
-      const uncalculated = await countUncalculated(bytes).catch(() => 0);
+      const { uncalculated, omitted } = checks;
+      if (omitted.length) warnings.push(`按数据表导出，未保留${omitted.join('、')}`);
       const { tables: visible, hidden } = readWorkbookTables(workbook, ['html', 'md', 'pdf'].includes(targetFormat));
       sheets = visible;
       data = sheets.length === 1 ? sheets[0].rows : sheets.length === 0 ? [] : Object.fromEntries(sheets.map((t) => [t.name, t.rows]));

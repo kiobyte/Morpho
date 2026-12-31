@@ -2,7 +2,7 @@ import { conversionNote } from '../../shared/conversionNotes.js';
 import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { checkPrintedPdf, DocumentTimeout, InvalidDocumentOutput, runDocumentProcess, withPrintDeadline } from './documentProcess.js';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { nanoid } from 'nanoid';
@@ -40,6 +40,7 @@ import { rtfToPlainText } from './rtfText.js';
 import { formatSubtitles, parseSubtitles, stripSubtitleMarkup } from './subtitles.js';
 import { htmlOpening } from './textLanguage.js';
 import { countLines, readTextFile, startOf, withBom } from './textDecoding.js';
+import { wordPrintHtml } from './wordPrint.js';
 import { assertSoundZip } from './zipCheck.js';
 import { removeFileWhenFree } from './safeFiles.js';
 
@@ -240,41 +241,10 @@ const OFFLINE_BROWSER_ARGS = [
 ];
 
 function printWithBrowser(browserPath: string, extraArgs: string[], pageUrl: string, outputPath: string, signal?: AbortSignal): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const args = [
-      '--headless=new',
-      '--disable-gpu',
-      '--disable-extensions',
-      ...OFFLINE_BROWSER_ARGS,
-      ...extraArgs,
-      '--run-all-compositor-stages-before-draw',
-      `--print-to-pdf=${outputPath}`,
-      '--no-pdf-header-footer',
-      pageUrl,
-    ];
-    const proc = spawn(browserPath, args, { windowsHide: true });
-    let errOut = '';
-    let aborted = false;
-    const onAbort = () => {
-      aborted = true;
-      try {
-        proc.kill();
-      } catch {}
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-    proc.stderr.on('data', (d) => (errOut += d.toString()));
-    proc.on('error', (err) => {
-      signal?.removeEventListener('abort', onAbort);
-      if (aborted) reject(new ConversionCancelledError());
-      else reject(err);
-    });
-    proc.on('close', (code) => {
-      signal?.removeEventListener('abort', onAbort);
-      if (aborted || signal?.aborted) reject(new ConversionCancelledError());
-      else if (code === 0 && existsSync(outputPath)) resolve();
-      else reject(new Error(errOut || `Chrome PDF exit ${code}`));
-    });
-  });
+  return runDocumentProcess(browserPath, [
+    '--headless=new', '--disable-gpu', '--disable-extensions', ...OFFLINE_BROWSER_ARGS, ...extraArgs,
+    '--run-all-compositor-stages-before-draw', `--print-to-pdf=${outputPath}`, '--no-pdf-header-footer', pageUrl,
+  ], 'Chromium', signal);
 }
 
 /** `tagged` tells screen readers what is a heading or a table. In long tables it makes up nearly all of the file. */
@@ -297,6 +267,7 @@ export async function renderHtmlToPdf(
   { tagged = true, warnings }: { tagged?: boolean; warnings?: string[] } = {}
 ): Promise<string> {
   if (signal?.aborted) throw new ConversionCancelledError();
+  if (/<script[\s/>]/i.test(htmlContent)) warnings?.push('网页脚本已停用，动态生成的内容可能缺失');
   const own = ownPrinter;
   const browserPath = findHeadlessBrowser();
   if (own || browserPath) {
@@ -306,32 +277,53 @@ export async function renderHtmlToPdf(
     const pageUrl = pathToFileURL(tmpHtml).toString();
     // Chrome's sandbox does not work for root, nor on Linux systems that forbid user namespaces
     const sandboxModes = process.platform !== 'linux' ? [[]] : process.getuid?.() === 0 ? [['--no-sandbox']] : [[], ['--no-sandbox']];
-    const ways: Array<{ engine: string; print: () => Promise<void> }> = [];
-    // A page can crash, for want of memory for example. It gets another chance before the browser of the computer does
-    if (own) for (let i = 0; i < 2; i++) ways.push({ engine: 'Chromium PDF', print: () => own(pageUrl, outputPath, signal, tagged) });
+    const ways: Array<{ engine: string; print: DocumentPrinter }> = [];
+    if (own) for (let i = 0; i < 2; i++) ways.push({ engine: 'Chromium PDF', print: own });
     if (browserPath) {
       for (const sandbox of sandboxModes) {
         const mode = tagged ? sandbox : [...sandbox, '--disable-pdf-tagging'];
-        ways.push({ engine: 'Chromium Headless PDF', print: () => printWithBrowser(browserPath, mode, pageUrl, outputPath, signal) });
+        ways.push({
+          engine: 'Chromium Headless PDF',
+          print: (url, file, stop) => printWithBrowser(browserPath, [...mode, `--user-data-dir=${tmpHtml}.profile`], url, file, stop),
+        });
       }
     }
     let pagesGone = 0;
     try {
-      for (const { engine, print } of ways) {
-        try {
-          await print();
-          return engine;
-        } catch (err) {
-          if (signal?.aborted || err instanceof ConversionCancelledError) throw new ConversionCancelledError();
-          // Two pages in a row are gone: the document needs more memory than there is, in any other browser as well
-          if ((err as NodeJS.ErrnoException).code === 'PAGE_GONE' && ++pagesGone === 2) {
-            throw new Error('这份文件太大或太复杂，内存不够，没法排成 PDF。可以把它分成几份再转');
+      return await withPrintDeadline(async (stop) => {
+        let failure: unknown;
+        for (const { engine, print } of ways) {
+          stop.throwIfAborted();
+          const file = `${tmpHtml}.${nanoid(6)}.pdf`;
+          try {
+            await print(pageUrl, file, stop, tagged);
+            await checkPrintedPdf(file);
+          } catch (err) {
+            await fs.unlink(file).catch(() => {});
+            stop.throwIfAborted();
+            if (err instanceof ConversionCancelledError || err instanceof DocumentTimeout) throw err;
+            if ((err as NodeJS.ErrnoException)?.code === 'PAGE_GONE' && ++pagesGone === 2) {
+              throw new Error('这份文件太大或太复杂，内存不够，没法排成 PDF。可以把它分成几份再转');
+            }
+            if (['ENOSPC', 'EACCES', 'EPERM', 'EROFS'].includes((err as NodeJS.ErrnoException)?.code ?? '')) throw err;
+            failure = err;
+            continue;
           }
-          // Fall through to the next way, then to pdf-lib
+          try {
+            stop.throwIfAborted();
+            await fs.copyFile(file, outputPath);
+            if (failure) warnings?.push('首次打印失败，已通过重试生成 PDF，请检查输出');
+            return engine;
+          } finally {
+            await fs.unlink(file).catch(() => {});
+          }
         }
-      }
+        if (failure instanceof InvalidDocumentOutput) throw failure;
+        throw new Error('浏览器未能生成可读的 PDF，请检查浏览器或分段转换', { cause: failure });
+      }, signal);
     } finally {
       await fs.unlink(tmpHtml).catch(() => {});
+      await fs.rm(`${tmpHtml}.profile`, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
     }
   }
 
@@ -778,7 +770,11 @@ export async function convertDocument(
       engineUsed: 'Mutabo Subtitle AST',
       metadata: { records: cues.length, lines: countLines(outText), format: targetFormat.toUpperCase() },
       textPreview: startOf(outText, 10_000),
-      warnings: unreadable > 0 ? [`有 ${unreadable} 条字幕的时间码无法识别，已跳过`] : undefined,
+      warnings: [
+        ...(unreadable > 0 ? [`有 ${unreadable} 条字幕的时间码无法识别，已跳过`] : []),
+        ...((sourceFormat === 'ass' && /^Style:/im.test(raw)) || (sourceFormat === 'vtt' && /\b(?:line|align|position|size):/i.test(raw))
+          ? ['字幕中的自定义样式或定位可能未保留，请核对显示效果'] : []),
+      ],
       commandSummary: `${sourceFormat} -> ${targetFormat} (${cues.length} cues)`,
     };
   }
@@ -901,21 +897,41 @@ export async function convertDocument(
     plainText = htmlToPlainText(htmlBody);
   } else if (sourceFormat === 'docx') {
     if (targetFormat === 'pdf') {
-      // Only LibreOffice lays a Word file out as Word does, with its headers, colours and page breaks
+      // Prefer the office engine. Unsupported layout is reported separately from a missing program.
       if ((await detectLibreOffice()).available) {
         try {
           const engineUsed = await convertOfficeViaLibreOffice(inputPath, 'pdf', outputPath, tempDir, signal);
           onProgress?.(100, 'DOCX -> PDF 转换完成');
           return { outputPath, engineUsed, metadata: { format: 'PDF' }, commandSummary: 'soffice --convert-to pdf (docx)' };
         } catch (err) {
-          if (signal?.aborted || err instanceof ConversionCancelledError) throw err;
+          if (signal?.aborted || err instanceof ConversionCancelledError || err instanceof DocumentTimeout) throw err;
+          if (['ENOSPC', 'EACCES', 'EPERM', 'EROFS'].includes((err as NodeJS.ErrnoException)?.code ?? '')) throw err;
+          const reason = err instanceof InvalidDocumentOutput ? err.message : '导出失败';
+          warnings.push(`LibreOffice ${reason}，已改用内置排版，请核对公式、图片和分页`);
         }
       } else {
-        warnings.push('只保留了文字、标题、列表、表格和图片。安装 LibreOffice 以后，页眉页脚、颜色和分页也会和 Word 里一样');
+        warnings.push('未安装 LibreOffice，已使用内置排版，请核对字体、页眉页脚和分页');
       }
     }
-    assertSoundZip(await fs.readFile(inputPath));
-    const res = await mammoth.convertToHtml({ path: inputPath });
+    const bytes = await fs.readFile(inputPath);
+    assertSoundZip(bytes);
+    const canPrint = targetFormat === 'pdf' && Boolean(ownPrinter || findHeadlessBrowser());
+    if (canPrint) {
+      const layout = await wordPrintHtml(bytes, warnings);
+      if (layout) {
+        const engine = await renderHtmlToPdf(layout, outputPath, options, tempDir, signal, { warnings });
+        onProgress?.(100, 'Word 内置排版完成');
+        return { outputPath, engineUsed: `Word OpenXML + ${engine}`, metadata: { format: 'PDF' }, warnings, commandSummary: 'docx -> print -> pdf' };
+      }
+    }
+    // The layout reader already checks formulas before allowing semantic fallback.
+    const xml = !canPrint && await (await JSZip.loadAsync(bytes)).file('word/document.xml')?.async('string');
+    if (xml && /<m:oMath\b/.test(xml)) {
+      if (targetFormat === 'pdf') throw new Error('缺少排版浏览器，无法完整输出 Word 公式');
+      warnings.push('导出内容可能缺少 Word 公式，请核对原文');
+    }
+    const res = await mammoth.convertToHtml({ buffer: bytes });
+    if (res.messages.length) warnings.push('Word 中有无法完整转换的内容，请复核样式、公式和图片');
     htmlBody = await wordPictureSizes(res.value, inputPath);
     mdText = htmlToMarkdown(htmlBody);
     plainText = htmlToPlainText(htmlBody);
@@ -939,7 +955,7 @@ export async function convertDocument(
           metadata: { format: targetFormat.toUpperCase() },
           commandSummary: `soffice --convert-to ${targetFormat} (rtf)`,
         };
-      }
+      } else warnings.push('未安装 LibreOffice，RTF 只提取了文字，样式、图片和分页未保留');
     }
     plainText = rtfToPlainText(await fs.readFile(inputPath, 'latin1'));
     const paragraphs = plainText.split(/\n+/);
@@ -1011,7 +1027,7 @@ export async function convertDocument(
     const { html, warnings: missing } = await embedLocalFiles(page, path.dirname(inputPath));
     warnings.push(...missing);
     const engineUsed = await renderHtmlToPdf(html, outputPath, options, tempDir, signal, { warnings });
-    onProgress?.(100, '高精度 PDF 排版导出完成');
+    onProgress?.(100, 'PDF 导出完成');
     return {
       outputPath,
       engineUsed,
@@ -1026,7 +1042,15 @@ export async function convertDocument(
     if (note) warnings.push(note);
     // Sources without any structure stay exactly as written: "#" or "*" at the start of a line is just text there
     if (['txt', 'rtf', 'pdf'].includes(sourceFormat)) await buildDocxFromText(plainText, outputPath);
-    else warnings.push(...(await buildDocxFromHtml(styledHtml ?? htmlBody, outputPath, path.dirname(inputPath), !styledHtml)));
+    else {
+      let source = styledHtml ?? htmlBody;
+      if (sourceFormat === 'html' && /<link\b[^>]*stylesheet/i.test(source)) {
+        const embedded = await embedLocalFiles(source, path.dirname(inputPath));
+        source = embedded.html;
+        warnings.push(...embedded.warnings);
+      }
+      warnings.push(...(await buildDocxFromHtml(source, outputPath, path.dirname(inputPath), !styledHtml)));
+    }
     onProgress?.(100, 'Word DOCX 文档生成完成');
     return {
       outputPath,
@@ -1040,6 +1064,11 @@ export async function convertDocument(
 
   if (targetFormat === 'html') {
     if (/<script[\s/>]/i.test(htmlBody)) warnings.push('文档里嵌入的网页脚本（<script>）已停用，打开导出的网页时不会运行');
+    if (sourceFormat === 'md') {
+      const embedded = await embedLocalFiles(htmlBody, path.dirname(inputPath));
+      htmlBody = embedded.html;
+      warnings.push(...embedded.warnings);
+    }
     const fullHtml = wrapStyledHtml(htmlBody, documentName, options.pdfTheme);
     await fs.writeFile(outputPath, fullHtml, 'utf-8');
     onProgress?.(100, '独立样式 HTML 生成完成');

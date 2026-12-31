@@ -197,18 +197,31 @@ export function openWorkbook(data: Buffer, whole = false): { workbook: XLSX.Work
 }
 
 /** Programs other than Excel can leave out what a formula comes to. SheetJS drops such cells without a word. */
-export async function countUncalculated(data: Buffer): Promise<number> {
-  if (data.readUInt16LE(0) !== 0x4b50) return 0; // .xls always has the results
-  let count = 0;
+export async function inspectWorkbook(data: Buffer, forCopy: boolean) {
+  const result = { canCopy: false, isXlsx: false, uncalculated: 0, omitted: [] as string[] };
+  if (data.readUInt16LE(0) !== 0x4b50) return result;
   const zip = await JSZip.loadAsync(data);
+  const types = await zip.file('[Content_Types].xml')?.async('string');
+  if (!types || !zip.file('xl/workbook.xml')) return result;
+  result.isXlsx = true;
+  if (forCopy) {
+    result.canCopy = !!(types.includes('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml')
+      && zip.file('_rels/.rels') && zip.file('xl/_rels/workbook.xml.rels')
+      && zip.file(/^xl\/worksheets\/[^/]+\.xml$/).length
+      && !zip.file(/(?:vbaProject|macrosheets|activeX|embeddings|_xmlsignatures)/i).length);
+    return result;
+  }
+  if (zip.file(/^xl\/charts\//).length) result.omitted.push('图表');
+  if (zip.file(/^xl\/media\//).length) result.omitted.push('图片');
   for (const sheet of zip.file(/^xl\/worksheets\/[^/]+\.xml$/)) {
     const xml = await sheet.async('string');
+    if (/<(?:\w+:)?conditionalFormatting\b/.test(xml) && !result.omitted.includes('条件格式')) result.omitted.push('条件格式');
     if (!/<f[\s>/]/.test(xml)) continue;
     for (const [, attributes, content] of xml.matchAll(/<c\b([^>]*[^/>])>([\s\S]*?)<\/c>/g)) {
-      if (/<f[\s>/]/.test(content) && !/<v[^>]*>[^<]/.test(content) && !/\st="str"/.test(attributes)) count++;
+      if (/<f[\s>/]/.test(content) && !/<v[^>]*>[^<]/.test(content) && !/\st="str"/.test(attributes)) result.uncalculated++;
     }
   }
-  return count;
+  return result;
 }
 
 /**

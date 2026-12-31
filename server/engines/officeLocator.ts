@@ -2,10 +2,12 @@ import fs from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { nanoid } from 'nanoid';
 import { Detection } from './detection.js';
-import { ConversionCancelledError } from './mediaEngine.js';
+import { ConversionCancelledError } from './cancellation.js';
+import { checkPrintedPdf, InvalidDocumentOutput, runDocumentProcess, stopDocumentProcess } from './documentProcess.js';
+import JSZip from 'jszip';
 
 export interface LibreOfficeDetection {
   available: boolean;
@@ -52,14 +54,13 @@ function getOfficeCandidates(): string[] {
 function probeSoffice(cmd: string): Promise<{ ok: boolean; timedOut?: boolean; version?: string }> {
   return new Promise((resolve) => {
     try {
-      const proc = spawn(cmd, ['--version'], { windowsHide: true });
+      const proc = spawn(cmd, ['--version'], { windowsHide: true, detached: process.platform !== 'win32' });
       let out = '';
-      proc.stdout.on('data', (d) => (out += d.toString('utf-8')));
-      proc.stderr.on('data', (d) => (out += d.toString('utf-8')));
+      const read = (data: Buffer) => { if (out.length < 512) out += data.toString('utf-8').slice(0, 512); };
+      proc.stdout.on('data', read);
+      proc.stderr.on('data', read);
       const timer = setTimeout(() => {
-        try {
-          proc.kill();
-        } catch {}
+        stopDocumentProcess(proc);
         resolve({ ok: false, timedOut: true });
       }, 8000);
       proc.on('error', () => {
@@ -97,17 +98,6 @@ async function findLibreOffice(): Promise<LibreOfficeDetection> {
   return { available: false };
 }
 
-/** soffice only launches the real worker process, so on Windows the whole tree has to be terminated. */
-function killProcessTree(proc: ChildProcess): void {
-  try {
-    if (process.platform === 'win32' && proc.pid) {
-      spawn('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { windowsHide: true }).on('error', () => proc.kill());
-    } else {
-      proc.kill();
-    }
-  } catch {}
-}
-
 /**
  * Headless LibreOffice conversion with per-job isolated UserInstallation profile
  * so concurrent conversions never collide on LibreOffice's .lock file.
@@ -135,57 +125,23 @@ export async function convertOfficeViaLibreOffice(
 
   try {
     const profileUri = pathToFileURL(profileDir).href;
-    await new Promise<void>((resolve, reject) => {
-      if (signal?.aborted) {
-        reject(new ConversionCancelledError());
-        return;
-      }
-      const proc = spawn(
-        det.command!,
-        [
-          '--headless',
-          '--nologo',
-          '--nodefault',
-          '--nofirststartwizard',
-          `-env:UserInstallation=${profileUri}`,
-          '--convert-to',
-          targetExt,
-          '--outdir',
-          outDir,
-          inputPath,
-        ],
-        { windowsHide: true }
-      );
-      let stderr = '';
-      let settled = false;
-      const onAbort = () => {
-        if (settled) return;
-        settled = true;
-        killProcessTree(proc);
-        reject(new ConversionCancelledError());
-      };
-      signal?.addEventListener('abort', onAbort, { once: true });
-      proc.stderr.on('data', (d) => (stderr += d.toString('utf-8')));
-      proc.on('error', (err) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener('abort', onAbort);
-        reject(err);
-      });
-      proc.on('close', (code) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener('abort', onAbort);
-        if (code === 0) resolve();
-        else reject(new Error(`LibreOffice 转换失败 (exit ${code})`, { cause: stderr.trim() }));
-      });
-    });
+    await runDocumentProcess(det.command, [
+      '--headless', '--nologo', '--nodefault', '--nofirststartwizard',
+      `-env:UserInstallation=${profileUri}`, '--convert-to', targetExt, '--outdir', outDir, inputPath,
+    ], 'LibreOffice', signal);
 
     const generated = (await fs.readdir(outDir)).find((f) => f.toLowerCase().endsWith(`.${targetExt}`));
     if (!generated) {
       throw new Error('LibreOffice 打不开这个文件。它可能已经损坏，或者设置了密码');
     }
-    await fs.copyFile(path.join(outDir, generated), outputPath);
+    const file = path.join(outDir, generated);
+    if (targetExt === 'pdf') await checkPrintedPdf(file);
+    if (targetExt === 'docx') {
+      const zip = await JSZip.loadAsync(await fs.readFile(file), { checkCRC32: true }).catch(() => null);
+      if (!zip?.file('word/document.xml')) throw new InvalidDocumentOutput('LibreOffice 生成的 Word 文档不完整');
+    }
+    if (signal?.aborted) throw new ConversionCancelledError();
+    await fs.copyFile(file, outputPath);
     return det.version || 'LibreOffice Headless';
   } finally {
     await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});

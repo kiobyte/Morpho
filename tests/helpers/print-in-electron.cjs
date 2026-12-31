@@ -53,6 +53,25 @@ async function run() {
     });
   }
 
+  // This exercises the real Chromium pagination, including the no-office path on machines with Office installed.
+  const { Document, Paragraph, Packer, PageBreak, PageOrientation } = await import('docx');
+  const { libreOfficeDetection } = await import('../../dist-server/server/engines/officeLocator.js');
+  const detect = libreOfficeDetection.get;
+  try {
+    libreOfficeDetection.get = async () => ({ available: false });
+    const source = await Packer.toBuffer(new Document({ sections: [
+      { children: [new Paragraph('FIRST-PAGE'), new Paragraph({ children: [new PageBreak()] }), new Paragraph('SECOND-PAGE')] },
+      { properties: { page: { size: { orientation: PageOrientation.LANDSCAPE } } }, children: [new Paragraph('WIDE-PAGE')] },
+    ] }));
+    const word = await converter.convert('sections.docx', source, 'pdf');
+    report.word = await withPdfDocument(word.bytes, (doc) => Array.from({ length: doc.pageCount }, (_, i) => {
+      const { width, height } = doc.getPageSize(i);
+      return { landscape: width > height, text: doc.getPageText(i).trim() };
+    }));
+  } finally {
+    libreOfficeDetection.get = detect;
+  }
+
   // One that is never done must not hold up the others, and is gone once it is stopped
   const controller = new AbortController();
   let endless = 'busy';

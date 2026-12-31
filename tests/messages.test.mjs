@@ -27,6 +27,12 @@ describe('Messages in English', () => {
     assert.deepEqual(missing, []);
   });
 
+  it('translates the Office fallback reason and every omitted workbook feature', () => {
+    const failure = toEnglish('LibreOffice 导出失败，已改用内置排版，请核对公式、图片和分页');
+    assert.match(failure, /Export failed/);
+    assert.match(toEnglish('按数据表导出，未保留图表、条件格式'), /charts, conditional formatting/);
+  });
+
   it('translates what is filled in, lists, and messages put together from several', () => {
     assert.equal(toEnglish('无法保存到 D:\\图（磁盘空间不足）'), 'Could not save to D:\\图 (the disk is full)');
     assert.equal(toEnglish('报告.xyz：暂不支持 .xyz 文件（另有 2 个文件也无法使用）'), '报告.xyz: .xyz files are not supported yet (2 more files cannot be used either)');
